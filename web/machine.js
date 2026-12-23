@@ -32,11 +32,11 @@ class Machine {
     if (ch.port1.unref) ch.port1.unref();
   }
 
-  str(p, n) { return this.dec.decode(this.u8.slice(p, p + n)); }
+  str(p, n) { p >>>= 0; return this.dec.decode(this.u8.slice(p, p + n)); }
 
   // ---- interrupts ---------------------------------------------------------
   irq(n) {
-    this.u32[this.pendingPtr >> 2] |= 1 << n;
+    this.u32[this.pendingPtr >>> 2] |= 1 << n;
     const w = this.wake;
     if (w) { this.wake = null; clearTimeout(this.timer); w(); }
   }
@@ -53,7 +53,7 @@ class Machine {
   pumpConsole(port) {
     const q = this.conq[port], u32 = this.u32;
     if (!q || !q.length || !this.x || this.halted) return;
-    const r = this.x.wasm_console_ring(port) >> 2;
+    const r = this.x.wasm_console_ring(port) >>> 2;
     let head = u32[r], n = 0;
     const room = 4096 - ((head - u32[r + 1]) >>> 0);
     while (n < q.length && n < room) this.u8[(r + 5) * 4 + (head++ >>> 0) % 4096] = q[n++];
@@ -65,29 +65,29 @@ class Machine {
   resize(port, cols, rows) {
     this.sizes[port] = [cols, rows];
     if (!this.x || this.halted) return;
-    const r = this.x.wasm_console_ring(port) >> 2;
+    const r = this.x.wasm_console_ring(port) >>> 2;
     this.u32[r + 2] = cols; this.u32[r + 3] = rows; this.u32[r + 4] = 1;
     this.irq(IRQ.CONSOLE);
   }
   netInput(frame, raw) {                  // raw: the checksums have not been looked at
-    const r = this.x && !this.halted && this.x.wasm_net_ring();
-    if (!r || !this.u32[(r >> 2) + 2]) return false;
-    const head = this.u32[r >> 2];
-    if (((head - this.u32[(r >> 2) + 1]) >>> 0) >= 256) return false;
+    const r = this.x && !this.halted && this.x.wasm_net_ring() >>> 0;
+    if (!r || !this.u32[(r >>> 2) + 2]) return false;
+    const head = this.u32[r >>> 2];
+    if (((head - this.u32[(r >>> 2) + 1]) >>> 0) >= 256) return false;
     const s = r + 16 + (head % 256) * 2048;
-    this.u32[s >> 2] = raw ? frame.length + 0x80000000 : frame.length;
+    this.u32[s >>> 2] = raw ? frame.length + 0x80000000 : frame.length;
     this.u8.set(frame, s + 4);
-    this.u32[r >> 2] = head + 1;
+    this.u32[r >>> 2] = head + 1;
     this.irq(IRQ.NET);
     return true;
   }
   netRoom() {
-    const r = this.x && !this.halted && this.x.wasm_net_ring();
-    return r ? 256 - ((this.u32[r >> 2] - this.u32[(r >> 2) + 1]) >>> 0) : 0;
+    const r = this.x && !this.halted && this.x.wasm_net_ring() >>> 0;
+    return r ? 256 - ((this.u32[r >>> 2] - this.u32[(r >>> 2) + 1]) >>> 0) : 0;
   }
   input(dev, events) {                 // events: [type, code, value]...; EV_SYN is added
     if (!this.x || this.halted) return;
-    const r = this.x.wasm_input_ring() >> 2, u32 = this.u32;
+    const r = this.x.wasm_input_ring() >>> 2, u32 = this.u32;
     for (const [t, c, v] of [...events, [0, 0, 0]]) {
       const head = u32[r];
       if (((head - u32[r + 1]) >>> 0) >= 512) return;
@@ -97,16 +97,16 @@ class Machine {
     }
     this.irq(IRQ.INPUT);
   }
-  ctlUnread(channel) { const r = this.x && !this.halted && this.x.wasm_ctl_ring(channel) >> 2; return r ? this.u32[r] !== this.u32[r + 1] : false; }
+  ctlUnread(channel) { const r = this.x && !this.halted && this.x.wasm_ctl_ring(channel) >>> 2; return r ? this.u32[r] !== this.u32[r + 1] : false; }
   // Message for whoever reads /dev/hostctl, hostwin or hostfiles; false: no room, try later.
   ctlInput(msg, channel = 0) {
-    const r = this.x && !this.halted && this.x.wasm_ctl_ring(channel);
+    const r = this.x && !this.halted && this.x.wasm_ctl_ring(channel) >>> 0;
     if (!r) return false;
-    const i = r >> 2, R = 131072, head = this.u32[i];
+    const i = r >>> 2, R = 131072, head = this.u32[i];
     if (!this.u32[i + 2]) return false;
     if (R - ((head - this.u32[i + 1]) >>> 0) < msg.length + 8) return false;
     const b = r + 16;
-    this.u32[(b + head % R) >> 2] = msg.length;
+    this.u32[(b + head % R) >>> 2] = msg.length;
     const off = (head + 4) % R, part = Math.min(msg.length, R - off);
     this.u8.set(msg.subarray(0, part), b + off);
     this.u8.set(msg.subarray(part), b);
@@ -116,6 +116,7 @@ class Machine {
   }
 
   // ---- imports ------------------------------------------------------------
+  // Addresses arrive as signed numbers: from 2 GB on they need >>> 0.
   imports() {
     const m = this, S = WebAssembly.Suspending;
     const env = {
@@ -133,7 +134,7 @@ class Machine {
         if (m.o.pause) m.o.pause();
         if (ms <= 0) return new Promise(r => { m.yields.push(r); m.chan.port2.postMessage(0); });
         m.stats.idles++;
-        if (m.u32[m.pendingPtr >> 2]) return;
+        if (m.u32[m.pendingPtr >>> 2]) return;
         const since = m.idleSince = performance.now();
         return new Promise(done => {
           const r = () => { m.stats.idleMs += performance.now() - since; done(); };
@@ -144,27 +145,27 @@ class Machine {
       host_task_free: t => { m.waiting.delete(t); },
       host_now_ms: () => performance.now(),
       host_wall_ms: () => Date.now(),
-      host_console_write: (port, p, n) => m.o.console(port, m.u8.slice(p, p + n)),
-      host_random: (p, n) => { crypto.getRandomValues(m.u8.subarray(p, p + n)); },
+      host_console_write: (port, p, n) => { p >>>= 0; return m.o.console(port, m.u8.slice(p, p + n)); },
+      host_random: (p, n) => { p >>>= 0; crypto.getRandomValues(m.u8.subarray(p, p + n)); },
       host_halt: why => { m.halted = true; m.o.halt && m.o.halt(why); },
       host_panic: (p, n) => { m.halted = true; m.o.panic && m.o.panic(m.str(p, n)); },
       host_backtrace: (p, n) => {
         const s = new Error().stack.split('\n').filter(l => l.includes('wasm')).map(l => l.trim().replace(/^at /, '').replace(/ \(wasm.*/, '')).slice(1, 40).join('\n');
-        const b = m.enc.encode(s).subarray(0, n); m.u8.set(b, p); return b.length;
+        const b = m.enc.encode(s).subarray(0, n); m.u8.set(b, p >>> 0); return b.length;
       },
       host_disk_sectors: d => m.disks[d] ? m.disks[d].size / 512 : 0,
       host_disk_flags: d => m.disks[d] && m.disks[d].readonly ? 1 : 0,
-      host_disk_rw: (d, wr, sector, p, n) => m.disks[d].rw(!!wr, sector * 512, m.u8.subarray(p, p + n)) ? 0 : 1,
+      host_disk_rw: (d, wr, sector, p, n) => { p >>>= 0; return m.disks[d].rw(!!wr, sector * 512, m.u8.subarray(p, p + n)) ? 0 : 1; },
       host_disk_flush: d => m.disks[d].flush ? m.disks[d].flush() : 0,
       host_disk_flushed: d => m.disks[d].stored || 0,
       host_disk_discard: (d, sector, n) => { m.disks[d].discard && m.disks[d].discard(sector * 512, n * 512); },
-      host_net_tx: (p, n) => { m.o.net && m.o.net.fromGuest(m.u8.slice(p, p + n)); },
-      host_ctl: (channel, p, n) => { m.o.ctl && m.o.ctl(m.u8.slice(p, p + n), channel); },
+      host_net_tx: (p, n) => { p >>>= 0; m.o.net && m.o.net.fromGuest(m.u8.slice(p, p + n)); },
+      host_ctl: (channel, p, n) => { p >>>= 0; m.o.ctl && m.o.ctl(m.u8.slice(p, p + n), channel); },
       host_win_size: (id, w, h) => { m.o.win && m.o.win.size(id, w, h); },
-      host_win_put: (id, x, y, w, h, p) => { m.o.win && m.o.win.put(id, x, y, w, h, new Uint8ClampedArray(m.memory.buffer, p, w * h * 4)); },
-      host_fb_setup: (base, w, h, stride) => { m.o.fb && m.o.fb(base, w, h, stride); },
+      host_win_put: (id, x, y, w, h, p) => { m.o.win && m.o.win.put(id, x, y, w, h, new Uint8ClampedArray(m.memory.buffer, p >>> 0, w * h * 4)); },
+      host_fb_setup: (base, w, h, stride) => { m.o.fb && m.o.fb(base >>> 0, w, h, stride); },
       host_snd_ctl: (op, rate, ch) => { m.o.sound && m.o.sound.ctl(op, rate, ch); },
-      host_snd_write: (p, n) => m.o.sound ? m.o.sound.write(m.u8.slice(p, p + n)) : n,
+      host_snd_write: (p, n) => { p >>>= 0; return m.o.sound ? m.o.sound.write(m.u8.slice(p, p + n)) : n; },
       host_jit_compile: (p, n) => m.jitCompile(p, n),
       host_jit_retire: s => { m.table.set(s, m.x.x86_retired); m.stats.jitLive--; },
       host_jit_free: s => { m.table.set(s, null); m.jitFree.push(s); },
@@ -174,6 +175,7 @@ class Machine {
 
   // Translated x86 code: one tiny module per region, sharing memory and table.
   jitCompile(p, n) {
+    p >>>= 0;
     try {
       const mod = new WebAssembly.Module(this.u8.slice(p, p + n));
       const inst = new WebAssembly.Instance(mod, this.jitImports);
@@ -199,7 +201,7 @@ class Machine {
     const bi = x.wasm_boot_info(), u32 = this.u32;
     u32[bi >> 2] = this.bytes;
     if (initrd) {
-      const at = (this.bytes - initrd.length - 4096) & ~4095;
+      const at = Math.floor((this.bytes - initrd.length - 4096) / 4096) * 4096;
       this.u8.set(initrd, at);
       u32[(bi >> 2) + 1] = at; u32[(bi >> 2) + 2] = initrd.length;
     }

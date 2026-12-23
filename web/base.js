@@ -17,11 +17,13 @@ const HOME = '/root', DESKTOP = HOME + '/Desktop', TRASH = HOME + '/.local/share
 const pristineHead = document.head.innerHTML;
 
 // ------------------------------------------------------------- settings
-const defaults = { memory: 0, keep: true, relay: '', corsProxy: '', font: 14, fb: '1024x768', cmdline: '', crisp: false, wall: 'dusk', theme: 'dark', told: false, keys: 'auto', sharp: false, volume: 100, view: 'icons', hidden: false, sort: 'name', down: false, zoom: 2, tree: true };
+const defaults = { memory: 0, disk: 0, keep: true, relay: '', corsProxy: '', font: 14, fb: '1024x768', cmdline: '', crisp: false, wall: 'dusk', theme: 'dark', told: false, keys: 'auto', sharp: false, volume: 100, view: 'icons', hidden: false, sort: 'name', down: false, zoom: 2, tree: true };
 let cfg = { ...defaults };
 try { cfg = { ...defaults, ...JSON.parse(localStorage.getItem('vesper') || '{}') }; } catch {}
 const saveCfg = () => { try { localStorage.setItem('vesper', JSON.stringify(cfg)); } catch {} };
-const memoryMB = () => cfg.memory || (navigator.deviceMemory && navigator.deviceMemory < 4 ? 512 : 1024);
+const autoMB = navigator.deviceMemory && navigator.deviceMemory < 4 ? 512 : 1024, memoryMB = () => cfg.memory || autoMB;
+const GIB = 2 ** 30, MAXDISK = 64;        // the device always has that many GB; the file system on it has the size that was asked for
+const gb = m => m < 1024 ? m + ' MB' : (m / 1024).toFixed(m % 1024 ? 2 : 0).replace(/0$/, '') + ' GB';
 
 // ------------------------------------------------------------- payload
 // seven bits to a character, see text7() in tools/mkhtml.js
@@ -47,6 +49,25 @@ function unpack(t, n) {
 // A Claude artifact may not hold a disk image, so the page for one (ARTIFACT=1, tools/mkhtml.js) comes without the system and takes
 // it out of a vesper.html that the user picks.  The frame around it reaches no other site and saves files only in its own way.
 const HOSTED = document.getElementById('p-root').dataset.src === 'pick';
+// A page on a web server (SITE=1) has the system in files next to it, and loads them on the first visit.
+const REMOTE = !HOSTED && !!document.getElementById('p-root').dataset.src;
+const systemId = HOSTED ? VERSION : document.getElementById('p-root').dataset.build;
+const remoteSize = () => ['kernel', 'root', 'initrd', 'disk'].flatMap(k => document.getElementById('p-' + k).dataset.src.split(' ')).reduce((n, x) => n + +x.split(':')[1], 0);
+async function loadSystem(tell) {
+  const out = { version: systemId }, jobs = []; let n = 0, all = 0;
+  const part = async (src, size) => {
+    const r = await fetch(src); if (!r.ok) throw new Error(`${src}: ${r.status}`);
+    const b = new Uint8Array(size), from = r.body.getReader(); let at = 0;
+    for (;;) { const { done, value } = await from.read(); if (done) break; if (at + value.length > size) throw new Error(`${src} is not the file it should be`); b.set(value, at); at += value.length; n += value.length; tell(n, all); }
+    if (at !== size) throw new Error(`${src} was cut off`);
+    return b;
+  };
+  for (const k of ['kernel', 'root', 'initrd', 'disk']) {
+    const l = document.getElementById('p-' + k).dataset.src.split(' ').map(x => x.split(':')); for (const x of l) all += +x[1];
+    jobs.push(Promise.all(l.map(([f, s]) => part(f, +s))).then(b => { out[k] = new Blob(b); }));
+  }
+  await Promise.all(jobs); return out;
+}
 const systemDB = f => new Promise((ok, no) => {
   const r = indexedDB.open('vesper-system', 1); r.onupgradeneeded = () => r.result.createObjectStore('system'); r.onerror = () => no(r.error);
   r.onsuccess = () => { const t = r.result.transaction('system', 'readwrite', { durability: 'relaxed' }), q = f(t.objectStore('system')); t.oncomplete = () => { r.result.close(); ok(q.result); }; t.onerror = t.onabort = () => { r.result.close(); no(t.error); }; };
@@ -69,6 +90,14 @@ async function readSystem(file, tell = () => {}) {
   return out;
 }
 const bytesOf = async b => new Uint8Array(await b.arrayBuffer());
+// the reverse, for "Save as HTML"; the same as text7() in tools/mkhtml.js.  Seven bytes are eight characters, so pieces of 7n can stand in a row.
+function pack(b) {
+  const r = new Uint8Array(Math.ceil(b.length * 8 / 7) * 2); let o = 0, acc = 0, bits = 0;
+  const put = c => { if (c === 0 || c === 13 || c === 60) { r[o++] = 0xc2; r[o++] = c === 0 ? 0x80 : c === 13 ? 0x81 : 0x82; } else r[o++] = c; };
+  for (let i = 0; i < b.length; i++) { acc = acc << 8 | b[i]; bits += 8; while (bits >= 7) { bits -= 7; put(acc >> bits & 127); } acc &= 127; }
+  if (bits) put(acc << 7 - bits & 127);
+  return r.slice(0, o);
+}
 // the big one, in several pieces at the same time -> [Uint8Array...], all but the last equally long
 async function payloadParts(id) {
   const s = document.getElementById(id); return s.dataset.n ? unpackAll(s.textContent, +s.dataset.n) : [payload(id)];

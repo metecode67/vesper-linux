@@ -123,7 +123,74 @@ static bool has_arg(const char *word)		/* on the kernel command line */
 	return r;
 }
 
+static unsigned long long arg_num(const char *name)	/* name=NUMBER there, or 0 */
+{
+	char *c = slurp("/proc/cmdline", NULL), *s = c ? strstr(c, name) : NULL;
+	unsigned long long v = s ? strtoull(s + strlen(name), NULL, 10) : 0;
+
+	free(c);
+	return v;
+}
+
 /* ------------------------------------------------ first stage: the root */
+
+static int run_ro(char *const argv[])		/* a program of the system image, before there is a root */
+{
+	int st, fd;
+	pid_t p = fork();
+
+	if (!p) {
+		if (chroot("/ro") || chdir("/"))
+			_exit(127);
+		fd = open("/dev/null", O_RDWR);
+		dup2(fd, 0); dup2(fd, 1); dup2(fd, 2);
+		execv(argv[0], argv);
+		_exit(127);
+	}
+	if (p < 0 || waitpid(p, &st, 0) < 0 || !WIFEXITED(st))
+		return 255;
+	return WEXITSTATUS(st);
+}
+/*
+ * vesper.disk=MIB: the file system gets this size.  The page keeps nothing of
+ * what is written until the machine is up, so this may be cut off anywhere.
+ */
+static void fit_disk(void)
+{
+	static const char *const need[] = { "/dev", "/proc", "/sys" };
+	unsigned long long want = arg_num("vesper.disk="), now;
+	unsigned char b[1024];
+	unsigned int v[4];
+	char size[32], to[32];
+	int i, r, fd = open("/dev/vdb", O_RDONLY | O_CLOEXEC);
+
+	r = want && fd >= 0 && pread(fd, b, sizeof(b), 1024) == sizeof(b) && b[0x38] == 0x53 && b[0x39] == 0xef;
+	if (fd >= 0)
+		close(fd);
+	if (!r)
+		return;
+	memcpy(&v[0], b + 4, 4); memcpy(&v[1], b + 24, 4); memcpy(&v[2], b + 0x60, 4); memcpy(&v[3], b + 0x150, 4);
+	now = (v[0] | (v[2] & 0x80 ? (unsigned long long)v[3] << 32 : 0)) * (1024ull << v[1]) >> 20;
+	if (now == want)
+		return;
+	printf("  The disk had %llu MB and gets %llu MB\n", now, want);
+	fflush(stdout);
+	for (i = 0; i < 3; i++) {
+		snprintf(to, sizeof(to), "/ro%s", need[i]);
+		mount(need[i], to, NULL, MS_BIND, NULL);
+	}
+	snprintf(size, sizeof(size), "%lluM", want);
+	r = run_ro((char *[]){ "/sbin/e2fsck", "-fy", "/dev/vdb", NULL });
+	if (r < 4)
+		r = run_ro((char *[]){ "/usr/sbin/resize2fs", "/dev/vdb", size, NULL });
+	errno = 0;
+	if (r)
+		complain("The disk keeps its size (%d)", r);
+	for (i = 0; i < 3; i++) {
+		snprintf(to, sizeof(to), "/ro%s", need[i]);
+		umount2(to, MNT_DETACH);
+	}
+}
 
 static int stage1(void)
 {
@@ -150,6 +217,7 @@ static int stage1(void)
 		/* a tab is closed without a word: write soon */
 		put("/proc/sys/vm/dirty_expire_centisecs", "50");
 		put("/proc/sys/vm/dirty_writeback_centisecs", "50");
+		fit_disk();
 		if (!mount("/dev/vdb", "/rw", "ext4", MS_NOATIME, "commit=1,discard"))
 			disk = true;
 		else

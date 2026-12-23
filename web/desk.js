@@ -18,6 +18,10 @@ const toast = (msg, bad) => {
   setTimeout(() => t.remove(), bad ? 9000 : 5000);
   return t;
 };
+const slider = (label, min, max, step, value, show, set, note) => {
+  const out = el('output', {}, show(value)), i = el('input', { type: 'range', min, max, step, value, 'aria-label': label, oninput: () => { out.textContent = show(+i.value); set(+i.value); } });
+  return el('label', { class: 'slide' }, el('span', {}, label), out, i, note ? el('small', {}, note) : null);
+};
 const cover = (title, text, actions, pre) => {
   const c = $('#cover');
   c.hidden = !title;

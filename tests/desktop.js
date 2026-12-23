@@ -1,4 +1,4 @@
-// node tests/desktop.js FILE.html: the desktop, the file manager, and programs for Wayland, X11, Windows and Java in Chromium
+// node tests/desktop.js FILE.html or URL: the desktop, the file manager, and programs for Wayland, X11, Windows and Java in Chromium
 const { chromium } = require('playwright'), path = require('path');
 (async () => {
   const b = await chromium.launch(), c = await b.newContext({ viewport: { width: 1280, height: 800 }, acceptDownloads: true, permissions: ['clipboard-read', 'clipboard-write'] }), p = await c.newPage(), errors = []; let bad = 0;
@@ -8,7 +8,8 @@ const { chromium } = require('playwright'), path = require('path');
   const sh = c => js(async c => { const r = await vesper.fs.call('exec', '/root', c); return new TextDecoder().decode(r.data); }, c);
   const win = async re => { await until(s => [...vesper.Win.all].some(w => new RegExp(s, 'i').test(w.title)), re); return js(s => { const w = [...vesper.Win.all].filter(w => new RegExp(s, 'i').test(w.title)).pop(); return w && { x: w.x, y: w.y, w: w.w, h: w.h, bare: w.bare }; }, re); };
   const closed = re => until(s => ![...vesper.Win.all].some(w => new RegExp(s, 'i').test(w.title)), re, 15000), launch = c => js(c => vesper.launch(c), c);
-  await p.goto('file://' + path.resolve(process.argv[2] || 'vesper.html')); check('starts', await until(() => document.body.dataset.ready));
+  const page = process.argv[2] || 'vesper.html'; await p.goto(/^https?:/.test(page) ? page : 'file://' + path.resolve(page)); if (await until(() => document.querySelector('#cover .btn.main') || document.body.dataset.ready, null, 15000)) await p.locator('#cover .btn.main', { hasText: 'Start' }).click({ timeout: 500 }).catch(() => {});
+  check('starts', await until(() => document.body.dataset.ready));
 
   // ---- files
   const item = n => p.locator('.filewin .fileview:not([hidden]) .item', { hasText: n }).first(), names = () => js(() => [...document.querySelectorAll('.filewin .fileview:not([hidden]) .item .n')].map(x => x.textContent).join()), dialog = async (v, b) => { if (v !== null) await p.locator('.dialog input[type=text]').first().fill(v); await p.locator('.dialog .btn', { hasText: b }).click(); };

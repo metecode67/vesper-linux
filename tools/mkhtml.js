@@ -1,4 +1,5 @@
 // node tools/mkhtml.js OUT.html: pack everything into one file
+// SITE=1 node tools/mkhtml.js DIR: index.html and the system in files next to it, for a web server such as GitHub Pages
 // ARTIFACT=1 node tools/mkhtml.js OUT.html: the page without the system, to be hosted as a Claude artifact; it asks for a vesper.html
 //   build/vmlinux.wasm, build/root.sqfs, build/initrd.cpio, build/disk.img
 'use strict';
@@ -38,6 +39,16 @@ if (env('ARTIFACT')) {
   const tags = Object.keys(data).map(k => `<script type="text/plain" id="p-${k}" data-src="pick"></script>\n`).join('');
   fs.writeFileSync(out, before.replace('</title>', () => `</title>\n<meta name="claude:search" content="${about}">`) + `<script type="text/plain" id="p-worker">${worker}</script>\n` + tags + after);
   console.log(out, (fs.statSync(out).size / 1e6).toFixed(1), 'MB, without the system'); process.exit(0);
+}
+if (env('SITE')) {
+  const P = 31.5 * 1048576, build = require('crypto').createHash('sha256'); for (const b of Object.values(data)) build.update(b);
+  const id = build.digest('hex').slice(0, 16); fs.mkdirSync(path.join(out, 'machine'), { recursive: true });
+  const tags = Object.entries(data).map(([k, b]) => {
+    const l = []; for (let i = 0; i * P < b.length; i++) { const p = b.subarray(i * P, (i + 1) * P), f = `machine/${k}-${id}${b.length > P ? '-' + (i + 1) : ''}.bin`; fs.writeFileSync(path.join(out, f), p); l.push(`${f}:${p.length}`); }
+    return `<script type="text/plain" id="p-${k}" data-build="${id}" data-src="${l.join(' ')}"></script>\n`;
+  });
+  fs.writeFileSync(path.join(out, 'index.html'), before.replace('</title>', () => '</title>\n<meta name="description" content="A Linux distribution in a web page: a real Linux kernel compiled to WebAssembly, with a desktop, Wayland, X11, Windows and Java programs.">') + `<script type="text/plain" id="p-worker">${worker}</script>\n` + tags.join('') + after);
+  fs.writeFileSync(path.join(out, '.nojekyll'), ''); console.log(out, id); process.exit(0);
 }
 const fd = fs.openSync(out, 'w'); let size = 0; const put = b => { size += b.length; fs.writeFileSync(fd, b); };
 put(Buffer.from(before + `<script type="text/plain" id="p-worker">${worker}</script>\n`));

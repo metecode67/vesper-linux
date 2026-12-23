@@ -31,7 +31,7 @@ const isZero = (b, i, e) => { while (i < e && !b[i]) i++; return i >= e; };
 class SparseDisk {                     // kept by the page in IndexedDB, or not at all
   constructor(size, blocks, keep) { this.size = size; this.map = blocks; this.keep = keep; this.dirty = new Set(); this.sent = []; this.ticket = this.stored = 0; }
   flush() {                            // -> 0, or the number that `stored` has to reach
-    if (!this.keep || this.bad || !this.dirty.size && !this.sent.length) return 0;
+    if (!this.keep || this.bad || this.hold || !this.dirty.size && !this.sent.length) return 0;
     this.ticket++; saveDisk(); return this.ticket;
   }
   rw(wr, off, b) {
@@ -68,6 +68,7 @@ let disk = null;
 function saveDisk(now) {
   clearTimeout(dirtyTimer); dirtyTimer = 0;
   if (!disk || !disk.keep) return;
+  if (disk.hold) { if (now) send({ t: 'saved' }); return; }     // a disk that gets another size is stored when it has it, all at once
   if (disk.sent.length && !now) return;                       // stored() goes on
   if (!disk.dirty.size) { if (now) send({ t: 'saved' }); return; }
   const blocks = [];
@@ -154,7 +155,7 @@ async function gunzip(b) { return new Uint8Array(await new Response(new Blob([b]
 const handlers = {
   async boot(d) {
     const disks = [new RomDisk(d.root)];
-    disk = new SparseDisk(d.diskSize, new Map(d.disk), d.keep);
+    disk = new SparseDisk(d.diskSize, new Map(d.disk), d.keep); disk.hold = d.hold;
     disks.push(disk);
     for (const x of d.extra || []) disks.push(new RomDisk(x));
     try {
@@ -200,7 +201,7 @@ const handlers = {
     m && m.diskStored();
     if (disk.dirty.size && !disk.sent.length) { if (disk.ticket > disk.stored) saveDisk(); else if (!dirtyTimer) dirtyTimer = setTimeout(saveDisk, d.failed ? 10000 : 300); }
   },
-  save() { saveDisk(true); },
+  save() { saveDisk(true); }, settled() { if (disk && disk.hold) { disk.hold = false; saveDisk(); } },
   export() { const b = []; for (const [i, d] of disk.map) if (d.some(x => x)) b.push([i, d.slice()]); send({ t: 'export', blocks: b, size: disk.size }, b.map(x => x[1].buffer)); },
   async get(d) { try { const r = await net.get(d.port, d.path); send({ t: 'got', id: d.id, r }, [r.body.buffer]); } catch (e) { send({ t: 'got', id: d.id, err: e.message }); } },
 };

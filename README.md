@@ -4,8 +4,10 @@ A Linux distribution in one HTML file. Open `vesper.html` and a real Linux 6.18 
 WebAssembly. It runs ordinary x86_64 programs, for the terminal, Wayland, X11, Windows and Java, and puts their windows on a
 desktop made of HTML. No server, no installation, works from `file://`.
 
-The page is not in this repository, because GitHub takes no files of its size (226 MB). `./build.sh` makes it, the first time
-in about a quarter of an hour, see [Building](#building).
+**Try it: <https://metecode67.github.io/vesper-linux/>.** The first visit loads about 190 MB, which then stay in the browser.
+
+The single file is not in this repository, because GitHub takes no files of its size (226 MB). *Settings > Disk > Save as HTML* on that
+site makes one, or `./build.sh`, the first time in about a quarter of an hour, see [Building](#building).
 
 **Needs** Chrome, Edge or another Chromium browser from version 137 on (or any browser with WebAssembly JSPI).
 
@@ -78,11 +80,12 @@ sooner (`distro/java`). It uses only the first of its two compilers, because the
   the processor itself. Programs with windows take one to five seconds to appear, Swing about ten, and big programs a while:
   `pip install numpy` about half a minute, the first `go build` about four.
 - **No 3D graphics** (OpenGL, Vulkan, Direct3D), so no programs that insist on it.
-- **The disk** holds 8 GB. Most programs fit easily, but Firefox with everything it wants from Nixpkgs takes 10.6.
+- **Large programs:** Firefox with everything it wants from Nixpkgs takes 10.6 GB on the disk. It has not been tried.
 - **Windows programs:** no .NET, no video codecs. What does not run under Wine elsewhere does not run here either.
   Wine writes its registry to disk every 30 seconds; `wineserver -k` ends it and saves at once.
 - One processor, no AVX, no 32-bit *Linux* programs, no kernel modules, no KVM.
-- Memory: 1 GB by default, up to 3 GB.
+- Memory: 1 GB by default, up to 3 GB; disk: 8 GB by default, up to 64 GB. Both have a slider in *Settings > Machine*. The browser may
+  allow the page less than that. *Settings > Disk > Wipe all storage* removes everything Vesper keeps in the browser.
 
 ## A real network
 
@@ -95,9 +98,11 @@ from `https://` needs a `wss://` address, so put a TLS proxy in front; from `fil
 
 ## Building
 
+    git clone --single-branch https://github.com/metecode67/vesper-linux
+    cd vesper-linux
     ./build.sh
 
-downloads what is not written here, builds and writes `vesper.html`. It needs Linux on x86_64, about 8 GB of disk and:
+(`--single-branch` leaves out the 190 MB of the website.) This downloads what is not written here, builds and writes `vesper.html`. It needs Linux on x86_64, about 8 GB of disk and:
 clang, lld and llvm 18, g++, make, flex, bison, bc, cmake, ninja, python3, perl, dpkg, ar, curl, xz, patch, openssl and Node.js 24. Wine makes its
 C: drive and Java its image in a chroot, so run it as root or where user namespaces are allowed. `WINE=0` leaves Wine out,
 `JAVA=0` leaves Java out: `WINE=0 JAVA=0 ./build.sh`.
@@ -110,9 +115,10 @@ checksums in their lists, Alpine's list by its signature; so two builds some wee
 | `tools/kernel.sh`, `tools/kernel.sh emu` | rebuild the kernel, or only the emulator |
 | `distro/build.sh` | rebuild the file system (`ZL=3` for a quick one) |
 | `node tools/mkhtml.js OUT.html` | pack the page (`FAST=1` for a quick one) |
+| `SITE=1 node tools/mkhtml.js DIR` | the page for a web server, with the system in files next to it; the branch `gh-pages` holds this |
 | `ARTIFACT=1 node tools/mkhtml.js OUT.html` | the page without the system, 1 MB, to be hosted as a Claude artifact; it asks for a `vesper.html` once |
 | `./run.sh -m 1024 -i build/initrd.cpio -d build/root.sqfs -a vesper.ram --net 1 --in 'uname -a\npoweroff -f'` | boot in Node |
-| `node tests/desktop.js vesper.html` | the desktop, the file manager, and Wayland, X11, Windows and Java programs in Chromium |
+| `node tests/desktop.js vesper.html` or a URL | the desktop, the file manager, and Wayland, X11, Windows and Java programs in Chromium |
 | `node tests/browser.js vesper.html STEP...` | drive the page in Chromium |
 | `node tests/http.js vesper.html` | check the network gateway against a local web server |
 | `tests/win/run.sh`, `tests/java/run.sh` | Windows and Java programs, compared with a real processor |
