@@ -1940,7 +1940,7 @@ void x86_ctx_forget(struct x86_cpu *c, const void *owner, u8 slot)
  * was thrown away: a call ends in x86_retired(), blocks are marked.  Now and
  * then all jump caches start afresh and the memory and the slots are free.
  */
-#define WARD 6000
+#define WARD 12000
 static struct { void *p; u32 size, slot; } ward[WARD];
 static u32 n_ward, epoch = 1;		/* blocks known in another epoch may be gone */
 static struct x86_tb *link_from;	/* has just ended in a jump to somewhere else */
@@ -1964,6 +1964,31 @@ void x86_ward(void *p, u32 size, u32 slot)
 	ward[n_ward].p = p;
 	ward[n_ward].size = size;
 	ward[n_ward++].slot = slot;
+}
+void x86_ward_tb(struct x86_tb *t)
+{
+	t->flags |= TBF_DEAD;
+	x86_ward(TBX(t), sizeof(struct x86_tbx) + t->n * sizeof(struct x86_insn), 0);
+	x86_ward(t, sizeof(*t) + t->n * sizeof(struct x86_fast), 0);
+}
+struct x86_tb *x86_new_tb(u32 n, u32 off)
+{
+	struct x86_tb *t = x86_alloc(sizeof(*t) + n * sizeof(struct x86_fast));
+	struct x86_tbx *x = x86_alloc(sizeof(*x) + n * sizeof(struct x86_insn));
+
+	if (!t || !x) {
+		if (t)
+			x86_free(t, sizeof(*t) + n * sizeof(struct x86_fast));
+		if (x)
+			x86_free(x, sizeof(*x) + n * sizeof(struct x86_insn));
+		return NULL;
+	}
+	__builtin_memset(t, 0, sizeof(*t));
+	__builtin_memset(x, 0, sizeof(*x));
+	t->more = (u32)(unsigned long)x;
+	t->n = n;
+	t->off = off;
+	return t;
 }
 void x86_jc_drop(struct x86_cpu *c, u64 rip, u32 fn)
 {
@@ -2020,12 +2045,11 @@ void x86_code_flush_page(u64 pfn)
 	x86_code_map[pfn] = 0;
 	x86_code_pages--;
 	for (b = 0; b < CP_BUCKETS; b++) {
-		struct x86_tb *t = cp->bucket[b], *n;
+		struct x86_tb *t = (struct x86_tb *)(unsigned long)cp->bucket[b], *n;
 
 		for (; t; t = n) {
-			n = t->next;
-			t->flags |= TBF_DEAD;
-			x86_ward(t, TB_SIZE(t->n), 0);
+			n = TB_NEXT(t);
+			x86_ward_tb(t);
 		}
 	}
 	lru_unlink(cp);
@@ -2060,16 +2084,16 @@ bool x86_code_write(struct x86_cpu *c, u64 pfn, u32 off)
 	x86_jit_drop_range(cp, map);
 	__builtin_memset(cp->map, 0, sizeof(cp->map));
 	for (b = 0; b < CP_BUCKETS; b++) {
-		struct x86_tb **p = &cp->bucket[b], *t;
+		u32 *p = &cp->bucket[b];
+		struct x86_tb *t;
 
-		while ((t = *p)) {
+		while ((t = (struct x86_tb *)(unsigned long)*p)) {
 			u32 at = t->off & 4095, last = t->bytes ? at + t->bytes : at + 1;
 
 			if (t->n && at / CHUNK * CHUNK < end && last > off / CHUNK * CHUNK) {
 				*p = t->next;
 				cp->ntb--;
-				t->flags |= TBF_DEAD;
-				x86_ward(t, TB_SIZE(t->n), 0);
+				x86_ward_tb(t);
 				continue;
 			}
 			if (t->n)
@@ -2134,22 +2158,21 @@ struct x86_codepage *x86_get_codepage(struct x86_cpu *c, u32 pfn)
 
 struct x86_tb *x86_find_tb(struct x86_codepage *cp, u32 off)
 {
-	struct x86_tb *t = cp->bucket[(off ^ off >> 6) & (CP_BUCKETS - 1)];
+	struct x86_tb *t = (struct x86_tb *)(unsigned long)cp->bucket[(off ^ off >> 6) & (CP_BUCKETS - 1)];
 
 	while (t && t->off != off)
-		t = t->next;
+		t = TB_NEXT(t);
 	return t;
 }
 
 static void unlink_tb(struct x86_codepage *cp, struct x86_tb *t)
 {
-	struct x86_tb **p = &cp->bucket[(t->off ^ t->off >> 6) & (CP_BUCKETS - 1)];
+	u32 *p = &cp->bucket[(t->off ^ t->off >> 6) & (CP_BUCKETS - 1)];
 
-	while (*p != t)
-		p = &(*p)->next;
+	while (*p != (u32)(unsigned long)t)
+		p = &((struct x86_tb *)(unsigned long)*p)->next;
 	*p = t->next;
-	t->flags |= TBF_DEAD;
-	x86_ward(t, TB_SIZE(t->n), 0);
+	x86_ward_tb(t);
 }
 
 #include "fast.h"
@@ -2181,12 +2204,9 @@ struct x86_tb *x86_make_tb(struct x86_codepage *cp, u32 off, const u8 *page)
 	}
 	if (!n)
 		return NULL;
-	t = x86_alloc(TB_SIZE(n));
+	t = x86_new_tb(n, off);
 	if (!t)
 		return NULL;
-	__builtin_memset(t, 0, sizeof(*t));
-	t->off = off;
-	t->n = n;
 	t->bytes = o - start;
 	x86_map_add(cp->map, start, o);
 	for (o = 0; o < n; o++)
@@ -2194,10 +2214,10 @@ struct x86_tb *x86_make_tb(struct x86_codepage *cp, u32 off, const u8 *page)
 	prep_block(buf, n);
 	for (o = 0; o < n; o++)
 		pack(&t->f[o], &buf[o]);
-	__builtin_memcpy(TB_INSN(t), buf, n * sizeof(buf[0]));
+	__builtin_memcpy(TBX(t)->insn, buf, n * sizeof(buf[0]));
 	off = (off ^ off >> 6) & (CP_BUCKETS - 1);
 	t->next = cp->bucket[off];
-	cp->bucket[off] = t;
+	cp->bucket[off] = (u32)(unsigned long)t;
 	cp->ntb++;
 	return t;
 }
@@ -2449,7 +2469,7 @@ again:
 		case F_MOVX_ST: WPTR(16); __builtin_memcpy(p, &c->fpu.xmm[i->reg], 16); break;
 		default:
 slow:
-			full = TB_INSN(t) + (i - t->f);
+			full = TBX(t)->insn + (i - t->f);
 			STAT(2048 + (full->op & 1023));
 			c->rip = rip0 + i->pad;
 			if (unlikely(x86_exec(c, full)))
@@ -2548,9 +2568,9 @@ run_fn:
 				c->jc[x86_jc_index(rip) ^ 1] = *j;
 			j->rip = rip;
 			j->fn = t->fn;
-			j->entry = t->entry;
+			j->entry = TBX(t)->entry;
 			j->gen = c->jc_gen;
-			CALL_FN(t->fn, t->entry);
+			CALL_FN(t->fn, TBX(t)->entry);
 			goto next;
 		}
 		if (!t || !t->n) {
@@ -2564,8 +2584,8 @@ uncached:
 			}
 			if (t) {	/* a mere region entry: becomes a real block */
 				full->fn = t->fn;
-				full->entry = t->entry;
-				full->region = t->region;
+				TBX(full)->entry = TBX(t)->entry;
+				TBX(full)->region = TBX(t)->region;
 				unlink_tb(cp, t);
 			}
 			t = full;
@@ -2720,14 +2740,17 @@ void x86_show_cpuinfo(struct seq_file *m)
 /* one instruction through the fast lane */
 void x86_test_fast(struct x86_cpu *c, const struct x86_insn *i)
 {
-	static struct { struct x86_tb t; struct x86_fast f; struct x86_insn i; } b;
+	static struct x86_tb *t;
+	struct x86_insn *full;
 
-	b.t.n = 1;
-	b.i = *i;
-	b.t.bytes = i->len;
-	prep_fast(&b.i);
-	prep_block(&b.i, 1);
-	pack(&b.f, &b.i);
-	run_tb(c, &b.t);
+	if (!t)
+		t = x86_new_tb(1, 0);
+	full = TBX(t)->insn;
+	*full = *i;
+	t->bytes = i->len;
+	prep_fast(full);
+	prep_block(full, 1);
+	pack(&t->f[0], full);
+	run_tb(c, t);
 }
 #endif

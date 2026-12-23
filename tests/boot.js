@@ -29,6 +29,7 @@ function emuStats() {
     console.error(n + ': ' + [...e.keys()].filter(i => e[i] > 1000).sort((a, b) => e[b] - e[a]).slice(0, +process.env.ENTRIES).map(i => i.toString(16) + ':' + e[i]).join(' '));
     }
   }
+  if (process.env.HIST) { const e = new Uint32Array(m.memory.buffer, Number(v[1022]), 1 << 20), h = Array.from({ length: 14 }, () => [0, 0]); for (const n of e) if (n) { const b = Math.min(13, Math.floor(Math.log2(n))); h[b][0]++; h[b][1] += n; } console.error('dispatches by how often a block was interpreted: ' + h.map(([a, b], i) => `${2 ** i}+: ${a} blocks ${(b / 1e3).toFixed(0)}k`).join(', ')); }
   console.error(`dispatches ${v[0]} slow ${v[1]} interpreted ${v[2]} regions entered ${v[4]} inner returns ${v[5]}; flush-all ${v[6]} moved ${v[7]} switches ${v[8]} new-ctx ${v[9]} codepages ${v[10]} flushed ${v[11]}; helper: ` + top.sort((a, b) => b[0] - a[0]).slice(0, 24).map(x => x[1] + ':' + x[0]).join(' '));
 }
 function done(c, why) { emuStats(); console.error(`\n[${why || 'done'}: ${((performance.now() - t0) / 1000).toFixed(2)}s`, JSON.stringify(m.stats), ']'); process.exit(c); }

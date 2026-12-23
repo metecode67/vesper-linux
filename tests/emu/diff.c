@@ -40,8 +40,19 @@ void *x86_walk(struct x86_cpu *c, u64 va, u32 acc)
 	t->add = (u64)h - pg;
 	return h + (va & 4095);
 }
-void *x86_alloc(u32 size) { return malloc(size); }
-void x86_free(void *p, u32 size) { free(p); }
+void *x86_alloc(u32 size)		/* addresses of 32 bits, never given back */
+{
+	static u8 *p, *end;
+
+	size = (size + 15) & ~15;
+	if (p + size > end) {
+		p = mmap(NULL, 1 << 16, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+		end = p + (1 << 16);
+	}
+	p += size;
+	return p - size;
+}
+void x86_free(void *p, u32 size) {}
 u64 x86_rdtsc(void) { return 0; }
 u64 x86_random(void) { return 0; }
 void x86_jit_compile(struct x86_cpu *c, struct x86_codepage *cp, struct x86_tb *tb, u64 rip) {}

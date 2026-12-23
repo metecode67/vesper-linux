@@ -1308,17 +1308,18 @@ static void drop_region(struct x86_region *r)
 				break;
 			}
 		for (b = 0; b < CP_BUCKETS; b++) {
-			struct x86_tb **tp = &cp->bucket[b], *t;
+			u32 *tp = &cp->bucket[b];
+			struct x86_tb *t;
 
-			while ((t = *tp)) {
-				if (t->region == r) {
+			while ((t = (struct x86_tb *)(unsigned long)*tp)) {
+				if (TBX(t)->region == r) {
 					x86_jc_drop(&x86, (r->root & PG_MASK) + ((s64)r->page[k] << 12) + (t->off & 4095), r->slot);
 					t->fn = 0;
-					t->region = NULL;
+					TBX(t)->region = NULL;
 					t->hits = 0;
 					if (!t->n) {
 						*tp = t->next;
-						x86_ward(t, sizeof(*t), 0);
+						x86_ward_tb(t);
 						continue;
 					}
 				}
@@ -1341,8 +1342,8 @@ static void drop_region(struct x86_region *r)
  */
 bool x86_jit_check(struct x86_cpu *c, struct x86_tb *t, u64 rip)
 {
-	struct x86_region *r = t->region;
-	u32 k, me = t->entry >> ENTRY_BITS;
+	struct x86_region *r = TBX(t)->region;
+	u32 k, me = TBX(t)->entry >> ENTRY_BITS;
 
 	for (k = 0; k < r->n_pages; k++) {
 		const u8 *p;
@@ -1573,32 +1574,30 @@ again:
 		if (!t) {
 			u32 h = (B->off & 4095) | J.m32 << 12;
 
-			t = x86_alloc(sizeof(*t));
+			t = x86_new_tb(0, h);
 			if (!t)
 				continue;
-			__builtin_memset(t, 0, sizeof(*t));
-			t->off = h;
 			h = (h ^ h >> 6) & (CP_BUCKETS - 1);
 			t->next = p->bucket[h];
-			p->bucket[h] = t;
+			p->bucket[h] = (u32)(unsigned long)t;
 		}
 		/*
 		 * The newest region wins: it was made knowing more hot code, and
 		 * its calls return into itself this way.
 		 */
-		if (t->region && !--t->region->owned && n_orphans < 64)
-			orphans[n_orphans++] = t->region;
+		if (TBX(t)->region && !--TBX(t)->region->owned && n_orphans < 64)
+			orphans[n_orphans++] = TBX(t)->region;
 		t->fn = r->slot;
-		t->region = r;
-		t->entry = B->dispatch | slot_of(B->off) << ENTRY_BITS;
+		TBX(t)->region = r;
+		TBX(t)->entry = B->dispatch | slot_of(B->off) << ENTRY_BITS;
 		r->owned++;
-		x86_jc_replace(c, home + B->off, t->fn, t->entry);
+		x86_jc_replace(c, home + B->off, t->fn, TBX(t)->entry);
 	}
 	for (k = 0; k < n_orphans; k++)
 		drop_region(orphans[k]);
 	if (tb->fn)
 		tb->flags = 0;
-	JLOG("%llx: slot %u, %u insns %u pages %u blocks, len %u, entry %x, orphans %u\n", rip, r->slot, n_insns, n_pages, n_blk, len, tb->fn ? tb->entry : 0xffff, n_orphans);
+	JLOG("%llx: slot %u, %u insns %u pages %u blocks, len %u, entry %x, orphans %u\n", rip, r->slot, n_insns, n_pages, n_blk, len, tb->fn ? (u32)TBX(tb)->entry : 0xffff, n_orphans);
 	return;
 fail:
 	JLOG("%llx: failed %d, %u insns\n", rip, J.fail, n_insns);

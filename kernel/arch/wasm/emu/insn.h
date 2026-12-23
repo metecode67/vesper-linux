@@ -53,23 +53,32 @@ struct x86_fast {
 #define FX_A32 4
 #define FX_LSZ(i) ((i)->x >> 4)
 
-/* A decoded basic block. */
+/*
+ * A decoded basic block.  Programs that start run through tens of thousands of
+ * them, each a few times, and mostly wait for memory while they do.  So what
+ * the interpreter needs lies close together, and the rest somewhere else.
+ */
 struct x86_tb {
 	u32 link[2];		/* (struct x86_tb *) where it goes next on the same page: falling through, or by a jump */
 	u32 epoch;		/* the links are of this one */
 	u32 fn;			/* compiled code (table index) or 0 */
-	u16 n;
 	u16 hits;
+	u8 n, flags;
 	u16 bytes;
-	u16 flags;
 	u16 off;		/* offset in page, 4096 more for 32-bit code */
-	u16 entry;
-	struct x86_region *region;
-	struct x86_tb *next;	/* same hash bucket of the page */
-	struct x86_fast f[];	/* n of them, then n struct x86_insn; n = 0: only an entry of a region */
+	u32 next;		/* (struct x86_tb *) same hash bucket of the page */
+	u32 more;		/* (struct x86_tbx *) */
+	struct x86_fast f[];	/* n of them; n = 0: only an entry of a region */
 };
-#define TB_INSN(t) ((struct x86_insn *)((t)->f + (t)->n))
-#define TB_SIZE(n) (sizeof(struct x86_tb) + (n) * (sizeof(struct x86_fast) + sizeof(struct x86_insn)))
+struct x86_tbx {
+	struct x86_region *region;
+	u64 entry;		/* these two are overwritten first when it is thrown away, see x86_defer_free() */
+	struct x86_insn insn[];
+};
+#define TB_NEXT(t) ((struct x86_tb *)(unsigned long)(t)->next)
+#define TBX(t) ((struct x86_tbx *)(unsigned long)(t)->more)
+struct x86_tb *x86_new_tb(u32 n, u32 off);
+void x86_ward_tb(struct x86_tb *t);
 #define TBF_NOJIT 1
 #define TBF_TRIED 2
 #define TBF_DEAD 4		/* was thrown away, jump caches may still know it */
@@ -93,7 +102,7 @@ struct x86_codepage {
 	u32 writes;		/* next to the code */
 	u32 map[CHUNKS / 32];	/* where instructions are that something was made of */
 	u32 hot[8192 / 32];		/* a block that runs often enough to be translated starts here */
-	struct x86_tb *bucket[CP_BUCKETS];
+	u32 bucket[CP_BUCKETS];		/* (struct x86_tb *) */
 };
 
 /* where the interpreter last saw an indirect call or jump go */
