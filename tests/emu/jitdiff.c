@@ -1,0 +1,589 @@
+/*
+ * The translator against the interpreter: random programs with branches and
+ * loops, run twice in the same wasm instance.  After every fault the "fault
+ * handler" below skips the instruction, so both must agree on the state at
+ * each fault, too.
+ */
+#include "insn.h"
+#define memcpy __builtin_memcpy
+#define memset __builtin_memset
+#include "gen.h"
+
+#define EXPORT(n) __attribute__((export_name(#n), used)) n
+#define CODE 0x10000000UL
+#define NCODE 4
+#define DATA 0x20000000UL
+#define DSIZE 8192
+#define CNT  0x10010000UL	/* loop counters */
+
+extern void js_log(const char *p, u32 n) __attribute__((import_module("env"), import_name("log")));
+extern u32 js_jit(const u8 *p, u32 n) __attribute__((import_module("env"), import_name("jit")));
+extern void js_unjit(u32 slot) __attribute__((import_module("env"), import_name("unjit")));
+
+void *memcpy_(void *d, const void *s, u32 n) __asm__("memcpy");
+void *memcpy_(void *d, const void *s, u32 n) { u8 *a = d; const u8 *b = s; while (n--) *a++ = *b++; return d; }
+void *memset_(void *d, int c, u32 n) __asm__("memset");
+void *memset_(void *d, int c, u32 n) { u8 *a = d; while (n--) *a++ = c; return d; }
+
+u32 strlen_(const char *s) __asm__("strlen");
+u32 strlen_(const char *s) { u32 n = 0; while (s[n]) n++; return n; }
+int memcmp_(const void *a, const void *b, u32 n) __asm__("memcmp");
+int memcmp_(const void *a, const void *b, u32 n) { const u8 *x = a, *y = b; for (; n--; x++, y++) if (*x != *y) return *x - *y; return 0; }
+
+struct x86_cpu x86;
+static u32 cmap[0x10000];
+u32 *x86_code_map = cmap;
+static u8 cpages[NCODE * 4096] __attribute__((aligned(4096)));
+static u8 data[DSIZE] __attribute__((aligned(4096)));
+static u8 cnt[4096] __attribute__((aligned(4096)));
+static u8 init_data[DSIZE], init_cnt[4096];
+
+void *x86_walk(struct x86_cpu *c, u64 va, u32 acc)
+{
+	u64 pg = va & PG_MASK;
+	struct x86_tlbe *t;
+	u8 *h = 0;
+
+	if (pg >= DATA && pg < DATA + DSIZE)
+		h = data + (pg - DATA);
+	else if (pg == CNT)
+		h = cnt;
+	else if (pg >= CODE && pg < CODE + NCODE * 4096 && !(acc & PF_WRITE))
+		h = cpages + (pg - CODE);
+	if (!h) {
+		c->cr2 = va;
+		c->err = acc;
+		c->exc = va + 0x800000000000ULL >> 48 ? EXIT_GP : EXIT_PF;
+		return 0;
+	}
+	if (acc & PF_WRITE && x86_code_map[(u32)h >> 12])
+		x86_code_flush_page((u32)h >> 12);
+	t = acc & PF_INSTR ? &c->tlb_x[(va >> 12) & (TLB_SIZE / 4 - 1)] :
+	    acc & PF_WRITE ? &c->tlb_w[(va >> 12) & (TLB_SIZE - 1)] : &c->tlb_r[(va >> 12) & (TLB_SIZE - 1)];
+	if (acc & PF_INSTR)
+		x86_note_code(c, va);
+	t->tag = pg;
+	t->add = (u64)(u32)h - pg;
+	return h + (va & 4095);
+}
+
+/* size-class allocator */
+static u8 heap[48 << 20] __attribute__((aligned(16)));
+static u32 brk_;
+static void *freel[32];
+static u32 live_bytes;
+static u32 cls(u32 n) { return n <= 16 ? 4 : 32 - __builtin_clz(n - 1); }
+void *x86_alloc(u32 n)
+{
+	u32 k = cls(n);
+	void *p = freel[k];
+
+	live_bytes += 1u << k;
+	if (p) {
+		freel[k] = *(void **)p;
+		return p;
+	}
+	if (brk_ + (1u << k) > sizeof(heap))
+		return 0;
+	p = heap + brk_;
+	brk_ += 1u << k;
+	return p;
+}
+void x86_free(void *p, u32 n)
+{
+	u32 k = cls(n);
+
+	live_bytes -= 1u << k;
+	memset(p, 0xee, n);
+	*(void **)p = freel[k];
+	freel[k] = p;
+}
+bool x86_same_image(u32 a, u32 b) { return (a ^ b) & 1 ? false : true; }
+u64 x86_rdtsc(void) { return 0; }
+u64 x86_random(void) { return 0; }
+static u32 njit, jitbytes;
+u32 x86_jit_install(const u8 *code, u32 len) { njit++; jitbytes += len; return js_jit(code, len); }
+void x86_jit_uninstall(u32 s) { js_unjit(s); }
+
+/* output */
+static char out[16384];
+static u32 on;
+static void s_(const char *s) { while (*s && on < sizeof(out)) out[on++] = *s++; }
+static void x_(u64 v) { char b[17]; int k = 16; b[16] = 0; do b[--k] = "0123456789abcdef"[v & 15]; while (v >>= 4); s_(b + k); }
+static void flush(void) { js_log(out, on); on = 0; }
+
+struct ev {
+	u64 rip, r[16], q[32];
+	u32 exc, fl, mxcsr, fpu;
+	u64 cr2, st;
+};
+#define MAXEV 600
+static struct ev ev[2][MAXEV];
+static u8 mem_after[2][DSIZE], cnt_after[4096];
+static u32 nev[2];
+static bool gave_up;
+static u32 opseen[1280];
+
+static u8 sysc[2] = { 0x0f, 0x05 };
+static u64 good(u32 k) { return DATA + 512 + k * 416 + (k & 3) * 8; }
+static struct { u64 r[16]; struct x86_fpu f; u32 fl; u64 start; } st0;
+
+static void run(int w, u32 jit)
+{
+	u32 n = 0, turns = 0, k;
+
+	memcpy(data, init_data, DSIZE);
+	memcpy(cnt, init_cnt, 4096);
+	x86_tlb_clear(&x86);
+	x86_jit_enabled = jit;
+	memcpy(x86.r, st0.r, sizeof(x86.r));
+	x86.fpu = st0.f;
+	x86.rip = st0.start | (m32 ? X86_M32 : 0);
+	x86.fs_base = DATA + 64;
+	x86.gs_base = m32 ? 0xfffff000 : 0x7000;
+	x86.tls_used = 0;
+	for (k = 0; k < 6; k++)
+		x86.sel[k] = m32 || k == SEG_SS ? X86_DS : 0;
+	x86_set_eflags(&x86, st0.fl);
+	while (n < MAXEV) {
+		int e;
+		struct x86_insn i;
+		struct ev *v = &ev[w][n];
+		u32 off;
+
+		x86.budget = 3000;
+		e = x86_run(&x86);
+		if (e == EXIT_BUDGET) {
+			if (++turns > 12) {
+				gave_up = true;
+				break;
+			}
+			continue;
+		}
+		v->exc = e;
+		v->rip = x86_rip_va(x86.rip);
+		v->fl = x86_get_eflags(&x86);
+		v->cr2 = e == EXIT_PF ? x86.cr2 : 0;
+		v->mxcsr = x86.fpu.mxcsr;
+		v->fpu = x86.fpu.fsw | x86.fpu.top << 16 | x86.fpu.tags << 24;
+		v->st = 0;
+		for (k = 0; k < 8; k++)
+			v->st = v->st * 31 + x86.fpu.st[k].m * 7 + x86.fpu.st[k].se;
+		memcpy(v->r, x86.r, sizeof(v->r));
+		memcpy(v->q, x86.fpu.xmm, sizeof(v->q));
+		n++;
+		if (v->rip < CODE || v->rip >= CODE + NCODE * 4096 || x86_is32(x86.rip) != m32)
+			break;
+		off = v->rip - CODE;
+		if (off + 16 > NCODE * 4096 || cpages[off] == 0xf4)
+			break;		/* hlt: the end */
+		if (e == EXIT_INT80) {
+			e = v->exc = EXIT_SYSCALL;
+			x86.rip += 2;
+		} else if (e != EXIT_SYSCALL) {
+			int l = x86_decode(cpages + off, 15, &i, m32);
+
+			x86.rip += l > 0 ? l : 1;
+		}
+		if ((n & 3) == 0 || e != EXIT_SYSCALL)
+			for (k = 0; k < 16; k++)
+				if ((k + n) % 3 || k == RSP)
+					x86.r[k] = good(k);
+		x86.r[RCX] = n * 7;
+		x86_set_eflags(&x86, n * 0x45 & FL_ARITH);
+		if (x86.fpu.mxcsr & 0xe040 && n % 5 == 0)
+			x86.fpu.mxcsr = 0x1f80;
+	}
+	nev[w] = n;
+	memcpy(mem_after[w], data, DSIZE);
+}
+
+static u8 prog[4096];
+static u32 plen;
+static u16 insn_at[4096];
+static u32 blocks[64], nblocks;
+
+static void put(const u8 *p, u32 n) { memcpy(prog + plen, p, n); plen += n; }
+
+static void gen_prog(u32 what)
+{
+	u32 b, k, j;
+	struct { u32 pos, target; } fix[128];
+	u32 nfix = 0, ncnt = 0;
+
+	plen = 0;
+	nblocks = 2 + rn(14);
+	for (b = 0; b < nblocks; b++) {
+		u32 n = 1 + rn(12);
+
+		blocks[b] = plen;
+		for (k = 0; k < n; k++) {
+			u8 c[32];
+			struct x86_insn i;
+			int l;
+			u32 g = what == 1 ? 0 : what == 2 ? 1 : what == 3 ? (rn(3) ? 2 : 0) : rn(8) < 5 ? 0 : rn(12) ? 1 : 2;
+
+			if (g == 0)
+				gen_int(c);
+			else if (g == 1)
+				gen_sse(c);
+			else
+				gen_x87(c);
+			l = x86_decode(c, 15, &i, m32);
+			if (l <= 0 || skip(&i) || is_branch(&i) || i.op == M1(0x05) || i.op == 0xc8)
+				continue;
+			if (i.op >= 0xa4 && i.op <= 0xaf && i.op != 0xa8 && i.op != 0xa9 && i.pfx & 6 && rn(4))
+				continue;
+			if (!i.mod3 && i.op < 0x400 && rn(8)) {
+				/* mostly sane addresses: base + small displacement */
+				if (i.pfx & P_A32 || i.base == BASE_NONE || i.base == BASE_RIP || i.index >= 0) {
+					if (rn(6))
+						continue;
+				}
+				if ((c[l - 1] ^ c[l - 2]) & 1 && i.disp > 4000)
+					continue;
+			}
+			opseen[i.op]++;
+			put(c, l);
+		}
+		/* how the block ends */
+		switch (rn(9)) {
+		case 0 ... 3: {		/* jcc somewhere */
+			u8 c[6] = { 0x0f, 0x80 + rn(16) };
+			u32 t = rn(nblocks);
+
+			if (t <= b) {	/* backwards: with a counter; dec dword [abs]; jg */
+				u8 d[8] = { 0xff, 0x0c, 0x25 };
+				u32 a = CNT + 4 * ncnt++;
+
+				memcpy(d + 3, &a, 4);
+				if (rn(2)) {	/* counter first, then a random condition as well */
+					put(d, 7);
+					c[1] = 0x8f;
+				} else {
+					u8 s[2] = { 0x70 + rn(16), 0 };
+					u32 at = plen;
+
+					put(s, 2);
+					put(d, 7);
+					prog[at + 1] = 7 + 6;
+					c[1] = 0x8f;
+				}
+			}
+			fix[nfix].pos = plen + 2;
+			fix[nfix++].target = t;
+			put(c, 6);
+			break;
+		}
+		case 4: {
+			u8 c[5] = { 0xe9 };
+			u32 t = b + 1 + rn(nblocks - b);
+
+			fix[nfix].pos = plen + 1;
+			fix[nfix++].target = t;
+			put(c, 5);
+			break;
+		}
+		case 5: {
+			u8 c[5] = { 0xe8 };
+			u32 t = b + 1 + rn(nblocks - b);
+
+			fix[nfix].pos = plen + 1;
+			fix[nfix++].target = t;
+			put(c, 5);
+			break;
+		}
+		case 6: {
+			put(sysc, 2);
+			break;
+		}
+		case 7:
+			if (rn(3) == 0) {
+				u8 c = 0xc3;
+
+				put(&c, 1);
+			}
+			break;
+		}
+		if (plen > 3000) {
+			nblocks = b + 1;
+			break;
+		}
+	}
+	/* outer loop: dec dword [abs]; jg start; syscall; hlt */
+	{
+		u8 d[8] = { 0xff, 0x0c, 0x25 }, e[6] = { 0x0f, 0x8f }, f[3] = { sysc[0], sysc[1], 0xf4 };
+		u32 a = CNT + 4 * ncnt++;
+		s32 rel;
+
+		blocks[nblocks] = plen;
+		memcpy(d + 3, &a, 4);
+		put(d, 7);
+		put(e, 6);
+		rel = -(s32)plen;
+		memcpy(prog + plen - 4, &rel, 4);
+		put(f, 3);
+	}
+	for (k = 0; k < nfix; k++) {
+		u32 t = fix[k].target > nblocks ? nblocks : fix[k].target;
+		s32 rel = (s32)blocks[t] - (s32)(fix[k].pos + 4);
+
+		memcpy(prog + fix[k].pos, &rel, 4);
+	}
+	for (j = 0; j < 1024; j++) {
+		u32 v = rn(8) ? 1 + rn(12) : 100;
+
+		memcpy(init_cnt + 4 * j, &v, 4);
+	}
+}
+
+static void dump(u32 off, u32 n)
+{
+	u32 k;
+
+	for (k = 0; k < n && off + k < sizeof(cpages); k++) {
+		if (cpages[off + k] < 16)
+			s_("0");
+		x_(cpages[off + k]);
+		s_(" ");
+	}
+}
+
+/* Are two registers both NaNs per element? their payloads may differ in packed operations. */
+static bool same_x(const u64 *a, const u64 *b)
+{
+	u32 k;
+
+	if (a[0] == b[0] && a[1] == b[1])
+		return true;
+	for (k = 0; k < 4; k++) {
+		u32 x, y, xh, yh;
+
+		memcpy(&x, (u8 *)a + 4 * k, 4);
+		memcpy(&y, (u8 *)b + 4 * k, 4);
+		memcpy(&xh, (u8 *)a + 4 * (k | 1), 4);
+		memcpy(&yh, (u8 *)b + 4 * (k | 1), 4);
+		if (x == y || ((x & 0x7fc00000) == 0x7fc00000 && (y & 0x7fc00000) == 0x7fc00000) || ((xh & 0x7ff80000) == 0x7ff80000 && (yh & 0x7ff80000) == 0x7ff80000))
+			continue;
+		return false;
+	}
+	return true;
+}
+
+static bool compare(u32 t, u32 start)
+{
+	u32 n, k;
+
+	for (n = 0; n < nev[0] && n < nev[1]; n++) {
+		struct ev *a = &ev[0][n], *b = &ev[1][n];
+
+		on = 0;
+		if (a->rip != b->rip || a->exc != b->exc) {
+			s_("rip "); x_(b->rip); s_(" exc "); x_(b->exc); s_(", interp "); x_(a->rip); s_(" exc "); x_(a->exc);
+		} else if (a->cr2 != b->cr2) {
+			s_("cr2 "); x_(b->cr2); s_(", interp "); x_(a->cr2);
+		} else if (a->exc == EXIT_SYSCALL && a->fl != b->fl) {
+			s_("flags "); x_(b->fl); s_(", interp "); x_(a->fl);
+		} else if ((a->mxcsr ^ b->mxcsr) & ~0x3f || a->fpu != b->fpu || a->st != b->st) {
+			s_("fpu "); x_(b->mxcsr); s_("/"); x_(b->fpu); s_(", interp "); x_(a->mxcsr); s_("/"); x_(a->fpu);
+		} else {
+			for (k = 0; k < 16 && !on; k++)
+				if (a->r[k] != b->r[k]) {
+					s_("r"); x_(k); s_(" = "); x_(b->r[k]); s_(", interp "); x_(a->r[k]);
+				}
+			for (k = 0; k < 16 && !on; k++)
+				if (!same_x(a->q + 2 * k, b->q + 2 * k)) {
+					s_("xmm"); x_(k); s_(" = "); x_(b->q[2 * k + 1]); s_(":"); x_(b->q[2 * k]); s_(", interp "); x_(a->q[2 * k + 1]); s_(":"); x_(a->q[2 * k]);
+				}
+		}
+		if (on) {
+			u64 from = n ? ev[0][n - 1].rip : CODE + start;
+
+			s_("\n   program "); x_(t); s_(", event "); x_(n); s_(" at "); x_(a->rip - CODE); s_(" (exc "); x_(a->exc); s_(" fl "); x_(n ? ev[0][n - 1].fl : st0.fl); s_("), previous at "); x_(from - CODE);
+			flush();
+			return false;
+		}
+	}
+	if (nev[0] != nev[1]) {
+		s_("number of events "); x_(nev[1]); s_(", interp "); x_(nev[0]);
+	} else {
+		bool nan = false;
+
+		for (k = 0; k < DSIZE && !on; k += 8) {
+			u64 x, y;
+
+			memcpy(&x, mem_after[0] + k, 8);
+			memcpy(&y, mem_after[1] + k, 8);
+			if (x != y && !((x ^ y) << 1 == 0) && ((x ^ y) & ~0x8007ffff8007ffffULL)) {
+				s_("mem +"); x_(k); s_(" "); x_(y); s_(", interp "); x_(x);
+			} else if (x != y) {
+				nan = true;
+			}
+		}
+		(void)nan;
+	}
+	if (on) {
+		s_("\n   program "); x_(t);
+		flush();
+		return false;
+	}
+	return true;
+}
+
+/* With a single program: check every call of translated code by itself. */
+static bool checking;
+void x86_check_fn(u32 fn, u32 entry)
+{
+	static struct x86_cpu pre, post;
+	static u8 dpre[DSIZE], dpost[DSIZE], cpre[4096], cpost[4096];
+	static u64 trace[4000];
+	u32 n, k;
+	bool last = false;
+
+	if (!checking) {
+		((void (*)(u32, u32))fn)(entry, fn);
+		return;
+	}
+	pre = x86;
+	memcpy(dpre, data, DSIZE);
+	memcpy(cpre, cnt, 4096);
+	((void (*)(u32, u32))fn)(entry, fn);
+	post = x86;
+	memcpy(dpost, data, DSIZE);
+	memcpy(cpost, cnt, 4096);
+	x86 = pre;
+	memcpy(data, dpre, DSIZE);
+	memcpy(cnt, cpre, 4096);
+	x86.step = 1;
+	for (n = 0; n < 4000; n++) {
+		u32 r;
+
+		trace[n] = x86.rip;
+		if (x86.rip == post.rip && !memcmp_(x86.r, post.r, 128) && (post.exc || x86_get_arith_flags(&x86) == x86_get_arith_flags(&post)) &&
+		    !memcmp_(data, dpost, DSIZE) && !memcmp_(cnt, cpost, 4096)) {
+			for (k = 0; k < 16; k++)
+				if (!same_x(x86.fpu.xmm[k].q, post.fpu.xmm[k].q))
+					break;
+			if (k == 16)
+				goto same;
+		}
+		if (last)
+			break;
+		r = x86_run(&x86);
+		last = r != EXIT_DB;
+	}
+	on = 0;
+	s_("regs"); for (k = 0; k < 16; k++) { s_(" "); x_(pre.r[k]); } s_(" fl "); x_(x86_get_arith_flags(&pre)); s_(" cc "); x_(pre.cc_op); s_(" "); x_(pre.cc_dst); s_(" "); x_(pre.cc_src); s_(" -> "); x_(post.cc_op); s_(" "); x_(post.cc_dst); s_(" "); x_(post.cc_src); s_("\n");
+	s_("translated code: entry "); x_(pre.rip - CODE); s_(" exit "); x_(post.rip - CODE); s_(" exc "); x_(post.exc); s_(" fl "); x_(x86_get_arith_flags(&post)); s_("; path");
+	x86.step = 0;
+	x86 = pre;
+	x86.step = 1;
+	memcpy(data, dpre, DSIZE);
+	memcpy(cnt, cpre, 4096);
+	for (k = 0; k <= n && k < 60; k++) {
+		u32 j;
+
+		s_(" "); x_(x86.rip - CODE);
+		if (x86.rip == post.rip) {
+			s_("[");
+			for (j = 0; j < 16; j++)
+				if (x86.r[j] != post.r[j]) {
+					s_(" r"); x_(j); s_(" "); x_(x86.r[j]); s_(" not "); x_(post.r[j]);
+				}
+			for (j = 0; j < 16; j++)
+				if (!same_x(x86.fpu.xmm[j].q, post.fpu.xmm[j].q)) {
+					s_(" x"); x_(j); s_(" "); x_(x86.fpu.xmm[j].q[1]); s_(":"); x_(x86.fpu.xmm[j].q[0]); s_(" not "); x_(post.fpu.xmm[j].q[1]); s_(":"); x_(post.fpu.xmm[j].q[0]);
+				}
+			s_(" fl "); x_(x86_get_arith_flags(&x86)); s_("]");
+		}
+		x86_run(&x86);
+	}
+	flush();
+	checking = false;
+same:
+	x86 = post;
+	x86.step = 0;
+	x86_tlb_clear(&x86);
+	memcpy(data, dpost, DSIZE);
+	memcpy(cnt, cpost, 4096);
+}
+
+u32 EXPORT(test)(u32 seed, u32 count, u32 what, u32 only);
+u32 EXPORT(test)(u32 seed, u32 count, u32 what, u32 only)
+{
+	u32 t, k, bad = 0, quit = 0, events = 0;
+	static bool inited;
+
+	m32 = what & 4;			/* the same four kinds once more */
+	what &= 3;
+	sysc[0] = m32 ? 0xcd : 0x0f;	/* int 0x80, syscall */
+	sysc[1] = m32 ? 0x80 : 0x05;
+	seg_ok = true;
+	if (!inited) {
+		x86_init();
+		inited = true;
+	}
+	for (t = only != ~0u ? only : 0; t < count; t++) {
+		u32 start;
+
+		if (only != ~0u && t > only)
+			break;
+		rs[0] = (seed * 1000003ULL + t) * 0x9e3779b97f4a7c15ULL + 1;
+		rs[1] = t ^ 0xdeadbeefcafef00dULL;
+		for (k = 0; k < 20; k++)
+			rnd();
+		for (k = 0; k < DSIZE; k += 8) {
+			u64 v = k & 64 ? rf64() : rn(4) ? rval() : DATA + rn(DSIZE - 64);
+
+			memcpy(init_data + k, &v, 8);
+		}
+		gen_prog(what);
+		for (k = 0; k < NCODE; k++)
+			x86_code_flush_page((u32)cpages / 4096 + k);
+		memset(cpages, 0xcc, sizeof(cpages));
+		start = 4096 - rn(rn(2) ? 64 : 3000);
+		memcpy(cpages + start, prog, plen);
+		st0.start = CODE + start;
+		for (k = 0; k < 16; k++)
+			st0.r[k] = rn(3) || k == RSP ? good(k) : m32 && k < 8 ? (u32)rval() : rval();
+		st0.fl = rnd() & FL_ARITH;
+		x86_fpu_init_state(&st0.f);
+		for (k = 0; k < 16; k++)
+			rvec(st0.f.xmm[k].b);
+		if (!rn(8))
+			st0.f.mxcsr = 0x1f80 | rn(4) << 13 | rn(2) << 15 | rn(2) << 6;
+		st0.f.tags = rnd();
+		st0.f.top = rn(8);
+		for (k = 0; k < 8; k++)
+			st0.f.st[k] = rf80();
+		gave_up = false;
+		run(0, 0);
+		if (gave_up) {
+			quit++;
+			continue;
+		}
+		checking = only != ~0u;
+		run(1, 1);
+		checking = false;
+		if (gave_up) {
+			s_("only the translated program does not finish\n   program "); x_(t); flush();
+			bad++;
+			continue;
+		}
+		events += nev[0];
+		if (!compare(t, start)) {
+			if (++bad < 6 || only != ~0u) {
+				if (only != ~0u) {
+					s_("start "); x_(start); flush();
+					dump(start, plen);
+					flush();
+				}
+			}
+			if (bad > 12)
+				break;
+		}
+	}
+	s_("ran "); x_(t); s_(" programs (hex), gave up on "); x_(quit); s_(", events "); x_(events); s_(", modules "); x_(njit); s_(", bytes "); x_(jitbytes); s_(", differ "); x_(bad); s_(", live "); x_(live_bytes);
+	flush();
+	return bad;
+}

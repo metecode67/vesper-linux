@@ -1,0 +1,8 @@
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/nix/profile/bin
+export PAGER=less LESS=-R EDITOR=nano CHARSET=UTF-8 LANG=C.UTF-8
+export PIP_BREAK_SYSTEM_PACKAGES=1 PIP_ROOT_USER_ACTION=ignore PIP_DISABLE_PIP_VERSION_CHECK=1
+export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+export XDG_RUNTIME_DIR=/run XDG_DATA_DIRS=/usr/local/share:/usr/share:/nix/profile/share
+umask 022
+for f in /etc/profile.d/*.sh; do [ -r "$f" ] && . "$f"; done; unset f
+[ -n "$BASH_VERSION" ] && case $- in *i*) [ -r ~/.bashrc ] && . ~/.bashrc;; esac

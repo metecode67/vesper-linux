@@ -1,0 +1,408 @@
+// The network behind eth0: a small TCP/IP endpoint in JavaScript.
+//
+// A page cannot open sockets, but it can fetch().  So this side answers ARP,
+// DHCP, DNS and ping itself, accepts every TCP connection the guest makes to
+// port 80 or 443, reads the HTTP request out of it (ending TLS with a
+// certificate made up on the spot) and lets the browser fetch the URL.
+// Servers have to allow that (CORS): PyPI, npm, GitHub raw and jsDelivr do.
+// With a relay (WebSocket carrying Ethernet frames) all of this is bypassed.
+'use strict';
+
+const GW = 0x0a000202, DNSIP = 0x0a000203, GUEST = 0x0a00020f, MASK = 0xffffff00;
+const GWMAC = [0x02, 0x76, 0x65, 0x73, 0x70, 0xfe];
+const enc8 = s => new TextEncoder().encode(s), dec8 = b => new TextDecoder().decode(b);
+const cat = (...a) => { let n = 0; for (const x of a) n += x.length; const r = new Uint8Array(n); n = 0; for (const x of a) { r.set(x, n); n += x.length; } return r; };
+const ipStr = ip => [ip >>> 24, ip >> 16 & 255, ip >> 8 & 255, ip & 255].join('.');
+
+class Conn {                           // our end of a TCP connection
+  constructor(st, key, lip, lport, rport) {
+    Object.assign(this, { st, key, lip, lport, rport, state: 'new', snd: (Math.random() * 2 ** 31) >>> 0, una: 0, rcv: 0, win: 65535, scale: 0, mss: 1460, q: [], qlen: 0, inflight: [], fin: false, finSent: false, ondata: null, onend: null, onopen: null, ondrain: null });
+    this.una = this.snd;
+  }
+  send(flags, data, seq = this.snd, opts) { this.st.tcpOut(this, flags, data || new Uint8Array(0), seq, opts); }
+  write(b) { if (this.state === 'closed' || !b.length) return; this.q.push(b); this.qlen += b.length; this.pump(); }
+  // resolves once little enough is waiting, so that big downloads do not pile up
+  drained() { return this.qlen < 262144 || this.state === 'closed' ? Promise.resolve() : new Promise(r => { this.ondrain = r; }); }
+  end() { if (!this.fin) { this.fin = true; this.pump(); } }
+  reset() { if (this.state !== 'closed') { this.send(0x14); this.drop(); } }
+  drop() { this.state = 'closed'; this.st.conns.delete(this.key); clearTimeout(this.rto); this.qlen = 0; this.q = []; if (this.ondrain) { this.ondrain(); this.ondrain = null; } }
+  pump() {
+    if (this.state !== 'open' && this.state !== 'closing') return;
+    while (this.qlen) {
+      const room = Math.min(this.mss, this.win - ((this.snd - this.una) >>> 0));
+      if (room <= 0 || this.st.congested()) break;
+      let b = this.q[0];
+      if (b.length > room) { this.q[0] = b.subarray(room); b = b.subarray(0, room); } else {
+        this.q.shift();
+        while (b.length < room && this.q.length) {      // fill the segment
+          const c = this.q[0], k = Math.min(room - b.length, c.length);
+          b = cat(b, c.subarray(0, k));
+          if (k === c.length) this.q.shift(); else this.q[0] = c.subarray(k);
+        }
+      }
+      this.qlen -= b.length;
+      this.inflight.push([this.snd, b]);
+      this.send(0x18, b);
+      this.snd = (this.snd + b.length) >>> 0;
+    }
+    if (this.fin && !this.qlen && !this.finSent) { this.finSent = true; this.send(0x11); this.snd = (this.snd + 1) >>> 0; }
+    if (this.ondrain && this.qlen < 131072) { const f = this.ondrain; this.ondrain = null; f(); }
+    this.arm();
+  }
+  arm() {                              // the guest may have dropped something
+    clearTimeout(this.rto);
+    if (!this.inflight.length && !this.qlen) return;
+    this.rto = setTimeout(() => {
+      const f = this.inflight[0];
+      if (f) this.send(0x18, f[1], f[0]);
+      this.pump();
+    }, 400);
+  }
+  segment(seq, ack, flags, win, data) {
+    if (flags & 4) { const f = this.onend; this.drop(); f && f(true); return; }
+    if (flags & 2) return;
+    this.win = win << this.scale;
+    if (flags & 16) {
+      const n = (ack - this.una) >>> 0;
+      if (n && n <= ((this.snd - this.una) >>> 0)) {
+        this.una = ack;
+        while (this.inflight.length && ((ack - this.inflight[0][0]) | 0) >= this.inflight[0][1].length) this.inflight.shift();
+      }
+      if (this.state === 'syn') { this.state = 'open'; this.onopen && this.onopen(this); }
+    }
+    const off = (this.rcv - seq) | 0;
+    let got = false;
+    if (off >= 0 && off < data.length) { data = data.subarray(off); this.rcv = (this.rcv + data.length) >>> 0; got = true; } else if (data.length) this.send(16);
+    if (flags & 1 && ((seq + data.length + (got ? off : 0)) >>> 0) === this.rcv) {
+      this.rcv = (this.rcv + 1) >>> 0;
+      this.send(16);
+      if (got && this.ondata) this.ondata(data);
+      if (this.state === 'open') this.state = 'closing';
+      const f = this.onend; this.onend = null; f && f(false);
+      this.gotFin = true;
+    } else if (got) {
+      this.send(16);
+      this.ondata && this.ondata(data);
+    }
+    if (this.state !== 'closed') this.pump();
+    if (this.gotFin && this.finSent && this.una === this.snd) this.drop();
+  }
+}
+
+class Network {
+  // opts: toGuest(frame, raw) -> bool, relay, corsProxy, log, fetch
+  constructor(opts) {
+    this.o = opts; this.conns = new Map(); this.names = new Map(); this.byName = new Map(); this.nextIp = 0xc6120001;
+    this.out = []; this.guestMac = [255, 255, 255, 255, 255, 255]; this.id = 1; this.sport = 40000; this.tx = 0; this.rx = 0;
+    this.certs = new Map();
+    if (opts.relay) this.openRelay(opts.relay);
+    else this.tls = typeof crypto !== 'undefined' && crypto.subtle ? makeCA().catch(e => { this.log('tls: ' + e.message); return null; }) : Promise.resolve(null);
+  }
+  log(s) { this.o.log && this.o.log(s); }
+  caPem() { return this.tls ? this.tls.then(ca => ca && ca.pem) : Promise.resolve(null); }
+
+  openRelay(url) {
+    const ws = this.ws = new WebSocket(url);
+    ws.binaryType = 'arraybuffer';
+    this.pend = [];
+    ws.onopen = () => { for (const f of this.pend) ws.send(f); this.pend = null; this.log('relay connected'); };
+    ws.onmessage = e => { if (typeof e.data !== 'string') this.toGuest(new Uint8Array(e.data)); };
+    ws.onclose = () => { this.log('relay closed; trying again'); this.pend = []; setTimeout(() => this.openRelay(url), 5000); };
+  }
+
+  // ---- frames
+  congested() { return this.out.length > 512; }
+  toGuest(f) { this.rx += f.length; this.out.push(f); this.flush(); }
+  flush() {
+    let n = 0;
+    while (n < this.out.length && this.o.toGuest(this.out[n], !!this.ws)) n++;
+    this.out.splice(0, n);
+    if (this.out.length && !this.timer) this.timer = setTimeout(() => { this.timer = 0; this.flush(); if (!this.out.length) for (const c of this.conns.values()) c.pump(); }, 2);
+  }
+  fromGuest(f) {
+    this.tx += f.length;
+    if (this.ws) { if (this.pend) this.pend.push(f); else if (this.ws.readyState === 1) this.ws.send(f); return; }
+    if (f.length < 34) return;
+    const v = new DataView(f.buffer, f.byteOffset, f.length), type = v.getUint16(12);
+    this.guestMac = [...f.subarray(6, 12)];
+    if (type === 0x806 && v.getUint16(20) === 1) {
+      const ip = v.getUint32(38);
+      if (ip === v.getUint32(28) || ip === GUEST) return;      // probes for its own address
+      this.toGuest(cat(f.subarray(6, 12), GWMAC, f.subarray(12, 20), [0, 2], GWMAC, f.subarray(38, 42), f.subarray(22, 32)));
+    } else if (type === 0x800 && f[14] >> 4 === 4) {
+      const h = (f[14] & 15) * 4, len = v.getUint16(16), src = v.getUint32(26), dst = v.getUint32(30), p = f.subarray(14 + h, 14 + len);
+      if (v.getUint16(20) & 0x3fff) return;                    // no fragments
+      if (f[23] === 6) this.tcpIn(src, dst, p);
+      else if (f[23] === 17) this.udpIn(src, dst, p);
+      else if (f[23] === 1 && p[0] === 8) {
+        const r = p.slice(); r[0] = 0;
+        const c = (r[2] << 8 | r[3]) + 0x800; r[2] = (c >> 8) + (c >> 16) & 255; r[3] = c + (c >> 16);
+        this.ip(1, dst, src, r);
+      }
+    }
+  }
+  ip(proto, src, dst, p) {
+    const f = new Uint8Array(34 + p.length), v = new DataView(f.buffer);
+    f.set(this.guestMac); f.set(GWMAC, 6); f[12] = 8;
+    f[14] = 0x45; v.setUint16(16, 20 + p.length); v.setUint16(18, this.id++ & 0xffff); f[20] = 0x40; f[22] = 64; f[23] = proto;
+    v.setUint32(26, src); v.setUint32(30, dst);
+    let s = 0;
+    for (let i = 14; i < 34; i += 2) s += v.getUint16(i);
+    s = (s & 0xffff) + (s >> 16); v.setUint16(24, ~(s + (s >> 16)) & 0xffff);
+    f.set(p, 34);
+    this.toGuest(f);
+  }
+  udp(src, sport, dst, dport, data) {
+    const p = new Uint8Array(8 + data.length), v = new DataView(p.buffer);
+    v.setUint16(0, sport); v.setUint16(2, dport); v.setUint16(4, p.length); p.set(data, 8);
+    this.ip(17, src, dst, p);
+  }
+
+  // ---- DHCP, DNS
+  udpIn(src, dst, p) {
+    const v = new DataView(p.buffer, p.byteOffset, p.length), sport = v.getUint16(0), dport = v.getUint16(2), d = p.subarray(8, v.getUint16(4));
+    if (dport === 67) this.dhcp(d);
+    else if (dport === 53) this.dns(d, a => this.udp(dst, 53, src, sport, a));
+    else if (dport === 123 && d.length >= 48) {
+      const r = new Uint8Array(48), w = new DataView(r.buffer), t = Date.now() / 1000 + 2208988800;
+      r[0] = 0x24; r[1] = 1; r[2] = 3; r[3] = 0xec; r.set(d.subarray(40, 48), 24);
+      for (const o of [16, 32, 40]) { w.setUint32(o, t); w.setUint32(o + 4, (t % 1) * 2 ** 32); }
+      this.udp(dst, 123, src, sport, r);
+    }
+  }
+  dhcp(d) {
+    let type = 0;
+    for (let i = 240; i < d.length && d[i] !== 255; i += d[i] ? d[i + 1] + 2 : 1) if (d[i] === 53) type = d[i + 2];
+    if (type !== 1 && type !== 3) return;
+    const r = new Uint8Array(300), v = new DataView(r.buffer), ip4 = a => [a >>> 24, a >> 16 & 255, a >> 8 & 255, a & 255];
+    r.set(d.subarray(0, 44)); r[0] = 2; v.setUint32(16, GUEST); v.setUint32(20, GW);
+    v.setUint32(236, 0x63825363);
+    r.set([53, 1, type === 1 ? 2 : 5, 54, 4, ...ip4(GW), 51, 4, 0, 1, 0x51, 0x80, 1, 4, ...ip4(MASK), 3, 4, ...ip4(GW), 6, 4, ...ip4(DNSIP), 12, 6, ...enc8('vesper'), 255], 240);
+    this.udp(GW, 67, 0xffffffff, 68, r);
+  }
+  dns(d, reply) {
+    const v = new DataView(d.buffer, d.byteOffset, d.length), labels = [];
+    let i = 12;
+    while (d[i]) { labels.push(dec8(d.subarray(i + 1, i + 1 + d[i]))); i += d[i] + 1; }
+    const type = v.getUint16(i + 1), q = d.slice(12, i + 5), name = labels.join('.').toLowerCase();
+    let ans = [], code = 0;
+    const rr = (t, data) => cat([0xc0, 12, t >> 8, t, 0, 1, 0, 0, 0x0e, 0x10, data.length >> 8, data.length], data);
+    if (type === 1) {
+      const ip = this.lookup(name);
+      if (ip) ans = [rr(1, [ip >>> 24, ip >> 16 & 255, ip >> 8 & 255, ip & 255])]; else code = 3;
+    } else if (type === 12) {
+      const a = labels.slice(0, 4).reverse().reduce((x, y) => (x * 256 + +y) >>> 0, 0), n = a === GW ? 'gateway.vesper' : a === GUEST ? 'vesper' : this.names.get(a);
+      if (n) ans = [rr(12, cat(...n.split('.').map(l => cat([l.length], enc8(l))), [0]))]; else code = 3;
+    } else if (!this.lookup(name)) code = 3;
+    reply(cat([d[0], d[1], 0x81, 0x80 | code, 0, 1, 0, ans.length, 0, 0, 0, 0], q, ...ans));
+  }
+  lookup(name) {
+    if (name === 'gateway.vesper' || name === 'host.vesper' || name === 'gateway' || name === 'host') return GW;
+    if (name === 'vesper') return GUEST;
+    if (!/^[a-z0-9_-]+(\.[a-z0-9_-]+)+$/.test(name)) return 0;
+    let ip = this.byName.get(name);
+    if (!ip) { ip = this.nextIp++; this.byName.set(name, ip); this.names.set(ip, name); }
+    return ip;
+  }
+
+  // ---- TCP
+  tcpOut(c, flags, data, seq, opts) {
+    const o = opts || [], p = new Uint8Array(20 + o.length + data.length), v = new DataView(p.buffer);
+    v.setUint16(0, c.lport); v.setUint16(2, c.rport); v.setUint32(4, seq); v.setUint32(8, flags & 16 ? c.rcv : 0);
+    p[12] = (5 + o.length / 4) << 4; p[13] = flags; v.setUint16(14, flags & 2 ? 65535 : 32768);      // scale 5: 1 MiB
+    p.set(o, 20); p.set(data, 20 + o.length);
+    this.ip(6, c.lip, GUEST, p);
+  }
+  static options(p) {
+    const o = { mss: 536, scale: -1 };
+    for (let i = 20, e = (p[12] >> 4) * 4; i < e && p[i]; i += p[i] === 1 ? 1 : p[i + 1] || 1) { if (p[i] === 2) o.mss = p[i + 2] << 8 | p[i + 3]; if (p[i] === 3) o.scale = p[i + 2]; }
+    return o;
+  }
+  tcpIn(src, dst, p) {
+    const v = new DataView(p.buffer, p.byteOffset, p.length), rport = v.getUint16(0), lport = v.getUint16(2), seq = v.getUint32(4), ack = v.getUint32(8), flags = p[13], win = v.getUint16(14);
+    const data = p.subarray((p[12] >> 4) * 4), key = dst + ':' + lport + ':' + rport;
+    let c = this.conns.get(key);
+    if (flags & 2 && !(flags & 16)) {                          // SYN
+      if (c) { if (c.state !== 'syn') c.drop(); else return; }
+      c = new Conn(this, key, dst, lport, rport);
+      const o = Network.options(p);
+      c.rcv = (seq + 1) >>> 0; c.win = win; c.mss = Math.min(o.mss, 1460); c.scale = Math.max(o.scale, 0);
+      if (!this.accept(c)) { c.send(0x14); return; }
+      this.conns.set(key, c); c.state = 'syn';
+      c.send(0x12, null, c.snd, o.scale < 0 ? [2, 4, 5, 0xb4] : [2, 4, 5, 0xb4, 1, 3, 3, 5]);
+      c.snd = (c.snd + 1) >>> 0;
+    } else if (!c) {
+      if (!(flags & 4)) { const t = new Conn(this, key, dst, lport, rport); t.rcv = (seq + data.length + (flags & 1)) >>> 0; t.send(0x14, null, ack); }
+    } else if (c.state === 'connect') {                        // SYN-ACK to connect()
+      if (flags & 4) { c.drop(); c.onend && c.onend(true); return; }
+      if (!(flags & 2)) return;
+      const o = Network.options(p);
+      c.rcv = (seq + 1) >>> 0; c.una = ack; c.win = win; c.mss = Math.min(o.mss, 1460); c.scale = Math.max(o.scale, 0); c.state = 'open';
+      c.send(16); c.onopen && c.onopen(c); c.pump();
+    } else c.segment(seq, ack, flags, win, data);
+  }
+  connect(port) {                      // to a server in the guest
+    const rport = port, lport = this.sport = this.sport >= 60000 ? 40000 : this.sport + 1, key = GW + ':' + lport + ':' + rport;
+    const c = new Conn(this, key, GW, lport, rport);
+    return new Promise((ok, fail) => {
+      c.state = 'connect'; this.conns.set(key, c);
+      const t = setTimeout(() => { c.drop(); fail(new Error('no answer')); }, 5000);
+      c.onopen = () => { clearTimeout(t); c.onend = null; ok(c); };
+      c.onend = () => { clearTimeout(t); fail(new Error('nothing listens on port ' + port)); };
+      c.send(2, null, c.snd, [2, 4, 5, 0xb4, 1, 3, 3, 5]); c.snd = (c.snd + 1) >>> 0;
+    });
+  }
+  accept(c) {
+    const host = c.lip === GW ? 'gateway.vesper' : this.names.get(c.lip) || ipStr(c.lip);
+    if (c.lport === 80 || c.lport === 8080 && c.lip !== GW) { this.http(c, host, false, c.lport); return true; }
+    if (c.lport === 443 && c.lip !== GW) { this.https(c, host); return true; }
+    this.log(`tcp ${host}:${c.lport} refused: only HTTP(S) gets out without a relay`);
+    return false;
+  }
+
+  // ---- HTTP(S) gateway
+  async https(c, host) {
+    const early = [];
+    c.ondata = d => early.push(d.slice());
+    const ca = await this.tls;
+    if (!ca) return c.reset();
+    const s = new TlsServer(ca, host, this.certs, b => c.write(b));
+    s.drained = () => s.flushed().then(() => c.drained()); s.end = () => { s.close(); s.flushed().then(() => c.end()); }; s.reset = () => c.reset();
+    c.ondata = d => s.feed(d.slice()); c.onend = () => s.onend && s.onend();
+    s.onfail = e => { this.log(`tls ${host}: ${e.message}`); c.reset(); };
+    this.http(s, host, true, 443);
+    for (const d of early) s.feed(d);
+  }
+  http(c, host, tls, port) {
+    let buf = new Uint8Array(0), busy = false, want = null, gone = false;
+    const step = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        for (;;) {
+          if (!want) {
+            let e = -1;
+            for (let i = 0; i + 3 < buf.length; i++) if (buf[i] === 13 && buf[i + 1] === 10 && buf[i + 2] === 13 && buf[i + 3] === 10) { e = i; break; }
+            if (e < 0) break;
+            const [line, ...hs] = dec8(buf.subarray(0, e)).split('\r\n'), h = {};
+            for (const l of hs) { const k = l.indexOf(':'); if (k > 0) h[l.slice(0, k).toLowerCase()] = l.slice(k + 1).trim(); }
+            const [method, target, version] = line.split(' ');
+            buf = buf.slice(e + 4);
+            want = { method, target, version, h, len: +(h['content-length'] || 0), chunked: /chunked/i.test(h['transfer-encoding'] || ''), parts: [] };
+            if (/100-continue/i.test(h.expect || '')) c.write(enc8('HTTP/1.1 100 Continue\r\n\r\n'));
+          }
+          if (want.chunked) {
+            let done = false;
+            for (;;) {
+              const i = buf.findIndex((b, k) => b === 13 && buf[k + 1] === 10);
+              if (i < 0) break;
+              const n = parseInt(dec8(buf.subarray(0, i)), 16);
+              if (buf.length < i + 4 + n) break;
+              if (n) want.parts.push(buf.slice(i + 2, i + 2 + n)); else done = true;
+              buf = buf.slice(i + 4 + n);
+              if (done) break;
+            }
+            if (!done) break;
+          } else {
+            if (buf.length < want.len) break;
+            want.parts.push(buf.slice(0, want.len)); buf = buf.slice(want.len);
+          }
+          const r = want; want = null;
+          const keep = await this.serve(c, r, host, tls, port, () => gone);
+          if (!keep) { c.end(); return; }
+        }
+      } catch (e) { this.log(`http ${host}: ${e.message}`); c.reset(); } finally { busy = false; }
+    };
+    c.ondata = d => { buf = buf.length ? cat(buf, d) : d.slice(); step(); };
+    c.onend = () => { gone = true; if (!busy) c.end(); };
+  }
+  async serve(c, r, host, tls, port, gone) {
+    const keep = r.version === 'HTTP/1.1' && !/close/i.test(r.h.connection || '');
+    const head = (status, text, h) => c.write(enc8(`HTTP/1.1 ${status} ${text || 'OK'}\r\n${h.map(x => x.join(': ')).join('\r\n')}\r\n\r\n`));
+    const say = (status, text, body, type = 'text/plain') => { const b = enc8(body); head(status, text, [['Content-Type', type + '; charset=utf-8'], ['Content-Length', b.length], ['Connection', keep ? 'keep-alive' : 'close']]); if (r.method !== 'HEAD') c.write(b); return keep; };
+    let url = r.target;
+    if (/^https?:/i.test(url)) { const u = new URL(url); host = u.host; url = u.pathname + u.search; } else {
+      const hh = (r.h.host || '').replace(/:(80|443)$/, '');
+      if (hh && hh !== ipStr(GW)) host = hh; else if (port === 8080) host += ':8080';
+    }
+    if (host === 'gateway.vesper' || host === ipStr(GW)) return say(200, 'OK', `Vesper gateway\nto guest ${this.rx} bytes, from guest ${this.tx} bytes, ${this.conns.size} connections\nnames looked up:\n${[...this.names].map(([a, n]) => `  ${ipStr(a)}  ${n}`).join('\n')}\n`);
+    const headers = {}, body = r.parts.length && r.method !== 'GET' && r.method !== 'HEAD' ? cat(...r.parts) : undefined;
+    for (const k of ['accept', 'accept-language', 'range', 'content-type', 'authorization']) if (r.h[k]) headers[k] = r.h[k];
+    const urls = [`https://${host}${url}`];
+    if (!tls) urls.push(`http://${host}${url}`);
+    if (this.o.corsProxy) urls.push(this.o.corsProxy.includes('{url}') ? this.o.corsProxy.replace('{url}', encodeURIComponent(urls[0])) : this.o.corsProxy + urls[0]);
+    let res, err;
+    const abort = new AbortController(), f = this.o.fetch || fetch;
+    for (const u of urls) {
+      try { res = await f(u, { method: r.method, headers, body, signal: abort.signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' }); break; } catch (e) { err = e; }
+    }
+    if (!res) {
+      this.log(`${r.method} ${urls[0]}: ${err && err.message}`);
+      return say(502, 'Bad Gateway', `Vesper: the browser could not fetch ${urls[0]}\n(${err && err.message})\n\nEither the site is down or it does not let web pages read it (no CORS header).\nA relay or a CORS proxy, see Machine > Network in the page, gets around that.\n`);
+    }
+    // The body arrives unpacked, but Content-Length counts the packed bytes, and
+    // for other origins Content-Encoding, which would tell, is hidden.  So that
+    // length is only good where the browser asks for no packing: with a Range.
+    const hs = [], len = +res.headers.get('content-length') || 0, coded = res.headers.get('content-encoding'), type = res.headers.get('content-type') || '';
+    const none = r.method === 'HEAD' || res.status === 204 || res.status === 304, ranged = res.status === 206 && r.h.range && !coded && len;
+    res.headers.forEach((v, k) => { if (!/^(content-(length|encoding)|transfer-encoding|connection|keep-alive|alt-svc|strict-transport-security)$/.test(k)) hs.push([k, v]); });
+    hs.push(['Connection', keep ? 'keep-alive' : 'close']);
+    const from = ranged && !res.headers.get('content-range') && /^bytes=(\d+)-/.exec(r.h.range);
+    if (from) hs.push(['Content-Range', `bytes ${from[1]}-${+from[1] + len - 1}/*`]);
+    if (none) {
+      if (r.method === 'HEAD' && len && !coded && !/text|json|javascript|xml|wasm/.test(type)) hs.push(['Content-Length', len]);
+      head(res.status, res.statusText, hs); abort.abort();
+      return keep;
+    }
+    const rd = res.body && res.body.getReader(), first = [];
+    let size = !rd ? 0 : ranged ? len : -1, n = 0;
+    if (size < 0 && len && len < 262144) {                       // short: read it, then the length is known
+      while (n < 4194304) { const { done, value } = await rd.read(); if (done) { size = n; break; } first.push(value); n += value.length; }
+      n = 0;
+    }
+    const chunk = size < 0 && keep;
+    if (size >= 0) hs.push(['Content-Length', size]); else if (chunk) hs.push(['Transfer-Encoding', 'chunked']);
+    head(res.status, res.statusText, hs);
+    for (;;) {
+      const { done, value } = first.length ? { value: first.shift() } : rd ? await rd.read() : { done: true };
+      if (done) break;
+      if (gone()) { abort.abort(); return false; }
+      n += value.length;
+      for (let i = 0; i < value.length; i += 65536) {
+        const v = value.subarray(i, i + 65536);
+        if (chunk) c.write(enc8(v.length.toString(16) + '\r\n'));
+        c.write(v);
+        if (chunk) c.write(enc8('\r\n'));
+        await c.drained();
+      }
+    }
+    if (size >= 0 && n !== size) throw new Error(`${n} bytes instead of ${size}`);
+    if (chunk) c.write(enc8('0\r\n\r\n'));
+    return keep && (chunk || size >= 0);
+  }
+  // GET from a server in the guest, for the preview panel
+  async get(port, path = '/') {
+    const c = await this.connect(port);
+    return new Promise((ok, fail) => {
+      const parts = [];
+      const t = setTimeout(() => { c.reset(); fail(new Error('timed out')); }, 20000);
+      c.ondata = d => parts.push(d.slice());
+      c.onend = () => {
+        clearTimeout(t); c.end();
+        const b = cat(...parts);
+        let e = 0;
+        while (e + 3 < b.length && !(b[e] === 13 && b[e + 1] === 10 && b[e + 2] === 13)) e++;
+        const [line, ...hs] = dec8(b.subarray(0, e)).split('\r\n'), h = {};
+        for (const l of hs) { const k = l.indexOf(':'); h[l.slice(0, k).toLowerCase()] = l.slice(k + 1).trim(); }
+        ok({ status: +line.split(' ')[1] || 0, headers: h, body: b.slice(e + 4) });
+      };
+      c.write(enc8(`GET ${path} HTTP/1.0\r\nHost: vesper:${port}\r\nUser-Agent: Vesper-Preview\r\nConnection: close\r\n\r\n`));
+    });
+  }
+}
+
+if (typeof module !== 'undefined') {
+  const t = require('./tls.js');
+  globalThis.makeCA = t.makeCA; globalThis.TlsServer = t.TlsServer;
+  module.exports = { Network };
+}

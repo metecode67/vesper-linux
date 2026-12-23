@@ -1,0 +1,10 @@
+#!/bin/sh
+# called by udhcpc with the lease in the environment
+case $1 in
+deconfig) ip addr flush dev "$interface"; ip link set "$interface" up;;
+bound|renew)
+	ip addr replace "$ip/${mask:-24}" dev "$interface"
+	[ -n "$router" ] && ip route replace default via "${router%% *}" dev "$interface"
+	{ [ -n "$domain" ] && echo "search $domain"; for n in $dns; do echo "nameserver $n"; done; } > /run/vesper/resolv.conf;;
+esac
+exit 0

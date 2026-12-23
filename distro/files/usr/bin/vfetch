@@ -1,0 +1,13 @@
+#!/bin/bash
+# a look at the machine
+. /etc/os-release
+a=$'\e[38;5;215m' r=$'\e[38;5;174m' s=$'\e[38;5;109m' d=$'\e[38;5;245m' o=$'\e[0m'
+read -r up _ </proc/uptime; up=${up%.*}
+while read -r k v _; do case $k in MemTotal:) t=$v;; MemAvailable:) f=$v;; esac; done </proc/meminfo
+art=("" "           $a▲$o" "          $a▟█▙$o" "    $a▗▄▄▟███▙▄▄▖$o" "       $a▀▜███▛▀$o" "         $a▜█▛$o" "          $a▼$o" "" "  $r▁▂▃▄▅▅▄▃▂▁▁▂▃▄▃▂▁$o" "  $s▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔$o")
+info=("$a$(id -un)$o@$a$(hostname)$o" "$d─────────────$o"
+ "${a}system$o   $PRETTY_NAME" "${a}kernel$o   Linux $(uname -r), wasm32 port" "${a}programs$o x86_64, translated to WebAssembly"
+ "${a}host$o     a browser tab" "${a}up$o       $((up/60)) min $((up%60)) s" "${a}shell$o    bash ${BASH_VERSION%%(*}"
+ "${a}memory$o   $(((t-f)/1024)) of $((t/1024)) MB" "${a}vpkg$o     $(ls /nix/var/vpkg/roots 2>/dev/null | wc -l) installed, $(($(wc -l </usr/share/vesper/packages)-1)) available")
+echo; for i in "${!info[@]}"; do l=${art[i]}; p=$(printf %s "$l" | sed 's/\x1b\[[0-9;]*m//g'); printf '%s%*s%s\n' "$l" $((24-${#p})) '' "${info[i]}"; done
+printf '\n%24s' ''; for c in 0 1 2 3 4 5 6 7; do printf '\e[4%sm   ' $c; done; printf "$o\n\n"

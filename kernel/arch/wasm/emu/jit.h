@@ -1,0 +1,145 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+#ifndef _X86_JIT_H
+#define _X86_JIT_H
+#include "insn.h"
+
+/* wasm locals */
+enum {
+	L_ENTRY, L_SELF,		/* parameters: where to start, table index of this function */
+	/* i64 */
+	L_R0, L_PC0 = L_R0 + 16, L_RIP, L_CCD, L_CCS, L_FA, L_VA, L_A, L_B, L_T, L_M1, L_M2, L_M3,
+	L_STAG, L_RA,			/* page of the stack; where the last call returns to */
+	/* i32 */
+	L_CCOP, L_NEXT, L_TI, L_HA, L_A32, L_B32, L_T32,
+	L_SADD, L_RN,			/* host address - guest address there; dispatch index of L_RA */
+	/* v128 */
+	L_X0, L_V = L_X0 + 16, L_W,
+	/* f64 */
+	L_FX, L_FY, L_FR,
+	/* f32 */
+	L_GX, L_GY, L_GR,
+	N_LOCALS
+};
+
+/* imported helpers; function index = value */
+enum { H_LD, H_ST, H_WPTR, H_LDV, H_STV, H_EXEC, H_COND, H_FLAGS, H_NAN64, H_NAN32, H_NR };
+
+enum {
+	I32_LOAD = 0x28, I64_LOAD, F32_LOAD, F64_LOAD, I32_LOAD8_S, I32_LOAD8_U, I32_LOAD16_S, I32_LOAD16_U,
+	I64_LOAD8_S, I64_LOAD8_U, I64_LOAD16_S, I64_LOAD16_U, I64_LOAD32_S, I64_LOAD32_U,
+	I32_STORE, I64_STORE, F32_STORE, F64_STORE, I32_STORE8, I32_STORE16, I64_STORE8, I64_STORE16, I64_STORE32,
+	I32_EQZ = 0x45, I32_EQ, I32_NE, I32_LT_S, I32_LT_U, I32_GT_S, I32_GT_U, I32_LE_S, I32_LE_U, I32_GE_S, I32_GE_U,
+	I64_EQZ, I64_EQ, I64_NE, I64_LT_S, I64_LT_U, I64_GT_S, I64_GT_U, I64_LE_S, I64_LE_U, I64_GE_S, I64_GE_U,
+	F32_EQ, F32_NE, F32_LT, F32_GT, F32_LE, F32_GE, F64_EQ, F64_NE, F64_LT, F64_GT, F64_LE, F64_GE,
+	I32_CLZ, I32_CTZ, I32_POPCNT, I32_ADD, I32_SUB, I32_MUL, I32_DIV_S, I32_DIV_U, I32_REM_S, I32_REM_U,
+	I32_AND, I32_OR, I32_XOR, I32_SHL, I32_SHR_S, I32_SHR_U, I32_ROTL, I32_ROTR,
+	I64_CLZ, I64_CTZ, I64_POPCNT, I64_ADD, I64_SUB, I64_MUL, I64_DIV_S, I64_DIV_U, I64_REM_S, I64_REM_U,
+	I64_AND, I64_OR, I64_XOR, I64_SHL, I64_SHR_S, I64_SHR_U, I64_ROTL, I64_ROTR,
+	F32_ABS, F32_NEG, F32_CEIL, F32_FLOOR, F32_TRUNC, F32_NEAREST, F32_SQRT, F32_ADD, F32_SUB, F32_MUL, F32_DIV, F32_MIN, F32_MAX, F32_COPYSIGN,
+	F64_ABS, F64_NEG, F64_CEIL, F64_FLOOR, F64_TRUNC, F64_NEAREST, F64_SQRT, F64_ADD, F64_SUB, F64_MUL, F64_DIV, F64_MIN, F64_MAX, F64_COPYSIGN,
+	I32_WRAP, I32_TRUNC_F32_S, I32_TRUNC_F32_U, I32_TRUNC_F64_S, I32_TRUNC_F64_U, I64_EXT_S, I64_EXT_U,
+	I64_TRUNC_F32_S, I64_TRUNC_F32_U, I64_TRUNC_F64_S, I64_TRUNC_F64_U,
+	F32_CVT_I32_S, F32_CVT_I32_U, F32_CVT_I64_S, F32_CVT_I64_U, F32_DEMOTE,
+	F64_CVT_I32_S, F64_CVT_I32_U, F64_CVT_I64_S, F64_CVT_I64_U, F64_PROMOTE,
+	I32_REINT_F32, I64_REINT_F64, F32_REINT_I32, F64_REINT_I64,
+	I32_EXT8_S, I32_EXT16_S, I64_EXT8_S, I64_EXT16_S, I64_EXT32_S,
+	SELECT = 0x1b, DROP = 0x1a,
+};
+_Static_assert(I64_EXT32_S == 0xc4 && F64_REINT_I64 == 0xbf && I32_ADD == 0x6a && I64_ADD == 0x7c && F64_ADD == 0xa0, "opcodes");
+
+/* compile-time flag state besides enum cc_kind */
+enum { K_UNKNOWN = -1, K_FCMP32 = CC_NR, K_FCMP64 };
+
+/* translation context */
+struct jctx {
+	u8 *p, *end;
+	const struct x86_insn *i;	/* current instruction */
+	s32 off, next;			/* its offset, that of the next one */
+	u32 live;			/* flags needed after it */
+	s32 kind, lsz;			/* what the cc locals hold, if known */
+	u32 used, written, xused, xwritten;
+	bool uses_fp, fail, ended;
+	bool stack;			/* L_VA is most likely on the stack */
+	bool frame;			/* the code uses rbp as a frame pointer */
+	int depth;
+	bool m32;			/* 32-bit code */
+	const struct x86_insn *insn0;	/* work copy and final address of the instructions */
+	u32 insns;
+};
+extern struct jctx J;
+
+#define B_CF 1		/* compact flag sets: CF PF AF ZF SF OF */
+#define B_PF 2
+#define B_AF 4
+#define B_ZF 8
+#define B_SF 16
+#define B_OF 32
+#define B_ALL 63
+
+#define X86 ((u32)(unsigned long)&x86)
+
+static inline void O(u32 b) { *J.p++ = b; }
+static inline void ULEB(u32 v)
+{
+	while (v > 127) {
+		O((v & 127) | 128);
+		v >>= 7;
+	}
+	O(v);
+}
+static inline void SLEB(s64 v)
+{
+	while (v < -64 || v > 63) {
+		O((v & 127) | 128);
+		v >>= 7;
+	}
+	O(v & 127);
+}
+static inline void c32(s32 v) { O(0x41); SLEB(v); }
+static inline void c64(s64 v) { O(0x42); SLEB(v); }
+/* only the locals that are used get declared; see emit_module() */
+extern u8 j_local[N_LOCALS], j_local_used[N_LOCALS];
+static inline void local(u32 op, u32 l)
+{
+	j_local_used[l] = 1;
+	O(op);
+	O(j_local[l]);
+}
+static inline void lget(u32 l) { local(0x20, l); }
+static inline void lset(u32 l) { local(0x21, l); }
+static inline void ltee(u32 l) { local(0x22, l); }
+static inline void call(u32 h) { O(0x10); ULEB(h); }
+static inline void SIMD(u32 op) { O(0xfd); ULEB(op); }
+static inline void ldx32(u32 off) { c32(0); O(I32_LOAD); O(2); ULEB(X86 + off); }
+static inline void ldx64(u32 off) { c32(0); O(I64_LOAD); O(3); ULEB(X86 + off); }
+static inline void stx64_begin(void) { c32(0); }
+static inline void stx64_end(u32 off) { O(I64_STORE); O(3); ULEB(X86 + off); }
+
+void j_open(u8 op, u8 blocktype);
+void j_hint(u32 likely);
+void j_end(void);
+#define IF() j_open(0x04, 0x40)
+#define IFT(t) j_open(0x04, t)
+#define ELSE() O(0x05)
+#define END() j_end()
+#define TI32 0x7f
+#define TI64 0x7e
+#define TV128 0x7b
+
+void j_br_exit(void);
+void j_br_fault(void);			/* exc is set; the address is home + L_T32 */
+void j_exit_to(s32 off);
+void j_goto(s32 off);
+void j_predicted(s32 off);			/* direct jump, inside the region if possible */
+void j_indirect(bool note);		/* note: remember the target for the next translation */			/* to the address in L_RIP */
+void j_return(void);			/* the same, but probably to where the last call came from */
+void j_note_call(s32 ret);		/* a call that returns to ret */
+void j_stack_page(u32 addr);		/* look up the page of a local in the write TLB for L_STAG, L_SADD */
+
+/* jit_insn.c */
+void j_insn(void);
+void j_cond(u32 cc);			/* pushes 0 or 1 */
+void j_loop_cond(void);			/* loop, loopz, loopnz, jrcxz */
+void j_spill(void);
+void j_reload(void);
+#endif

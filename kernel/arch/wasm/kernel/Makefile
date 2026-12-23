@@ -1,0 +1,2 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-y := setup.o process.o irq.o time.o entry.o signal.o ptrace.o syscalls.o

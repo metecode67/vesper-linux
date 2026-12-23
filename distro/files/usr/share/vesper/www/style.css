@@ -1,0 +1,7 @@
+body { background: #11151b; color: #d9dde3; font-family: "DejaVu Sans", sans-serif; font-size: 15px; line-height: 1.5; }
+.page { max-width: 44em; margin: 2em auto; padding: 0 1.5em; }
+h1 { color: #f4b266; font-size: 1.7em; }
+h2 { font-size: 1.1em; margin-top: 1.6em; }
+a { color: #f4b266; }
+code { color: #6cb5a5; font-family: "DejaVu Sans Mono", monospace; }
+td { padding: 3px 16px 3px 0; vertical-align: top; }

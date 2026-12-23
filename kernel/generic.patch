@@ -1,0 +1,59 @@
+--- a/mm/Makefile
++++ b/mm/Makefile
+@@ -39,6 +39,10 @@
+ 			   msync.o page_vma_mapped.o pagewalk.o \
+ 			   pgtable-generic.o rmap.o vmalloc.o vma.o vma_exec.o
+ 
++ifdef CONFIG_WASM
++# no kernel page tables: arch/wasm/mm/vmalloc.c
++mmu-y := $(filter-out vmalloc.o,$(mmu-y))
++endif
+ 
+ ifdef CONFIG_CROSS_MEMORY_ATTACH
+ mmu-$(CONFIG_MMU)	+= process_vm_access.o
+--- a/scripts/mod/mk_elfconfig.c
++++ b/scripts/mod/mk_elfconfig.c
+@@ -13,6 +13,10 @@
+ 		fprintf(stderr, "Error: input truncated\n");
+ 		return 1;
+ 	}
++	if (memcmp(ei, "\0asm", 4) == 0) {	/* wasm64 object */
++		printf("#define KERNEL_ELFCLASS ELFCLASS64\n");
++		return 0;
++	}
+ 	if (memcmp(ei, ELFMAG, SELFMAG) != 0) {
+ 		fprintf(stderr, "Error: not ELF\n");
+ 		return 1;
+--- a/scripts/Makefile.clang
++++ b/scripts/Makefile.clang
+@@ -12,6 +12,7 @@
+ CLANG_TARGET_FLAGS_s390		:= s390x-linux-gnu
+ CLANG_TARGET_FLAGS_sparc	:= sparc64-linux-gnu
+ CLANG_TARGET_FLAGS_x86		:= x86_64-linux-gnu
++CLANG_TARGET_FLAGS_wasm	:= wasm64-unknown-unknown
+ # This is only for i386 UM builds, which need the 32-bit target not -m32
+ CLANG_TARGET_FLAGS_i386		:= i386-linux-gnu
+ CLANG_TARGET_FLAGS_um		:= $(CLANG_TARGET_FLAGS_$(SUBARCH))
+--- a/usr/Makefile
++++ b/usr/Makefile
+@@ -12,7 +12,9 @@
+ compress-$(CONFIG_INITRAMFS_COMPRESSION_LZ4)	:= lz4
+ compress-$(CONFIG_INITRAMFS_COMPRESSION_ZSTD)	:= zstd
+ 
++ifndef CONFIG_WASM
+ obj-$(CONFIG_BLK_DEV_INITRD) := initramfs_data.o
++endif
+ 
+ $(obj)/initramfs_data.o: $(obj)/initramfs_inc_data
+ 
+--- a/include/uapi/linux/eventpoll.h
++++ b/include/uapi/linux/eventpoll.h
+@@ -74,7 +74,7 @@
+  *
+  * UML/x86_64 needs the same packing as x86_64
+  */
+-#ifdef __x86_64__
++#if defined(__x86_64__) || defined(__wasm_x86_64_abi__)
+ #define EPOLL_PACKED __attribute__((packed))
+ #else
+ #define EPOLL_PACKED

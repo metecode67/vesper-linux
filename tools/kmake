@@ -1,0 +1,3 @@
+#!/bin/sh
+# kmake TARGET...: make in the kernel tree, for wasm
+cd "$(dirname "$0")/../build/linux" && exec make ARCH=wasm LLVM=1 LD=wasm-ld KBUILD_BUILD_USER=vesper KBUILD_BUILD_HOST=wasm "$@"

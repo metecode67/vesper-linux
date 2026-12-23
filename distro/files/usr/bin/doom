@@ -1,0 +1,6 @@
+#!/bin/sh
+# DOOM on the Screen tab
+mkdir -p ~/.doom && cd ~/.doom || exit 1
+if [ "$1" != --here ]; then exec onscreen doom --here "$@"; fi
+shift
+exec /usr/games/doom -iwad /usr/share/games/doom/doom1.wad "$@"

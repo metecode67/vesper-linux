@@ -1,0 +1,12 @@
+#!/bin/sh
+# what a new terminal says
+a='\033[38;5;215m' d='\033[38;5;245m' o='\033[0m'
+[ "$TERM" = linux ] && a='\033[33m' d='\033[1;30m'
+. /etc/os-release
+s=✦
+# the text console of the Screen tab gets the colours of the page
+[ "$TERM" = linux ] && { s='*'; printf '\033]P00c0f14\033]P1e07a78\033]P28fc38b\033]P3f4b266\033]P47aa5dc\033]P5c792c4\033]P66cb5a5\033]P7cfd5dd\033]P8657081\033]P9f09c98\033]PAaadba4\033]PBfbd08f\033]PCa0c3f0\033]PDdfb1dc\033]PE93d4c5\033]PFf4f6f9\033[2J\033[H'; }
+printf "${o}\n  ${a}${s}${o}  ${a}%s${o}\n     ${d}Linux %s, compiled to WebAssembly, running x86_64 programs${o}\n\n" "$PRETTY_NAME" "$(uname -r)"
+printf "     ${a}tour${o}               a short look around\n     ${a}vpkg search${o} WORD   find software, ${a}vpkg install${o} NAME to get it\n     ${a}desktop${o}, ${a}doom${o}      on the Screen tab\n"
+[ -x /usr/bin/wine ] && printf "     ${a}wine${o} FILE.exe      Windows programs; try ${a}wine notepad${o}\n"
+echo

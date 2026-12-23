@@ -1,0 +1,15 @@
+# what is in the image
+PACKAGES="
+ alpine-baselayout alpine-keys apk-tools busybox musl musl-utils libgcc libstdc++ ca-certificates-bundle tzdata
+ bash bash-completion ncurses ncurses-terminfo-base less nano vim mc file tree htop tmux ncdu
+ util-linux-misc mount e2fsprogs squashfs-tools procps-ng coreutils findutils grep sed gawk diffutils
+ curl git jq links strace patch iproute2-minimal iproute2-ss openssh-client-default
+ python3 python3-pycache-pyc0 py3-pip py3-pip-pyc lua5.4 quickjs sqlite tcc tcc-dev musl-dev make nasm binutils
+ alsa-lib alsa-utils mpg123
+ figlet sl cmatrix nethack
+ xorg-server xf86-video-fbdev xf86-input-evdev setxkbmap xset xrdb xterm xclock xeyes dillo font-dejavu font-terminus
+"
+WINE_LIBS="libxcursor libxcomposite libxxf86vm gnutls"
+SKIP="mesa mesa-gl mesa-egl mesa-gbm mesa-glapi mesa-dri-gallium llvm21-libs llvm20-libs spirv-tools eudev-openrc xkeyboard-config-doc
+ perl icu-libs alsa-ucm-conf alsa-topology-conf hwdata-pci font-misc-misc font-liberation fftw-single-libs shared-mime-info
+ util-macros mkfontscale pyc icu-data-en"

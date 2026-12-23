@@ -1,0 +1,22 @@
+# sourced by build.sh: remove what costs space and serves nobody here
+P=$R/usr/lib/python3.14
+rm -rf $P/ensurepip $P/idlelib $P/turtledemo $P/tkinter $P/turtle.py $P/config-* $P/__pycache__/turtle* $P/pydoc_data/__pycache__
+find $R/usr/lib/python3.14 -name '*.opt-*.pyc' -delete
+rm -rf $R/usr/share/{man,doc,info,gtk-doc,locale,squashfs-tools,ca-certificates,applications,metainfo,gettext,git-gui,gitk,gitweb,sounds} $R/lib/apk/db/scripts.tar* $R/usr/lib/{gprofng,bfd-plugins,pkgconfig,cmake}
+rm -f $R/usr/lib/{libc.a,libbfd*.a,libopcodes*.a,libctf*.a,libsframe.a} $R/usr/bin/{dwp,gprofng*,gprof,gp-*,ld.bfd,elfedit} $R/usr/lib/libgprofng* $R/usr/share/misc/magic
+rm -rf $R/usr/x86_64-alpine-linux-musl/bin
+# vim: keep what editing needs
+W=$(echo $R/usr/share/vim/vim9?)
+rm -rf $W/{doc,tutor,lang,spell,compiler,keymap,print,pack/dist/opt/termdebug,macros,tools,gvimrc_example.vim}
+( cd $W/syntax; keep=" syntax synload syncolor nosyntax manual shared c cpp python lua javascript typescript json html css sh bash zsh vim make markdown yaml toml rust go java diff gitcommit gitconfig gitrebase config conf dosini xml sql perl ruby php asm nasm tcl awk sed man help dockerfile text cmake ld passwd fstab crontab lisp scheme haskell ocaml zig "
+  for f in *.vim; do case "$keep" in *" ${f%.vim} "*) ;; *) rm -f "$f";; esac; done; rm -rf testdir generator )
+( cd $W/ftplugin; keep=" c cpp python lua javascript json html css sh vim make markdown yaml toml rust go java diff gitcommit gitconfig gitrebase conf xml sql perl help man asm "
+  for f in *.vim; do case "$keep" in *" ${f%.vim} "*) ;; *) rm -f "$f";; esac; done )
+( cd $W/indent; keep=" c cpp python lua javascript json html css sh vim make yaml toml rust go java xml sql perl "
+  for f in *.vim; do case "$keep" in *" ${f%.vim} "*) ;; *) rm -f "$f";; esac; done; rm -rf testdir )
+rm -rf $R/usr/share/consolefonts $R/usr/share/fonts/misc/ter-*{b,n}.pcf.gz.bak
+( cd $R/usr/share/fonts/dejavu 2>/dev/null && rm -f *Condensed* *Serif* *ExtraLight* *MathTeX* *Oblique* )
+( cd $R/usr/share/bash-completion/completions && find . -type f -size +20k -not -name git -delete )
+# git without its servers and mail tools
+rm -f $R/usr/libexec/git-core/git-{daemon,http-backend,imap-send,shell,http-push,sh-i18n--envsubst} $R/usr/libexec/git-core/scalar $R/usr/bin/{scalar,git-shell,git-cvsserver}
+rm -rf $R/usr/share/fonts/encodings $P/pydoc_data/topics.py $P/pydoc_data/__pycache__ $P/lib2to3 $P/test

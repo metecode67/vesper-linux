@@ -1,0 +1,22 @@
+# Wine without what has no use here (shell patterns, for both architectures)
+# --- hardware that does not exist, drivers for it, services of Windows
+winebth.sys wineusb.sys usbd.sys winexinput.sys scsiport.sys tdi.sys ndis.sys fltmgr.sys wmilib.sys winusb.dll winebth* bluetoothapis.dll bthprops.cpl irprops.cpl
+gphoto2.ds sane.ds twaindsm.dll twain_32.dll wiaservc.dll sti.dll scardsvr.dll gpkcsp.dll sccbase.dll slbcsp.dll scarddlg.dll winscard.dll wpcap.dll winbio.dll wnaspi32.dll wintab32.dll
+wineps.drv localspl.dll winprint.dll printui.dll ntprint.dll prntvpt.dll xpsprint.dll xpssvcs.dll spoolsv.exe localui.dll serialui.dll
+winewayland.drv winegstreamer.dll winedmo.dll winevulkan.dll vulkan-1.dll opencl.dll
+# --- video and audio codecs and Media Foundation, which need GStreamer or FFmpeg
+mf.dll mfplat.dll mfplay.dll mfreadwrite.dll mfmediaengine.dll mfsrcsnk.dll mfmp4srcsnk.dll mfasfsrcsnk.dll mfh264enc.dll mferror.dll msmpeg2vdec.dll msauddecmft.dll mfwmaaec.dll
+msvproc.dll colorcnv.dll resampledmo.dll vidreszr.dll wmvdecod.dll wmadmod.dll wmvcore.dll wmasf.dll wmphoto.dll mp3dmod.dll rtworkq.dll evr.dll qasf.dll wmp.dll wmplayer.exe ir50_32.dll strmdll.dll l3codecx.ax
+# --- Direct3D 10 to 12, Vulkan and the many numbered copies of the DirectX helpers (no 3D hardware)
+d3d10*.dll d3d11.dll d3d12*.dll d3dx10_*.dll d3dx11_*.dll d3dx9_2?.dll d3dx9_3[0-9].dll d3dx9_4[0-2].dll d3dcompiler_[34]*.dll d2d1.dll dcomp.dll dxcore.dll xactengine*.dll xaudio2_[0-6].dll x3daudio1_[0-6].dll xapofx1_[1-4].dll dxdiag* hrtfapo.dll
+# --- Windows Runtime, app packages, handwriting, speech
+windows.*.dll windows.*.winmd wintypes.dll twinapi.appcore.dll threadpoolwinrt.dll rometadata.dll wpnapps.dll appxdeploymentclient.dll uianimation.dll uiribbon.dll directmanipulation.dll graphicscapture.dll gamingtcui.dll coremessaging.dll
+cryptowinrt.dll dataexchange.dll inkobj.dll rtscom.dll tiptsf.dll ninput.dll sapi.dll msttsengine.dll geolocation.dll hvsimanagementapi.dll bcp47langs.dll opcservices.dll webservices.dll wsdapi.dll concrt140.dll vccorlib140.dll *_app.dll
+# --- .NET and the web engine: need Mono and Gecko
+mscoree.dll mscorwks.dll fusion.dll diasymreader.dll regasm.exe regsvcs.exe ngen.exe aspnet_regiis.exe servicemodelreg.exe presentationfontcache.exe powershell.exe pwrshplugin.dll chakra.dll dhtmled.ocx npmshtml.dll mscorsvw.exe wminet_utils.dll
+# --- management, databases, telephony, directory services
+icu.dll icuuc.dll icuin.dll winedbg.exe ntoskrnl.debug oledb32.dll msado15.dll msdaps.dll msdasql.dll sqloledb.dll odbccu32.dll odbcbcp.dll esent.dll cdosys.dll mmcndmgr.dll adsldp*.dll activeds.* dsquery.dll dsuiext.dll dssenh.dll objsel.dll
+dpnet.dll dpnsvr.exe dplaysvr.exe dpvoice.dll dpvsetup.exe dpnh*.dll dpnaddr.dll dpnlobby.dll dpnathlp.dll dpwsockx.dll rasdlg.dll tapi32.dll mapi32.dll mapistub.dll winemapi.dll inetcomm.dll msident.dll msdrm.dll wbemdisp.dll
+wuauserv.exe wuaueng.dll wuapi.dll wusa.exe wimgapi.dll dism.exe pnputil.exe sdbinst.exe wmic.exe gameux.dll iexplore.exe hhctrl.ocx.x dx8vb.dll dmscript.dll oleview.exe termsv.exe presentationhost.exe magnification.dll
+# --- code pages of mainframes and old Macs
+c_037.nls c_10[0-9][0-9][0-9].nls c_1026.nls c_1361.nls c_20[02-9]*.nls c_21*.nls icudtl.dat

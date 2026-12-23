@@ -1,0 +1,29 @@
+32-bit program on 64-bit Windows
+page size, allocation granularity  ok
+exception: write to nowhere        ok
+exception: division by zero        ok
+exception: illegal instruction     ok
+exception: breakpoint              ok
+exception: privileged instruction  ok
+C++ exception through 21 frames    ok
+C++ exceptions, many               ok
+threads, locks, thread variables   ok
+sleep                              ok
+waitable timer                     ok
+deep recursion                     ok
+files                              ok
+mapped files                       ok
+writing through the mapping        ok
+delete a file                      ok
+registry                           ok
+child process and pipe             ok
+sockets                            ok
+pi 3.141587653589793, e 2.718281828459, sqrt(2) 1.4142135623730951, 1/3 0x1.5555555555555p-2
+x87 41.8343638325
+float 16777217.0, 64-bit integers 142857142857142864 142856714287 3
+sorted c6f7452c
+window messages                    ok
+picture 8ca00866
+text b715899c
+load a library                     ok
+done

@@ -1,0 +1,37 @@
+#!/bin/sh
+# Windows programs, through Wine.  One that opens windows gets the desktop on the Screen tab, which is started if it is
+# not there yet.  notepad, winecfg and so on are links to this.
+W=/usr/lib/wine/x86_64-unix/wine
+n=${0##*/}
+case $n in wine|wine64) ;; *) set -- "$n" "$@";; esac
+[ $# = 0 ] && { echo "wine PROGRAM.exe [ARGUMENTS]    also: notepad, winecfg, winefile, regedit, wine cmd"; exit 1; }
+case $1 in -*) exec $W "$@";; *.[mM][sS][iI]) set -- msiexec /i "$@";; esac
+export WINEDEBUG=${WINEDEBUG--all} WINEDLLOVERRIDES=${WINEDLLOVERRIDES-winemenubuilder.exe=d}
+
+# 2: a program with windows, 3: one for the console, see the header of the file
+subsystem() {
+	f=$1; b=/usr/lib/wine/x86_64-windows
+	case $f in *\\*|[A-Za-z]:*) f=$(printf %s "$f" | sed 's/\\/\//g; s/^[Cc]:/\/root\/.wine\/drive_c/; s/^[Zz]://');; esac
+	for f in "$f" "$f.exe" "$b/$f" "$b/$f.exe"; do
+		[ -f "$f" ] || continue
+		o=$(od -An -tu4 -j60 -N4 "$f"); o=$(od -An -tu2 -j$((o + 92)) -N2 "$f"); echo $o; return
+	done
+}
+up() { [ -S /tmp/.X11-unix/X0 ] && DISPLAY=:0 xset q >/dev/null 2>&1; }
+
+if [ -z "$DISPLAY" ]; then
+	if up; then
+		export DISPLAY=:0
+		[ "$(subsystem "$1")" = 2 ] && onscreen --show
+	elif [ "$(subsystem "$1")" = 2 ]; then
+		setsid desktop true </dev/null >/dev/null 2>&1 &
+		k=0; until up; do k=$((k + 1)); [ $k -gt 200 ] && { echo "the desktop did not start" >&2; exit 1; }; sleep 0.05; done
+		export DISPLAY=:0
+	fi
+fi
+# What Wine runs in the background is started here, away from the pipes that this program may be part of (they would
+# not close), by way of the smallest program there is, and stays for a while: the next program then starts much faster.
+if ! { pgrep -x wineserver && pgrep -x services.exe; } >/dev/null; then
+	{ wineserver -p300; $W hostname; } </dev/null >/dev/null 2>&1
+fi
+exec $W "$@"

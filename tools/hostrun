@@ -1,0 +1,5 @@
+#!/bin/sh
+# hostrun PROG ARGS: run an Alpine program from build/host on the build machine
+H=$(dirname "$(readlink -f "$0")")/../build/host; p=$1; shift
+for d in usr/bin sbin usr/sbin bin; do [ -x "$H/$d/$p" ] && exec "$H/lib/ld-musl-x86_64.so.1" --library-path "$H/lib:$H/usr/lib" "$H/$d/$p" "$@"; done
+echo "no $p in $H" >&2; exit 127

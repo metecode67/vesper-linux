@@ -1,0 +1,6 @@
+[
+ ["Start here", [["Tour", "A short look around", "tour"], ["Desktop", "Windows on the Screen tab", "desktop", 1], ["This machine", "What is running here", "vfetch; exec bash"]]],
+ ["Work", [["Files", "Midnight Commander", "mc"], ["Editor", "nano", "nano"], ["Vim", "The other editor", "vim"], ["Python", "3.14", "python3"], ["JavaScript", "QuickJS", "qjs"], ["SQLite", "A database", "sqlite3"], ["Git", "Set up a repository", "git --version; exec bash"], ["Web, in text", "Links", "links file:///usr/share/vesper/www/index.html"], ["System monitor", "htop", "htop"]]],
+ ["Windows programs", [["Notepad", "Wine, on the desktop", "wine notepad", 1], ["Minesweeper", "The one from Wine", "wine winemine", 1], ["Files", "The C: drive", "wine winefile", 1], ["Command line", "cmd.exe", "wine cmd"], ["Settings", "winecfg", "wine winecfg", 1]]],
+ ["Play", [["DOOM", "The shareware episode", "doom", 1], ["NetHack", "Find the amulet", "nethack"], ["Plasma", "Colours, straight to the screen", "plasma", 1], ["Life", "In Lua", "lua5.4 /usr/share/vesper/examples/life.lua"], ["Matrix", "Falling letters", "cmatrix"], ["A tune", "Played from Python", "python3 /usr/share/vesper/examples/tune.py"]]]
+]

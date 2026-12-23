@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: GPL-2.0
+config WASM
+	def_bool y
+	select ARCH_HAS_PTE_SPECIAL
+	select ARCH_HAS_STRNCPY_FROM_USER
+	select ARCH_HAS_STRNLEN_USER
+	select ARCH_HAS_SYSCALL_WRAPPER
+	select ARCH_NO_PREEMPT
+	select ARCH_USE_BUILTIN_BSWAP
+	select ARCH_WANT_DEFAULT_TOPDOWN_MMAP_LAYOUT
+	select BINFMT_ELF
+	select GENERIC_ATOMIC64 if !64BIT
+	select GENERIC_CLOCKEVENTS
+	select GENERIC_CPU_DEVICES
+	select GENERIC_ENTRY
+	select GENERIC_IRQ_SHOW
+	select HAVE_ARCH_AUDITSYSCALL
+	select HAVE_ARCH_MMAP_RND_BITS
+	select HAVE_ARCH_SECCOMP_FILTER
+	select HAVE_ARCH_TRACEHOOK
+	select HAVE_GENERIC_TIF_BITS
+	select HAVE_PAGE_SIZE_4KB
+	select HAVE_REGS_AND_STACK_ACCESS_API
+	select HAVE_RSEQ
+	select HAVE_SYSCALL_TRACEPOINTS
+	select LOCK_MM_AND_FIND_VMA
+	select MODULES_USE_ELF_RELA
+	select NO_DMA
+	select NO_IOPORT_MAP
+	select THREAD_INFO_IN_TASK
+	select TTY
+	select HVC_DRIVER
+	select HVC_IRQ
+	help
+	  Linux compiled to WebAssembly.  The kernel itself is native wasm code;
+	  user mode is an emulated x86_64 processor with a software MMU, so
+	  unmodified x86_64 Linux binaries are the native userland.
+
+config 64BIT
+	def_bool y
+config MMU
+	def_bool y
+config HZ
+	int
+	default 100
+config GENERIC_BUG
+	bool
+config GENERIC_CALIBRATE_DELAY
+	def_bool y
+config GENERIC_HWEIGHT
+	def_bool y
+config GENERIC_CSUM
+	def_bool y
+config LOCKDEP_SUPPORT
+	def_bool n
+config STACKTRACE_SUPPORT
+	def_bool n
+config PGTABLE_LEVELS
+	int
+	default 4
+config ARCH_MMAP_RND_BITS_MIN
+	default 28
+config ARCH_MMAP_RND_BITS_MAX
+	default 32
+config ARCH_FLATMEM_ENABLE
+	def_bool y
+config ARCH_FORCE_MAX_ORDER
+	int
+	default 13
+	help
+	  vmalloc() has to be physically contiguous on this port, so let the buddy
+	  allocator hand out blocks of up to 32 MiB.
+config ARCH_SUPPORTS_UPROBES
+	def_bool n
+
+menu "WebAssembly machine"
+config WASM_FB
+	bool "Canvas framebuffer"
+	default y
+	depends on FB
+	select FB_SYSMEM_HELPERS
+config WASM_NET
+	bool "Host network interface"
+	default y
+	depends on NET
+config WASM_INPUT
+	bool "Host keyboard and pointer"
+	default y
+	depends on INPUT
+config WASM_SOUND
+	bool "Host audio"
+	default y
+	depends on SND
+	select SND_PCM
+endmenu
+

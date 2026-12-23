@@ -1,0 +1,55 @@
+#!/bin/bash
+# a short look around
+a=$'\e[38;5;215m' d=$'\e[38;5;245m' o=$'\e[0m'
+page() { clear; printf '\n  %s\n\n' "$a$1$o"; sed "s/^/  /; s/\`\([^\`]*\)\`/$a\1$o/g"; }
+next() { printf '\n  %s' "${d}Enter: next   q: leave$o "; read -r -n1 -s k; [ "$k" = q ] && { clear; exit; }; }
+try() { printf '\n  %s%s%s\n\n' "$d\$ $o$a" "$1" "$o"; eval "$1" 2>&1 | sed 's/^/  /'; }
+page "What this is" <<'T'
+A Linux kernel, compiled to WebAssembly instead of machine code. It runs
+directly in this tab: its scheduler, file systems, network and drivers
+are the real ones.
+
+Programs are ordinary x86_64 binaries, unchanged. A translator turns
+their machine code into WebAssembly while they run.
+T
+try 'uname -srm'; try 'file -L /bin/busybox | cut -c1-90'; next
+page "Compile something" <<'T'
+There is a C compiler. The examples are in `/usr/share/vesper/examples`.
+T
+cp -n /usr/share/vesper/examples/mandel.c /tmp/; try 'tcc -run /tmp/mandel.c'; next
+page "Get more software" <<'T'
+`vpkg search editor`        look through 20,000 packages
+`vpkg install nodejs`       get one, with everything it needs
+`vpkg run cowsay hello`     use one without installing it
+
+`pip install` and npm work, too. Programs can fetch from every site that
+lets web pages read it. A relay (Machine > Network) removes that limit.
+T
+next
+page "Windows programs" <<'T'
+`wine notepad`           comes with it; so do `winemine` and `wine cmd`
+`wine setup.exe`         32 and 64-bit programs. Drop one on the page,
+                       it is in your home directory then
+`./program.exe`          works, too, once it is `chmod +x`
+
+There is no 3D graphics. The C: drive is ~/.wine/drive_c.
+T
+next
+page "Your files" <<'T'
+Everything you change is kept in this browser. Drop files on the page to
+bring them in, and use `dl FILE` to save them on your computer.
+
+"Save as HTML" under Machine makes a copy of the page with your
+machine inside.
+T
+try 'df -h / | tail -1'; next
+page "Pictures and sound" <<'T'
+`desktop`     windows, on the Screen tab
+`doom`        arrow keys, Ctrl to fire, Space to open doors
+`plasma`      a framebuffer demo; Ctrl+C ends it
+`vfetch`      shows off the machine
+
+`cd /usr/share/vesper/www && python3 -m http.server` starts a web server:
+look at it with Preview at the top of the page.
+T
+next; clear

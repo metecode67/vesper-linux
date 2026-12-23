@@ -1,0 +1,92 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * The "hardware" this port runs on: functions imported from the embedder
+ * (the JavaScript host).  Everything passed across is an i32 or f64 so that
+ * no BigInts are needed on the JS side.  Linear memory is < 4 GiB, hence a
+ * physical address always fits in 32 bits.
+ */
+#ifndef _ASM_WASM_WASM_H
+#define _ASM_WASM_WASM_H
+
+#include <linux/types.h>
+
+#define WASM_IMPORT(n) __attribute__((import_module("env"), import_name(#n))) n
+#define WASM_EXPORT(n) __attribute__((export_name(#n), used)) n
+#define A32(p) ((u32)(unsigned long)(p))
+
+/* scheduling: both of these may suspend the calling wasm stack (JSPI) */
+void WASM_IMPORT(host_switch)(u32 prev, u32 next);
+void WASM_IMPORT(host_idle)(double max_ms);
+void WASM_IMPORT(host_task_free)(u32 task);
+void WASM_IMPORT(host_task_exit)(u32 next);
+
+/* time */
+double WASM_IMPORT(host_now_ms)(void);		/* monotonic */
+double WASM_IMPORT(host_wall_ms)(void);		/* unix time */
+
+/* console / misc */
+void WASM_IMPORT(host_console_write)(u32 port, u32 buf, u32 len);
+void WASM_IMPORT(host_random)(u32 buf, u32 len);
+void WASM_IMPORT(host_halt)(u32 why);
+void WASM_IMPORT(host_panic)(u32 buf, u32 len);
+u32 WASM_IMPORT(host_backtrace)(u32 buf, u32 len);
+
+/* block: synchronous transfer between a host disk and guest memory */
+u32 WASM_IMPORT(host_disk_sectors)(u32 disk);
+u32 WASM_IMPORT(host_disk_flags)(u32 disk);
+u32 WASM_IMPORT(host_disk_rw)(u32 disk, u32 write, double sector, u32 buf, u32 len);
+u32 WASM_IMPORT(host_disk_flush)(u32 disk);	/* 0: is stored; else a ticket, and WIRQ_DISK later */
+u32 WASM_IMPORT(host_disk_flushed)(u32 disk);	/* the last ticket that is stored */
+void WASM_IMPORT(host_disk_discard)(u32 disk, double sector, double count);
+
+/* network */
+void WASM_IMPORT(host_net_tx)(u32 buf, u32 len);
+
+/* messages for the page (see drivers/hostctl.c) */
+void WASM_IMPORT(host_ctl)(u32 buf, u32 len);
+
+/* framebuffer */
+void WASM_IMPORT(host_fb_setup)(u32 base, u32 w, u32 h, u32 stride);
+
+/* sound */
+void WASM_IMPORT(host_snd_ctl)(u32 op, u32 rate, u32 channels);
+u32 WASM_IMPORT(host_snd_write)(u32 buf, u32 len);
+
+/* JIT: compile a wasm module located in guest memory; returns table index */
+u32 WASM_IMPORT(host_jit_compile)(u32 code, u32 len, u32 slot);
+void WASM_IMPORT(host_jit_free)(u32 slot);
+
+/* interrupt lines raised by the host */
+enum wasm_irq {
+	WIRQ_TIMER	= 1,
+	WIRQ_CONSOLE	= 2,
+	WIRQ_NET	= 3,
+	WIRQ_INPUT	= 4,
+	WIRQ_SOUND	= 5,
+	WIRQ_CTL	= 6,
+	WIRQ_DISK	= 7,
+	WIRQ_NR		= 16,
+};
+
+/* polling (arch/wasm/kernel/irq.c) */
+extern unsigned long wasm_irq_enabled;
+extern unsigned int  wasm_irq_pending;		/* written by the host while suspended */
+extern int	     wasm_poll_credit;
+void wasm_poll(void);
+void wasm_do_pending_irqs(void);
+bool wasm_should_yield(void);
+void wasm_yield(void);
+
+static inline unsigned long wasm_get_sp(void)
+{
+	unsigned long sp;
+
+	asm volatile("global.get __stack_pointer\n\tlocal.set %0" : "=r"(sp));
+	return sp;
+}
+
+static inline void wasm_set_sp(unsigned long sp)
+{
+	asm volatile("local.get %0\n\tglobal.set __stack_pointer" : : "r"(sp) : "memory");
+}
+#endif

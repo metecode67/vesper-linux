@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: GPL-2.0
+/* What the emulator needs from the kernel. */
+#include <linux/mm.h>
+#include <linux/random.h>
+#include <linux/seq_file.h>
+#include <linux/slab.h>
+#include <linux/vmalloc.h>
+#include <asm/wasm.h>
+#include "x86cpu.h"
+
+void *x86_alloc(u32 size) { return kvmalloc(size, GFP_ATOMIC | __GFP_NOWARN); }
+void x86_free(void *p, u32 size) { kvfree(p); }
+u64 x86_rdtsc(void) { return (u64)(host_now_ms() * 1e6); }
+u64 x86_random(void) { return get_random_u64(); }
+u32 x86_jit_install(const u8 *code, u32 len) { return host_jit_compile(A32(code), len, 0); }
+void x86_jit_uninstall(u32 slot) { host_jit_free(slot); }
+
+/* jit=N[,M[,L]]: translate blocks after N executions, along with those that ran M times, at most L instructions together; 0: never */
+static int __init jit_setup(char *s)
+{
+	extern unsigned int x86_jit_threshold, x86_jit_warm, x86_jit_insns;
+	int v[4];
+
+	get_options(s, 4, v);
+	if (v[0] >= 1) {
+		x86_jit_enabled = v[1] > 0;
+		x86_jit_threshold = v[1];
+		x86_jit_warm = v[0] > 1 ? v[2] : max(v[1] / 10, 1);
+		if (v[0] > 2)
+			x86_jit_insns = clamp(v[3], 50, 6000);
+	}
+	return 1;
+}
+__setup("jit=", jit_setup);
+
+/* Pages of the same file are at the same distance in every process. */
+bool x86_same_image(u32 a, u32 b)
+{
+	return a == b || (pfn_valid(a) && pfn_valid(b) && page_folio(pfn_to_page(a))->mapping &&
+			  page_folio(pfn_to_page(a))->mapping == page_folio(pfn_to_page(b))->mapping);
+}

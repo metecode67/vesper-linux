@@ -1,0 +1,14 @@
+#!/bin/sh
+# the desktop on the Screen tab; "desktop PROGRAM" starts just that program in it
+if [ "$1" != --here ]; then exec onscreen desktop --here "$@"; fi
+shift
+export DISPLAY=:0
+rm -f /tmp/.X0-lock
+nice -n -10 Xorg :0 vt2 -novtswitch -sharevts -nolisten tcp -ac -quiet >/run/vesper/xorg.log 2>&1 &
+x=$!
+trap 'kill $x 2>/dev/null; wait $x; exit' TERM INT HUP
+n=0; until [ -S /tmp/.X11-unix/X0 ]; do n=$((n+1)); [ $n -gt 200 ] && { cat /run/vesper/xorg.log; exit 1; }; kill -0 $x 2>/dev/null || { cat /run/vesper/xorg.log; exit 1; }; sleep 0.05; done
+xrdb -nocpp /etc/X11/Xresources 2>/dev/null
+nice -n -5 dusk "${*:-xterm}" & w=$!		# what it starts runs at the normal priority
+wait $w
+kill $x 2>/dev/null; wait $x

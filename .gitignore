@@ -1,0 +1,12 @@
+/build/
+__pycache__/
+*.o
+*.a
+*.cmd
+.*.cmd
+modules.order
+kernel/arch/wasm/include/generated/
+# built, and too big for GitHub
+/vesper.html
+/vesper-source.tar.gz
+kernel/arch/wasm/kernel/asm-offsets.s
