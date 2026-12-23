@@ -1,0 +1,37 @@
+// Pictures: line glyphs for buttons, tiles for programs, sheets for files.
+const G = {
+  terminal: '<path d="M5 7l5 5-5 5M12.5 17H19"/>', folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  pen: '<path d="M4 20h4L19.5 8.5a2.1 2.1 0 0 0-3-3L5 17zM14 8l3 3"/>', globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3.2 3 3.2 15 0 18M12 3c-3.2 3-3.2 15 0 18"/>',
+  sliders: '<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/>', pulse: '<path d="M3 12h4l3 7 4-14 3 7h4"/>',
+  box: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/>', chip: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M10 3v3M14 3v3M10 18v3M14 18v3M3 10h3M3 14h3M18 10h3M18 14h3"/>',
+  star: '<path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z"/>', glass: '<path d="M7.5 3h9l.8 6a5.3 5.3 0 0 1-10.6 0zM12 14.5V21M8.5 21h7M7 9h10"/>',
+  page: '<path d="M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6"/>', note: '<path d="M9 18V5l10-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/>',
+  db: '<ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3"/>', grid: '<path d="M4 4h16v16H4zM4 9.3h16M4 14.7h16M9.3 4v16M14.7 4v16"/>',
+  waves: '<path d="M3 8c3-4 6 4 9 0s6 4 9 0M3 13c3-4 6 4 9 0s6 4 9 0M3 18c3-4 6 4 9 0s6 4 9 0"/>', rain: '<path d="M6 3v7M6 13v2M12 6v10M12 19v2M18 3v4M18 10v8"/>',
+  bomb: '<circle cx="11" cy="14" r="6"/><path d="M15.5 9.5L18 7M18 7c0-2 2-3 3-2"/>', flame: '<path d="M12 3c1 4 6 5.500 6 11a6 6 0 0 1-12 0c0-2.500 1.500-4 2.500-5 .5 1.500 1 2 2 2.500C10 8 11 5 12 3z"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.500 2"/>', eyes: '<ellipse cx="7.500" cy="12" rx="4" ry="6"/><ellipse cx="16.500" cy="12" rx="4" ry="6"/><path d="M8.500 13v1M17.500 13v1"/>',
+  trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6M14 11v6"/>', home: '<path d="M4 11l8-7 8 7M6 9.500V20h12V9.500M10 20v-6h4v6"/>', image: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.500" cy="10" r="1.500"/><path d="M4 17l5-4 3 2.500 4-4.500 5 5"/>',
+  play: '<path d="M7 4l13 8-13 8z"/>', branch: '<circle cx="6" cy="6" r="2.500"/><circle cx="6" cy="18" r="2.500"/><circle cx="17" cy="8" r="2.500"/><path d="M6 8.500v7M17 10.500c0 4-6 3-10 5.500"/>', cup: '<path d="M5 9h12v5a6 6 0 0 1-12 0zM17 10h1.500a2.500 2.500 0 0 1 0 5H17M9 3c-1 1.500 1 2 0 3.500M13 3c-1 1.500 1 2 0 3.500"/>',
+  screen: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>', window: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/>',
+  up: '<path d="M12 19V5M6 11l6-6 6 6"/>', left: '<path d="M19 12H5M11 6l-6 6 6 6"/>', right: '<path d="M5 12h14M13 6l6 6-6 6"/>', reload: '<path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/>', plus: '<path d="M12 5v14M5 12h14"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  search: '<circle cx="11" cy="11" r="6.500"/><path d="M16 16l5 5"/>', list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>', icons: '<rect x="4" y="4" width="6.500" height="6.500" rx="1"/><rect x="13.500" y="4" width="6.500" height="6.500" rx="1"/><rect x="4" y="13.500" width="6.500" height="6.500" rx="1"/><rect x="13.500" y="13.500" width="6.500" height="6.500" rx="1"/>',
+  chev: '<path d="M9 5l7 7-7 7"/>', check: '<path d="M5 13l4 4L19 7"/>', min: '<path d="M6 17h12"/>', max: '<rect x="6" y="6" width="12" height="12" rx="1"/>', unmax: '<path d="M9 9V6h9v9h-3"/><rect x="6" y="9" width="9" height="9" rx="1"/>',
+  power: '<path d="M12 3v9M7 6a8 8 0 1 0 10 0"/>', full: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>', sound: '<path d="M4 9.500v5h3.500L12 19V5L7.500 9.500zM15.500 9a4.500 4.500 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11"/>', mute: '<path d="M4 9.500v5h3.500L12 19V5L7.500 9.500zM16 9.500l5 5M21 9.500l-5 5"/>',
+  save: '<path d="M4 4h13l3 3v13H4zM8 4v5h7V4M7 20v-6h10v6"/>', download: '<path d="M12 4v11M7 10l5 5 5-5M4 20h16"/>', upload: '<path d="M12 15V4M7 9l5-5 5 5M4 20h16"/>', lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M4 16V6a2 2 0 0 1 2-2h10"/>', cut: '<circle cx="6" cy="18" r="2.500"/><circle cx="18" cy="18" r="2.500"/><path d="M7.500 16L17 4M16.500 16L7 4"/>', paste: '<path d="M8 5H5v16h14V5h-3M8 3h8v4H8z"/>', info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.500h.01"/>', keyboard: '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>',
+  link: '<path d="M10 14a4 4 0 0 0 5.700 0l3-3a4 4 0 0 0-5.700-5.700l-1 1M14 10a4 4 0 0 0-5.700 0l-3 3a4 4 0 0 0 5.700 5.700l1-1"/>', zip: '<path d="M5 3h14v18H5zM12 3v2M12 7v2M12 11v2M10.500 15h3v3h-3z"/>', film: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14M17 5v14M3 9.700h4M3 14.300h4M17 9.700h4M17 14.300h4"/>',
+};
+const icon = n => `<svg viewBox="0 0 24 24" aria-hidden="true">${G[n] || n}</svg>`;
+
+const HUES = { amber: ['#f6c078', '#d98f3e'], rose: ['#dd8583', '#a94f58'], sea: ['#7fc7b6', '#3f8577'], blue: ['#8fb6ea', '#4a72ab'], plum: ['#cf9fcb', '#8a5a92'], moss: ['#a3cd9c', '#5c8d5b'], ash: ['#a9b3c1', '#5f6b7c'], wine: ['#c86a80', '#7b2f48'], ink: ['#46536a', '#222a36'] };
+let hueId = 0;
+// a program: a glyph, or one to three letters, on a tile
+const tile = (g, hue = 'ash') => {
+  const [a, b] = HUES[hue] || HUES.ash, id = 'h' + ++hueId;
+  return `<svg class="tile" viewBox="0 0 48 48" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs><rect x="3" y="3" width="42" height="42" rx="11" fill="url(#${id})"/>` +
+    (G[g] ? `<g transform="translate(12 12)" fill="none" stroke="#fff" stroke-width="1.900" stroke-linecap="round" stroke-linejoin="round">${G[g]}</g>` : `<text x="24" y="${g.length > 2 ? 29 : 31}" text-anchor="middle" font-family="system-ui,sans-serif" font-weight="700" font-size="${[0, 23, 18, 14][g.length] || 11}" fill="#fff">${html(g)}</text>`) + '</svg>';
+};
+const LOGO = '<svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 3l2.300 8.700L27 14l-8.700 2.300L16 25l-2.300-8.700L5 14l8.700-2.300z" fill="#f4b266"/><path d="M4 28.500h24" stroke="#c8696b" stroke-width="2" stroke-linecap="round"/></svg>';
+const folderIcon = g => `<svg class="fi" viewBox="0 0 48 48" aria-hidden="true"><path d="M4 13a4 4 0 0 1 4-4h10l4 4h18a4 4 0 0 1 4 4v3H4z" fill="#b87a35"/><path d="M4 17h40v19a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="#eeb066"/><path d="M4 17h40v2H4z" fill="#fff" opacity=".22"/>${g ? `<g transform="translate(15 18.500) scale(.78)" fill="none" stroke="#8a5520" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round">${G[g]}</g>` : ''}</svg>`;
+const sheetIcon = (g, hue = 'ash') => `<svg class="fi" viewBox="0 0 48 48" aria-hidden="true"><path d="M11 4h18l9 9v29a2 2 0 0 1-2 2H11a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z" fill="#eceff3"/><path d="M29 4l9 9h-7a2 2 0 0 1-2-2z" fill="#c3cad4"/>` +
+  (G[g] ? `<g transform="translate(13 18) scale(.88)" fill="none" stroke="${HUES[hue][1]}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${G[g]}</g>` : `<text x="23.500" y="35" text-anchor="middle" font-family="system-ui,sans-serif" font-weight="700" font-size="${g.length > 3 ? 9 : g.length > 2 ? 11 : 14}" fill="${HUES[hue][1]}">${html(g)}</text>`) + '</svg>';

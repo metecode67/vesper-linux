@@ -4,7 +4,7 @@
 set -eu
 cd "$(dirname "$0")/.."; R=$PWD; B=$R/build
 exec 9> $B/kernel.lock; flock 9		# one build at a time
-[ -f $B/linux/.config ] || tools/kmake -s vesper_defconfig
+[ $B/linux/.config -nt kernel/arch/wasm/configs/vesper_defconfig ] || tools/kmake -s vesper_defconfig
 [ "${1:-}" != emu ] || rm -f kernel/arch/wasm/emu/*.o
 tools/kmake -j"$(nproc)" EMU_DEFS="${EMU_DEFS:-}" wasmobjs > $B/k.log 2>&1 || { grep -E "error|Error" $B/k.log | head -20; exit 1; }
 grep -E "arch/wasm.*warning" $B/k.log || :

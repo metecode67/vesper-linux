@@ -1,0 +1,5 @@
+#!/bin/sh
+# programs with windows talk to this, and it talks to the page
+export XDG_RUNTIME_DIR=/run/user/0
+rm -f /tmp/.X0-lock /tmp/.X11-unix/X0
+exec nice -n -10 /usr/lib/vesper/dusk

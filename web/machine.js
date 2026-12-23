@@ -97,9 +97,10 @@ class Machine {
     }
     this.irq(IRQ.INPUT);
   }
-  // Message for the daemon behind /dev/hostctl; false: no room, try later.
-  ctlInput(msg) {
-    const r = this.x && !this.halted && this.x.wasm_ctl_ring();
+  ctlUnread(channel) { const r = this.x && !this.halted && this.x.wasm_ctl_ring(channel) >> 2; return r ? this.u32[r] !== this.u32[r + 1] : false; }
+  // Message for whoever reads /dev/hostctl, hostwin or hostfiles; false: no room, try later.
+  ctlInput(msg, channel = 0) {
+    const r = this.x && !this.halted && this.x.wasm_ctl_ring(channel);
     if (!r) return false;
     const i = r >> 2, R = 131072, head = this.u32[i];
     if (!this.u32[i + 2]) return false;
@@ -158,12 +159,15 @@ class Machine {
       host_disk_flushed: d => m.disks[d].stored || 0,
       host_disk_discard: (d, sector, n) => { m.disks[d].discard && m.disks[d].discard(sector * 512, n * 512); },
       host_net_tx: (p, n) => { m.o.net && m.o.net.fromGuest(m.u8.slice(p, p + n)); },
-      host_ctl: (p, n) => { m.o.ctl && m.o.ctl(m.u8.slice(p, p + n)); },
+      host_ctl: (channel, p, n) => { m.o.ctl && m.o.ctl(m.u8.slice(p, p + n), channel); },
+      host_win_size: (id, w, h) => { m.o.win && m.o.win.size(id, w, h); },
+      host_win_put: (id, x, y, w, h, p) => { m.o.win && m.o.win.put(id, x, y, w, h, new Uint8ClampedArray(m.memory.buffer, p, w * h * 4)); },
       host_fb_setup: (base, w, h, stride) => { m.o.fb && m.o.fb(base, w, h, stride); },
       host_snd_ctl: (op, rate, ch) => { m.o.sound && m.o.sound.ctl(op, rate, ch); },
       host_snd_write: (p, n) => m.o.sound ? m.o.sound.write(m.u8.slice(p, p + n)) : n,
       host_jit_compile: (p, n) => m.jitCompile(p, n),
-      host_jit_free: s => { m.table.set(s, null); m.jitFree.push(s); m.stats.jitLive--; },
+      host_jit_retire: s => { m.table.set(s, m.x.x86_retired); m.stats.jitLive--; },
+      host_jit_free: s => { m.table.set(s, null); m.jitFree.push(s); },
     };
     return { env };
   }

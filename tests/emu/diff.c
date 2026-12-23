@@ -47,6 +47,10 @@ u64 x86_random(void) { return 0; }
 void x86_jit_compile(struct x86_cpu *c, struct x86_codepage *cp, struct x86_tb *tb, u64 rip) {}
 bool x86_jit_check(struct x86_cpu *c, struct x86_tb *tb, u64 rip) { return true; }
 void x86_jit_drop(struct x86_codepage *cp) {}
+void x86_jit_uninstall(u32 slot) {}
+void x86_jit_drop_range(struct x86_codepage *cp, const u32 *map) {}
+void x86_jit_map(struct x86_codepage *cp) {}
+void x86_jit_retire(u32 slot) {}
 void x86_jit_reopt(struct x86_cpu *c) { }
 
 void x86_test_fast(struct x86_cpu *c, const struct x86_insn *i);

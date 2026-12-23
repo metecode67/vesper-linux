@@ -9,7 +9,7 @@
 
 unsigned long x86_code_pages;
 #ifndef JIT_THRESHOLD		/* translating an instruction costs as much as interpreting it that often */
-#define JIT_THRESHOLD 3000
+#define JIT_THRESHOLD 6000
 #endif
 struct x86_itarget x86_itargets[8192];
 unsigned int x86_jit_enabled = 1, x86_jit_threshold = JIT_THRESHOLD, x86_jit_warm = JIT_THRESHOLD / 20 + 1;
@@ -164,11 +164,13 @@ bool x86_probe_w(struct x86_cpu *c, u64 va, u32 size)
 {
 	u64 last = va + size - 1;
 
-	if (!tlb_w_ptr(c, va, 1) && !x86_walk(c, va, PF_WRITE))
+	u32 here = 4096 - (va & 4095);
+
+	if (!tlb_w_ptr(c, va, 1) && !x86_walk_w(c, va, size < here ? size : here))
 		return false;
 	if ((va ^ last) & PG_MASK) {
 		last &= PG_MASK;
-		if (!tlb_w_ptr(c, last, 1) && !x86_walk(c, last, PF_WRITE))
+		if (!tlb_w_ptr(c, last, 1) && !x86_walk_w(c, last, size - here))
 			return false;
 	}
 	return true;
@@ -185,7 +187,7 @@ bool x86_wr_buf(struct x86_cpu *c, u64 va, const void *buf, u32 n)
 		if (len > n)
 			len = n;
 		/* the two pages of a split access may compete for one TLB slot */
-		if (!p && !(p = x86_walk(c, va, PF_WRITE)))
+		if (!p && !(p = x86_walk_w(c, va, len)))
 			return false;
 		__builtin_memcpy(p, buf, len);
 		buf = (const u8 *)buf + len;
@@ -198,7 +200,7 @@ bool x86_wr_buf(struct x86_cpu *c, u64 va, const void *buf, u32 n)
 void x86_st_slow(struct x86_cpu *c, u64 va, u64 v, u32 size)
 {
 	if ((va & 4095) + size <= 4096) {
-		void *p = x86_walk(c, va, PF_WRITE);
+		void *p = x86_walk_w(c, va, size);
 
 		if (p)
 			__builtin_memcpy(p, &v, size);
@@ -585,7 +587,7 @@ static int string_op(struct x86_cpu *c, const struct x86_insn *i, u32 op, u32 ls
 						return 1;
 				}
 				d = tlb_w_ptr(c, di, 1);
-				if (!d && !(d = x86_walk(c, di, PF_WRITE)))
+				if (!d && !(d = x86_walk_w(c, di, n)))
 					return 1;
 				if (op == 0xa4) {
 					/* overlapping forward copy replicates */
@@ -912,7 +914,7 @@ int x86_exec(struct x86_cpu *c, const struct x86_insn *i)
 		if (i->base >= 0)
 			a += c->r[i->base];
 		else if (i->base == BASE_RIPN)
-			a += c->rip;
+			a += c->rip - i->pad;
 		else if (i->base == BASE_RIP)
 			a += c->rip + i->len;
 		if (i->index >= 0)
@@ -1798,7 +1800,7 @@ far:
 }
 
 #ifdef JIT_STATS
-u64 x86_stats[2048];		/* 0: dispatches, 1: slow ones, 2: interpreted, 3: uncached, 6: flushes for all, 7: code moved, 8: other address space,
+u64 x86_stats[4096];		/* 0: dispatches, 1: slow ones, 2: interpreted, 3: uncached, 6: flushes for all, 7: code moved, 8: other address space,
 				   9: new to it, 10: pages of code found, 11: and thrown away; 1024: helper calls by opcode */
 u32 x86_entries[1 << 20];	/* region entries by low bits of rip */
 u32 x86_edges[1 << 18], x86_last;	/* transitions between regions, by slot */
@@ -1933,6 +1935,55 @@ void x86_ctx_forget(struct x86_cpu *c, const void *owner, u8 slot)
 	__builtin_memset(t->xpages, 0, sizeof(t->xpages));
 }
 
+/*
+ * Jump caches, also those of other address spaces, may still know code that
+ * was thrown away: a call ends in x86_retired(), blocks are marked.  Now and
+ * then all jump caches start afresh and the memory and the slots are free.
+ */
+#define WARD 6000
+static struct { void *p; u32 size, slot; } ward[WARD];
+static u32 n_ward, epoch = 1;		/* blocks known in another epoch may be gone */
+static struct x86_tb *link_from;	/* has just ended in a jump to somewhere else */
+static u32 link_way;
+static u64 link_rip, link_to;
+void x86_ward(void *p, u32 size, u32 slot)
+{
+	if (n_ward == WARD) {
+		x86_jc_flush(&x86);
+		epoch++;
+		link_from = NULL;
+		while (n_ward) {
+			if (ward[--n_ward].p)
+				x86_defer_free(ward[n_ward].p, ward[n_ward].size);
+			if (ward[n_ward].slot)
+				x86_jit_uninstall(ward[n_ward].slot);
+		}
+	}
+	if (slot)
+		x86_jit_retire(slot);
+	ward[n_ward].p = p;
+	ward[n_ward].size = size;
+	ward[n_ward++].slot = slot;
+}
+void x86_jc_drop(struct x86_cpu *c, u64 rip, u32 fn)
+{
+	struct x86_jc *j = &c->jc[x86_jc_index(rip)];
+	int k;
+
+	for (k = 0; k < 2; k++, j = &c->jc[x86_jc_index(rip) ^ 1])
+		if (j->rip == rip && j->fn == fn) {
+			j->rip = 0;
+			j->gen = 0;
+		}
+}
+#ifdef __wasm__
+__attribute__((export_name("x86_retired"), used))
+#endif
+void x86_retired(u32 entry, u32 self)
+{
+	x86_jc_drop(&x86, x86.rip, self);
+}
+
 void x86_jc_replace(struct x86_cpu *c, u64 rip, u32 fn, u32 entry)
 {
 	struct x86_jc *j = &c->jc[x86_jc_index(rip)];
@@ -1954,20 +2005,70 @@ void x86_code_flush_page(u64 pfn)
 	if (!cp)
 		return;
 	STAT(11);
+	x86.drops++;
 	x86_jit_drop(cp);
 	x86_code_map[pfn] = 0;
 	x86_code_pages--;
-	x86_jc_flush(&x86);
 	for (b = 0; b < CP_BUCKETS; b++) {
 		struct x86_tb *t = cp->bucket[b], *n;
 
 		for (; t; t = n) {
 			n = t->next;
-			x86_defer_free(t, sizeof(*t) + t->n * sizeof(struct x86_insn));
+			t->flags |= TBF_DEAD;
+			x86_ward(t, TB_SIZE(t->n), 0);
 		}
 	}
 	lru_unlink(cp);
 	x86_defer_free(cp, sizeof(*cp));
+}
+
+/*
+ * A write to a page with code.  Programs with a compiler inside put new code
+ * and data next to code that is in use, and change single instructions: only
+ * what was made of these very bytes has to go.
+ */
+bool x86_code_write(struct x86_cpu *c, u64 pfn, u32 off)
+{
+	struct x86_codepage *cp = (void *)(unsigned long)x86_code_map[pfn];
+	u32 map[CHUNKS / 32] = { 0 }, hit = 0, k, b, end = off + c->wlen;
+
+	if (!c->wlen || ++cp->writes > 20000) {		/* not known, or it is mostly data */
+		x86_code_flush_page(pfn);
+		return false;
+	}
+	x86_map_add(map, off, end);
+	for (k = 0; k < CHUNKS / 32; k++)
+		hit |= map[k] & cp->map[k];
+	if (!hit)
+		return true;
+	STAT(12);
+	c->drops++;
+	for (k = off; k < end; k++) {
+		cp->hot[k / 32] &= ~(1u << k % 32);
+		cp->hot[k / 32 + 128] &= ~(1u << k % 32);
+	}
+	x86_jit_drop_range(cp, map);
+	__builtin_memset(cp->map, 0, sizeof(cp->map));
+	for (b = 0; b < CP_BUCKETS; b++) {
+		struct x86_tb **p = &cp->bucket[b], *t;
+
+		while ((t = *p)) {
+			u32 at = t->off & 4095, last = t->bytes ? at + t->bytes : at + 1;
+
+			if (t->n && at / CHUNK * CHUNK < end && last > off / CHUNK * CHUNK) {
+				*p = t->next;
+				cp->ntb--;
+				t->flags |= TBF_DEAD;
+				x86_ward(t, TB_SIZE(t->n), 0);
+				continue;
+			}
+			if (t->n)
+				x86_map_add(cp->map, at, last);
+			p = &t->next;
+		}
+	}
+	x86_jit_map(cp);
+	return true;
 }
 
 /* Make room: a quarter goes, those first that were not looked up lately. */
@@ -2037,7 +2138,8 @@ static void unlink_tb(struct x86_codepage *cp, struct x86_tb *t)
 	while (*p != t)
 		p = &(*p)->next;
 	*p = t->next;
-	x86_free(t, sizeof(*t) + t->n * sizeof(struct x86_insn));
+	t->flags |= TBF_DEAD;
+	x86_ward(t, TB_SIZE(t->n), 0);
 }
 
 #include "fast.h"
@@ -2049,7 +2151,7 @@ struct x86_tb *x86_make_tb(struct x86_codepage *cp, u32 off, const u8 *page)
 	struct x86_tb *t;
 	u32 n = 0, o = off & 4095, start = o;
 
-	while (n < MAX_TB_INSNS && o < 4096) {
+	while (n < MAX_TB_INSNS && o < 4096 && o - start < 240) {
 		int len = x86_decode(page + o, 4096 - o, &buf[n], off >> 12);
 
 		if (len <= 0) {
@@ -2069,16 +2171,20 @@ struct x86_tb *x86_make_tb(struct x86_codepage *cp, u32 off, const u8 *page)
 	}
 	if (!n)
 		return NULL;
-	t = x86_alloc(sizeof(*t) + n * sizeof(struct x86_insn));
+	t = x86_alloc(TB_SIZE(n));
 	if (!t)
 		return NULL;
 	__builtin_memset(t, 0, sizeof(*t));
 	t->off = off;
 	t->n = n;
 	t->bytes = o - start;
-	__builtin_memcpy(t->insn, buf, n * sizeof(buf[0]));
+	x86_map_add(cp->map, start, o);
 	for (o = 0; o < n; o++)
-		prep_fast(&t->insn[o]);
+		prep_fast(&buf[o]);
+	prep_block(buf, n);
+	for (o = 0; o < n; o++)
+		pack(&t->f[o], &buf[o]);
+	__builtin_memcpy(TB_INSN(t), buf, n * sizeof(buf[0]));
 	off = (off ^ off >> 6) & (CP_BUCKETS - 1);
 	t->next = cp->bucket[off];
 	cp->bucket[off] = t;
@@ -2143,16 +2249,27 @@ static __always_inline bool cond_z(struct x86_cpu *c)
 	return likely(c->cc_op >> 2 != CC_FLAGS) ? !(c->cc_dst & x86_szmask[c->cc_op & 3]) : c->cc_src >> 6 & 1;
 }
 
-static __always_inline void run_tb(struct x86_cpu *c, const struct x86_tb *t)
+/*
+ * Runs a block, and those it leads to on the same page.  rip stays at the
+ * start of the block while it runs; i->pad says how far an instruction is.
+ */
+static __always_inline void run_tb(struct x86_cpu *c, struct x86_tb *t)
 {
-	const struct x86_insn *i = t->insn, *e = i + t->n;
-	u32 gen = c->jc_gen;
-	u64 *r = c->r, a, b, v;
+	const struct x86_fast *i, *e;
+	const struct x86_insn *full;
+	struct x86_tb *n;
+	u32 drops = c->drops, way;
+	u64 *r = c->r, a, b, v, rip0;
 	void *p;
 
+again:
+	i = t->f;
+	e = i + t->n;
+	rip0 = c->rip;
 	for (; i < e; i++) {
 		STAT(2);
 		switch (i->aux) {
+#define JUMP(cond) do { way = (cond); c->rip = rip0 + i->disp + (way ? i->imm : 0); goto link; } while (0)
 #define RPTR(size) do { p = tlb_r_ptr(c, fast_ea(c, i), size); if (unlikely(!p)) goto slow; } while (0)
 #define WPTR(size) do { p = tlb_w_ptr(c, fast_ea(c, i), size); if (unlikely(!p)) goto slow; } while (0)
 #define ALU(n)										\
@@ -2170,16 +2287,16 @@ static __always_inline void run_tb(struct x86_cpu *c, const struct x86_tb *t)
 			if (A_##n < A_CMP) r[i->reg] = v; break;
 		FAST_ALU(ALU)
 #define EAM(size) do { p = tlb_w_ptr(c, fast_ea(c, i), size); if (unlikely(!p)) goto slow; } while (0)
-#define ALUM(T, lsz, src) do { switch (i->fsub) {				\
+#define ALUM(T, lsz, sub, src) do { switch (sub) {				\
 			case A_ADD: *(T *)p = alu_do(c, A_ADD, lsz, *(T *)p, src); break;	\
 			case A_OR: *(T *)p = alu_do(c, A_OR, lsz, *(T *)p, src); break;	\
 			case A_AND: *(T *)p = alu_do(c, A_AND, lsz, *(T *)p, src); break;	\
 			case A_SUB: *(T *)p = alu_do(c, A_SUB, lsz, *(T *)p, src); break;	\
 			default: *(T *)p = alu_do(c, A_XOR, lsz, *(T *)p, src); break; } } while (0)
-		case F_ALU_MR32: EAM(4); ALUM(u32_u, 2, (u32)r[i->reg]); break;
-		case F_ALU_MR64: EAM(8); ALUM(u64_u, 3, r[i->reg]); break;
-		case F_ALU_MI32: EAM(4); ALUM(u32_u, 2, (u32)i->imm); break;
-		case F_ALU_MI64: EAM(8); ALUM(u64_u, 3, i->imm); break;
+		case F_ALU_MR32: EAM(4); ALUM(u32_u, 2, i->imm, (u32)r[i->reg]); break;
+		case F_ALU_MR64: EAM(8); ALUM(u64_u, 3, i->imm, r[i->reg]); break;
+		case F_ALU_MI32: EAM(4); ALUM(u32_u, 2, i->reg, (u32)i->imm); break;
+		case F_ALU_MI64: EAM(8); ALUM(u64_u, 3, i->reg, i->imm); break;
 		case F_CMP_MR32: RPTR(4); alu_do(c, A_CMP, 2, *(u32_u *)p, (u32)r[i->reg]); break;
 		case F_CMP_MR64: RPTR(8); alu_do(c, A_CMP, 3, *(u64_u *)p, r[i->reg]); break;
 		case F_CMP_MI32: RPTR(4); alu_do(c, A_CMP, 2, *(u32_u *)p, (u32)i->imm); break;
@@ -2204,41 +2321,57 @@ static __always_inline void run_tb(struct x86_cpu *c, const struct x86_tb *t)
 		case F_STI64: WPTR(8); *(u64_u *)p = i->imm; break;
 		case F_STI8: WPTR(1); *(u8 *)p = i->imm; break;
 		case F_MOV_RI32: r[i->rm] = (u32)i->imm; break;
-		case F_MOV_RI64: r[i->rm] = i->imm; break;
-		case F_ZERO: r[i->rm] = 0; set_cc(c, CC_LOGIC, i->lsz, 0, 0); break;
+		case F_MOV_RI64: r[i->rm] = (u32)i->imm | (u64)i->disp << 32; break;
+		case F_ZERO: r[i->rm] = 0; set_cc(c, CC_LOGIC, FX_LSZ(i), 0, 0); break;
 		case F_LEA32: r[i->reg] = (u32)fast_ea(c, i); break;
 		case F_LEA64: r[i->reg] = fast_ea(c, i); break;
 		case F_LDZX8: RPTR(1); r[i->reg] = *(u8 *)p; break;
 		case F_LDZX16: RPTR(2); r[i->reg] = *(u16_u *)p; break;
 		case F_ZX8: r[i->reg] = (u8)r[i->rm]; break;
 		case F_ZX16: r[i->reg] = (u16)r[i->rm]; break;
-		case F_LDSX8: RPTR(1); v = (s64)*(s8 *)p; r[i->reg] = i->lsz == 3 ? v : (u32)v; break;
-		case F_LDSX16: RPTR(2); v = (s64)(s16)*(u16_u *)p; r[i->reg] = i->lsz == 3 ? v : (u32)v; break;
-		case F_SX8: v = (s64)(s8)r[i->rm]; r[i->reg] = i->lsz == 3 ? v : (u32)v; break;
-		case F_SX16: v = (s64)(s16)r[i->rm]; r[i->reg] = i->lsz == 3 ? v : (u32)v; break;
+		case F_LDSX8: RPTR(1); v = (s64)*(s8 *)p; r[i->reg] = FX_LSZ(i) == 3 ? v : (u32)v; break;
+		case F_LDSX16: RPTR(2); v = (s64)(s16)*(u16_u *)p; r[i->reg] = FX_LSZ(i) == 3 ? v : (u32)v; break;
+		case F_SX8: v = (s64)(s8)r[i->rm]; r[i->reg] = FX_LSZ(i) == 3 ? v : (u32)v; break;
+		case F_SX16: v = (s64)(s16)r[i->rm]; r[i->reg] = FX_LSZ(i) == 3 ? v : (u32)v; break;
 		case F_SXD: r[i->reg] = (s64)(s32)r[i->rm]; break;
 		case F_LDSXD: RPTR(4); r[i->reg] = (s64)(s32)*(u32_u *)p; break;
 		case F_PUSH: a = r[i->rm]; v = r[RSP] - 8; p = tlb_w_ptr(c, v, 8); if (unlikely(!p)) goto slow; *(u64_u *)p = a; r[RSP] = v; break;
 		case F_POP: p = tlb_r_ptr(c, r[RSP], 8); if (unlikely(!p)) goto slow; r[RSP] += 8; r[i->rm] = *(u64_u *)p; break;
-		case F_CALL: v = r[RSP] - 8; p = tlb_w_ptr(c, v, 8); if (unlikely(!p)) goto slow; a = c->rip + i->len; *(u64_u *)p = a; r[RSP] = v; c->rip = a + i->imm; continue;
-		case F_RET: p = tlb_r_ptr(c, r[RSP], 8); if (unlikely(!p)) goto slow; r[RSP] += 8; c->rip = *(u64_u *)p; continue;
+		case F_CALL: v = r[RSP] - 8; p = tlb_w_ptr(c, v, 8); if (unlikely(!p)) goto slow; a = rip0 + i->disp; *(u64_u *)p = a; r[RSP] = v; c->rip = a + i->imm; way = 1; goto link;
+		case F_RET: p = tlb_r_ptr(c, r[RSP], 8); if (unlikely(!p)) goto slow; r[RSP] += 8; c->rip = *(u64_u *)p; return;
 		case F_PUSH32: a = r[i->rm]; v = (u32)(r[RSP] - 4); p = tlb_w_ptr(c, v, 4); if (unlikely(!p)) goto slow; *(u32_u *)p = a; r[RSP] = v; break;
 		case F_POP32: p = tlb_r_ptr(c, r[RSP], 4); if (unlikely(!p)) goto slow; r[RSP] = (u32)(r[RSP] + 4); r[i->rm] = *(u32_u *)p; break;
-		case F_CALL32: v = (u32)(r[RSP] - 4); p = tlb_w_ptr(c, v, 4); if (unlikely(!p)) goto slow; a = c->rip + i->len; *(u32_u *)p = a; r[RSP] = v; c->rip = a + i->imm; continue;
-		case F_RET32: p = tlb_r_ptr(c, r[RSP], 4); if (unlikely(!p)) goto slow; r[RSP] = (u32)(r[RSP] + 4); c->rip = X86_M32 | *(u32_u *)p; continue;
-		case F_JMPR32: a = X86_M32 | (u32)r[i->rm]; x86_note_target(c->rip, a); c->rip = a; continue;
-		case F_JMPM32: RPTR(4); a = X86_M32 | *(u32_u *)p; x86_note_target(c->rip, a); c->rip = a; continue;
-		case F_CALLM32: RPTR(4); b = X86_M32 | *(u32_u *)p; v = (u32)(r[RSP] - 4); p = tlb_w_ptr(c, v, 4); if (unlikely(!p)) goto slow; *(u32_u *)p = c->rip + i->len; r[RSP] = v; x86_note_target(c->rip, b); c->rip = b; continue;
-		case F_JMP: c->rip += i->len + i->imm; continue;
-		case F_JCC: c->rip += i->len + (x86_cond(c, i->op & 15) ? i->imm : 0); continue;
-		case F_JZ: c->rip += i->len + (cond_z(c) ? i->imm : 0); continue;
-		case F_JNZ: c->rip += i->len + (cond_z(c) ? 0 : i->imm); continue;
-		case F_JMPR: a = r[i->rm]; x86_note_target(c->rip, a); c->rip = a; continue;
-		case F_JMPM: RPTR(8); a = *(u64_u *)p; x86_note_target(c->rip, a); c->rip = a; continue;
-		case F_CALLM: RPTR(8); b = *(u64_u *)p; v = r[RSP] - 8; p = tlb_w_ptr(c, v, 8); if (unlikely(!p)) goto slow; *(u64_u *)p = c->rip + i->len; r[RSP] = v; x86_note_target(c->rip, b); c->rip = b; continue;
-		case F_CMOV32: r[i->reg] = (u32)(x86_cond(c, i->op & 15) ? r[i->rm] : r[i->reg]); break;
-		case F_CMOV64: if (x86_cond(c, i->op & 15)) r[i->reg] = r[i->rm]; break;
-		case F_SETCC: r[i->rm] = (r[i->rm] & ~0xffULL) | x86_cond(c, i->op & 15); break;
+		case F_CALL32: v = (u32)(r[RSP] - 4); p = tlb_w_ptr(c, v, 4); if (unlikely(!p)) goto slow; a = rip0 + i->disp; *(u32_u *)p = a; r[RSP] = v; c->rip = a + i->imm; way = 1; goto link;
+		case F_RET32: p = tlb_r_ptr(c, r[RSP], 4); if (unlikely(!p)) goto slow; r[RSP] = (u32)(r[RSP] + 4); c->rip = X86_M32 | *(u32_u *)p; return;
+		case F_JMPR32: a = X86_M32 | (u32)r[i->rm]; x86_note_target(rip0 + i->pad, a); c->rip = a; return;
+		case F_JMPM32: RPTR(4); a = X86_M32 | *(u32_u *)p; x86_note_target(rip0 + i->pad, a); c->rip = a; return;
+		case F_CALLM32: RPTR(4); b = X86_M32 | *(u32_u *)p; v = (u32)(r[RSP] - 4); p = tlb_w_ptr(c, v, 4); if (unlikely(!p)) goto slow; *(u32_u *)p = rip0 + i->imm; r[RSP] = v; x86_note_target(rip0 + i->pad, b); c->rip = b; return;
+		case F_JMP: way = 1; c->rip = rip0 + i->disp + i->imm; goto link;
+		case F_JCC: JUMP(x86_cond(c, i->reg));
+		case F_JZ: JUMP(cond_z(c));
+		case F_JNZ: JUMP(!cond_z(c));
+#define JSUBS(z, U, S)									\
+		case F_JB_##z: JUMP((U)(c->cc_dst + c->cc_src) < (U)c->cc_src);		\
+		case F_JAE_##z: JUMP((U)(c->cc_dst + c->cc_src) >= (U)c->cc_src);	\
+		case F_JBE_##z: JUMP((U)(c->cc_dst + c->cc_src) <= (U)c->cc_src);	\
+		case F_JA_##z: JUMP((U)(c->cc_dst + c->cc_src) > (U)c->cc_src);		\
+		case F_JL_##z: JUMP((S)(c->cc_dst + c->cc_src) < (S)c->cc_src);		\
+		case F_JGE_##z: JUMP((S)(c->cc_dst + c->cc_src) >= (S)c->cc_src);	\
+		case F_JLE_##z: JUMP((S)(c->cc_dst + c->cc_src) <= (S)c->cc_src);	\
+		case F_JG_##z: JUMP((S)(c->cc_dst + c->cc_src) > (S)c->cc_src);		\
+		case F_JZ_##z: JUMP(!(U)c->cc_dst);					\
+		case F_JNZ_##z: JUMP(!!(U)c->cc_dst);					\
+		case F_JS_##z: JUMP((S)c->cc_dst < 0);					\
+		case F_JNS_##z: JUMP((S)c->cc_dst >= 0);				\
+		case F_JLE0_##z: JUMP((S)c->cc_dst <= 0);				\
+		case F_JG0_##z: JUMP((S)c->cc_dst > 0);
+		JSUBS(8, u8, s8) JSUBS(32, u32, s32) JSUBS(64, u64, s64)
+		case F_JMPR: a = r[i->rm]; x86_note_target(rip0 + i->pad, a); c->rip = a; return;
+		case F_JMPM: RPTR(8); a = *(u64_u *)p; x86_note_target(rip0 + i->pad, a); c->rip = a; return;
+		case F_CALLM: RPTR(8); b = *(u64_u *)p; v = r[RSP] - 8; p = tlb_w_ptr(c, v, 8); if (unlikely(!p)) goto slow; *(u64_u *)p = rip0 + i->imm; r[RSP] = v; x86_note_target(rip0 + i->pad, b); c->rip = b; return;
+		case F_CMOV32: r[i->reg] = (u32)(x86_cond(c, i->imm) ? r[i->rm] : r[i->reg]); break;
+		case F_CMOV64: if (x86_cond(c, i->imm)) r[i->reg] = r[i->rm]; break;
+		case F_SETCC: r[i->rm] = (r[i->rm] & ~0xffULL) | x86_cond(c, i->reg); break;
 		case F_INC32: a = get_cf(c); r[i->rm] = v = (u32)(r[i->rm] + 1); set_cc(c, CC_INC, 2, v, a); break;
 		case F_INC64: a = get_cf(c); v = ++r[i->rm]; set_cc(c, CC_INC, 3, v, a); break;
 		case F_DEC32: a = get_cf(c); r[i->rm] = v = (u32)(r[i->rm] - 1); set_cc(c, CC_DEC, 2, v, a); break;
@@ -2251,24 +2384,93 @@ static __always_inline void run_tb(struct x86_cpu *c, const struct x86_tb *t)
 		case F_SAR64: a = r[i->rm]; r[i->rm] = v = (s64)a >> i->imm; set_cc(c, CC_SAR, 3, v, (s64)a >> (i->imm - 1)); break;
 		case F_NOP: break;
 		case F_MOVX_RR: c->fpu.xmm[i->reg] = c->fpu.xmm[i->rm]; break;
+		case F_MOVS: v = 1 << i->reg; p = tlb_r_ptr(c, r[RSI], v); if (unlikely(!p || c->eflags & FL_DF)) goto slow; a = v == 1 ? *(u8 *)p : v == 4 ? *(u32_u *)p : *(u64_u *)p; p = tlb_w_ptr(c, r[RDI], v); if (unlikely(!p)) goto slow;
+			if (v == 1) *(u8 *)p = a; else if (v == 4) *(u32_u *)p = a; else *(u64_u *)p = a; r[RSI] += v; r[RDI] += v; break;
+		case F_CMP_RI16: a = (u16)r[i->rm]; b = (u16)i->imm; set_cc(c, CC_SUB, 1, (u16)(a - b), b); break;
+		case F_CMP_MI16: RPTR(2); a = *(u16_u *)p; b = (u16)i->imm; set_cc(c, CC_SUB, 1, (u16)(a - b), b); break;
+		case F_TEST_RR16: set_cc(c, CC_LOGIC, 1, (u16)(r[i->rm] & r[i->reg]), 0); break;
+		case F_LD16: RPTR(2); r[i->reg] = (r[i->reg] & ~0xffffULL) | *(u16_u *)p; break;
+		case F_ZXH: r[i->reg] = (u8)(r[i->rm - 4] >> 8); break;
+		case F_ST16: WPTR(2); *(u16_u *)p = r[i->reg]; break;
+		case F_CALLR: b = r[i->rm]; v = r[RSP] - 8; p = tlb_w_ptr(c, v, 8); if (unlikely(!p)) goto slow; *(u64_u *)p = rip0 + i->disp; r[RSP] = v; x86_note_target(rip0 + i->pad, b); c->rip = b; return;
+		case F_PUSHM: RPTR(8); a = *(u64_u *)p; v = r[RSP] - 8; p = tlb_w_ptr(c, v, 8); if (unlikely(!p)) goto slow; *(u64_u *)p = a; r[RSP] = v; break;
+		case F_LEAVE: p = tlb_r_ptr(c, r[RBP], 8); if (unlikely(!p)) goto slow; r[RSP] = r[RBP] + 8; r[RBP] = *(u64_u *)p; break;
+		case F_CDQE: r[RAX] = (s64)(s32)r[RAX]; break;
+		case F_CWDE: r[RAX] = (u32)(s32)(s16)r[RAX]; break;
+		case F_CQO: r[RDX] = (s64)r[RAX] >> 63; break;
+		case F_CDQ: r[RDX] = (u32)((s32)r[RAX] >> 31); break;
+		case F_NOT32: r[i->rm] = (u32)~r[i->rm]; break;
+		case F_NOT64: r[i->rm] = ~r[i->rm]; break;
+		case F_NEG32: b = (u32)r[i->rm]; r[i->rm] = v = (u32)-b; set_cc(c, CC_SUB, 2, v, b); break;
+		case F_NEG64: b = r[i->rm]; r[i->rm] = v = -b; set_cc(c, CC_SUB, 3, v, b); break;
+		case F_BSWAP32: r[i->rm] = __builtin_bswap32(r[i->rm]); break;
+		case F_BSWAP64: r[i->rm] = __builtin_bswap64(r[i->rm]); break;
+		case F_CMPXCHG32: WPTR(4); a = *(u32_u *)p; v = (u32)(r[RAX] - a); set_cc(c, CC_SUB, 2, v, a); if (!v) *(u32_u *)p = r[i->reg]; else r[RAX] = a; break;
+		case F_CMPXCHG64: WPTR(8); a = *(u64_u *)p; v = r[RAX] - a; set_cc(c, CC_SUB, 3, v, a); if (!v) *(u64_u *)p = r[i->reg]; else r[RAX] = a; break;
+		case F_XADD32: WPTR(4); a = *(u32_u *)p; *(u32_u *)p = alu_do(c, A_ADD, 2, a, (u32)r[i->reg]); r[i->reg] = a; break;
+		case F_XADD64: WPTR(8); a = *(u64_u *)p; *(u64_u *)p = alu_do(c, A_ADD, 3, a, r[i->reg]); r[i->reg] = a; break;
+		case F_IMUL32: r[i->reg] = imul_trunc(c, r[i->reg], r[i->rm], 2); break;
+		case F_IMUL64: r[i->reg] = imul_trunc(c, r[i->reg], r[i->rm], 3); break;
+		case F_IMULM32: RPTR(4); r[i->reg] = imul_trunc(c, r[i->reg], *(u32_u *)p, 2); break;
+		case F_IMULM64: RPTR(8); r[i->reg] = imul_trunc(c, r[i->reg], *(u64_u *)p, 3); break;
+		case F_IMULI32: r[i->reg] = imul_trunc(c, r[i->rm], i->imm, 2); break;
+		case F_IMULI64: r[i->reg] = imul_trunc(c, r[i->rm], i->imm, 3); break;
+		case F_BT32: case F_BT64:
+			a = i->reg == 255 ? i->imm : r[i->reg];
+			set_flags(c, (x86_get_arith_flags(c) & FL_ZF) | (r[i->rm] >> (a & (FX_LSZ(i) == 3 ? 63 : 31)) & 1));
+			break;
+		case F_SHIFTCL: r[i->rm] = shift(c, i->reg, r[i->rm], r[RCX], FX_LSZ(i)); break;
+		case F_ROT: r[i->rm] = shift(c, i->reg, r[i->rm], i->imm, FX_LSZ(i)); break;
+		case F_ALU_MI8: WPTR(1); *(u8 *)p = alu(c, i->reg, *(u8 *)p, i->imm, 0); break;
+		case F_MOVQ_LD: RPTR(8); c->fpu.xmm[i->reg].q[0] = *(u64_u *)p; c->fpu.xmm[i->reg].q[1] = 0; break;
+		case F_MOVD_LD: RPTR(4); c->fpu.xmm[i->reg].q[0] = *(u32_u *)p; c->fpu.xmm[i->reg].q[1] = 0; break;
+		case F_MOVQ_ST: WPTR(8); *(u64_u *)p = c->fpu.xmm[i->reg].q[0]; break;
+		case F_MOVD_ST: WPTR(4); *(u32_u *)p = c->fpu.xmm[i->reg].d[0]; break;
+		case F_MOVQ_RR: c->fpu.xmm[i->reg].q[0] = c->fpu.xmm[i->rm].q[0]; c->fpu.xmm[i->reg].q[1] = 0; break;
+		case F_MOVSD_RR: c->fpu.xmm[i->reg].q[0] = c->fpu.xmm[i->rm].q[0]; break;
+		case F_MOVD_XR: c->fpu.xmm[i->reg].q[0] = (u32)r[i->rm]; c->fpu.xmm[i->reg].q[1] = 0; break;
+		case F_MOVQ_XR: c->fpu.xmm[i->reg].q[0] = r[i->rm]; c->fpu.xmm[i->reg].q[1] = 0; break;
+		case F_MOVD_RX: r[i->rm] = c->fpu.xmm[i->reg].d[0]; break;
+		case F_MOVQ_RX: r[i->rm] = c->fpu.xmm[i->reg].q[0]; break;
+		case F_PXOR_RR: c->fpu.xmm[i->reg].q[0] ^= c->fpu.xmm[i->rm].q[0]; c->fpu.xmm[i->reg].q[1] ^= c->fpu.xmm[i->rm].q[1]; break;
+		case F_PXOR_RM: RPTR(16); c->fpu.xmm[i->reg].q[0] ^= ((u64_u *)p)[0]; c->fpu.xmm[i->reg].q[1] ^= ((u64_u *)p)[1]; break;
+		case F_PUNPCKLQDQ: c->fpu.xmm[i->reg].q[1] = c->fpu.xmm[i->rm].q[0]; break;
 		case F_MOVX_LD: RPTR(16); __builtin_memcpy(&c->fpu.xmm[i->reg], p, 16); break;
 		case F_MOVX_ST: WPTR(16); __builtin_memcpy(p, &c->fpu.xmm[i->reg], 16); break;
 		default:
 slow:
-			if (unlikely(x86_exec(c, i)))
+			full = TB_INSN(t) + (i - t->f);
+			STAT(2048 + (full->op & 1023));
+			c->rip = rip0 + i->pad;
+			if (unlikely(x86_exec(c, full)))
 				return;
-			/* a store may have thrown this very block away */
-			if (unlikely(c->jc_gen != gen))
+			/* a jump; or a store may have thrown this very block away */
+			if (unlikely(c->rip != rip0 + i->pad + full->len || c->drops != drops))
 				return;
-			continue;
+			c->rip = rip0;
 		}
-		c->rip += i->len;
 	}
+	c->rip = rip0 + t->bytes;
+	way = 0;
+link:
+	n = (struct x86_tb *)(unsigned long)t->link[way];
+	if (likely(n) && likely(t->epoch == epoch) && !n->fn && !(n->flags & TBF_DEAD) && c->budget > 0 &&
+	    (n->hits + 1 < x86_jit_threshold && n->hits + 1 != x86_jit_warm)) {
+		n->hits++;
+		c->budget -= n->n;
+		t = n;
+		goto again;
+	}
+	link_from = t;
+	link_way = way;
+	link_rip = rip0;
+	link_to = c->rip;
 }
 
 int x86_run(struct x86_cpu *c)
 {
 	c->exc = 0;
+	link_from = NULL;
 	if (unlikely(c->step)) {
 		if (exec_uncached(c))
 			return c->exc;
@@ -2298,6 +2500,8 @@ int x86_run(struct x86_cpu *c)
 		}
 		if (likely(j->gen == (c->jc_gen | JC_TB))) {
 			t = (struct x86_tb *)(unsigned long)j->fn;
+			if (unlikely(t->flags & TBF_DEAD))
+				goto lookup;
 			if (unlikely(++t->hits == x86_jit_warm || t->hits >= x86_jit_threshold) && x86_jit_enabled)
 				goto lookup;
 			goto interpret;
@@ -2365,8 +2569,8 @@ uncached:
 				if (t->fn)
 					goto run_fn;
 			}
-			if (t->hits > 60000)
-				t->hits = x86_jit_warm;
+			if (t->hits >= x86_jit_threshold)	/* it cannot be translated: look here again after as many turns */
+				t->hits = x86_jit_warm + 1;
 		}
 		if (j->rip && j->rip != rip)
 			c->jc[x86_jc_index(rip) ^ 1] = *j;
@@ -2376,6 +2580,16 @@ uncached:
 		j->gen = c->jc_gen | JC_TB;
 interpret:
 		STAT_AT(x86_interp, rip);
+		if (link_from) {
+			if (rip == link_to && (link_rip ^ rip) >> 12 == 0) {
+				if (link_from->epoch != epoch) {
+					link_from->epoch = epoch;
+					link_from->link[0] = link_from->link[1] = 0;
+				}
+				link_from->link[link_way] = (u32)(unsigned long)t;
+			}
+			link_from = NULL;
+		}
 		c->budget -= t->n;
 		run_tb(c, t);
 next:
@@ -2496,11 +2710,14 @@ void x86_show_cpuinfo(struct seq_file *m)
 /* one instruction through the fast lane */
 void x86_test_fast(struct x86_cpu *c, const struct x86_insn *i)
 {
-	static struct { struct x86_tb t; struct x86_insn i; } b;
+	static struct { struct x86_tb t; struct x86_fast f; struct x86_insn i; } b;
 
 	b.t.n = 1;
 	b.i = *i;
+	b.t.bytes = i->len;
 	prep_fast(&b.i);
+	prep_block(&b.i, 1);
+	pack(&b.f, &b.i);
 	run_tb(c, &b.t);
 }
 #endif

@@ -1,5 +1,5 @@
 #!/bin/sh
-# DOOM on the Screen tab
+# DOOM, in the Screen window
 mkdir -p ~/.doom && cd ~/.doom || exit 1
 if [ "$1" != --here ]; then exec onscreen doom --here "$@"; fi
 shift

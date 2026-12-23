@@ -45,6 +45,7 @@ struct x86_region {
 	u32 bytes;			/* size of the module */
 	u32 pfn[NPAGES];
 	s32 page[NPAGES];		/* page number relative to the home page */
+	u32 map[NPAGES][CHUNKS / 32];	/* where the instructions are */
 };
 
 struct jblk {
@@ -81,8 +82,8 @@ static u32 page_pfn[NPAGES];
 static s32 page_no[NPAGES];
 static u32 n_pages, last_page;
 static struct { u8 type; s16 id; } labels[MAX_BLOCKS * 2 + 64];
-enum { LB_OTHER, LB_BLOCK, LB_LOOP, LB_DISPATCH, LB_FAULT, LB_EXIT };
-u8 j_local[N_LOCALS], j_local_used[N_LOCALS];
+enum { LB_OTHER, LB_BLOCK, LB_LOOP, LB_DISPATCH, LB_FAULT, LB_EXIT, LB_LEAVE, LB_INDIRECT, LB_NOTE, LB_RETURN };
+u8 j_local[N_LOCALS], j_local_used[N_LOCALS], j_fn[F_NR], j_fn_used[F_NR];
 
 /* ------------------------------------------------------------- flags */
 
@@ -676,10 +677,7 @@ static int find_label(u32 type, s32 id)
 }
 static void budget_sub(u32 cost)
 {
-	c32(0);
-	ldx32(offsetof(struct x86_cpu, budget));
-	c32(cost); O(I32_SUB); ltee(L_T32);
-	O(I32_STORE); O(2); ULEB(X86 + offsetof(struct x86_cpu, budget));
+	lget(L_BUD); c32(cost); O(I32_SUB); ltee(L_BUD);	/* stays on the stack */
 }
 
 static void count_event(u32 n)
@@ -696,7 +694,7 @@ static void count_event(u32 n)
 static void jc_lookup(void)
 {
 	lget(L_RIP); c64(12); O(I64_SHR_U); O(I32_WRAP); ltee(L_TI);
-	lget(L_TI); c32(6); O(I32_SHR_U); O(I32_XOR); c32(63); O(I32_AND); c32(JC_LOW_BITS); O(I32_SHL);
+	lget(L_TI); c32(JC_PAGE_BITS); O(I32_SHR_U); O(I32_XOR); c32((1 << JC_PAGE_BITS) - 1); O(I32_AND); c32(JC_LOW_BITS); O(I32_SHL);
 	lget(L_RIP); O(I32_WRAP); c32((1 << JC_LOW_BITS) - 1); O(I32_AND); O(I32_OR);
 	lget(L_RIP); O(I32_WRAP); c32(9); O(I32_SHR_U); c32(7); O(I32_AND); O(I32_XOR);
 	c32(4); O(I32_SHL); ltee(L_TI);
@@ -718,61 +716,78 @@ static void home_of(u32 rip)
 	c64(12); O(I64_SHL); O(I64_SUB);
 }
 
+/*
+ * What happens at many places is there once per function, at the end of the
+ * loop around everything (see emit_function()): less code for the engine, and
+ * the time it takes to compile is what matters most here.
+ */
 void j_indirect(bool note)
+{
+	if (note) {
+		c32(J.off); lset(L_FO);
+	} else {
+		c32(0); lset(L_NEXT);
+	}
+	O(0x0c); ULEB(find_label(note ? LB_NOTE : LB_INDIRECT, 0));
+}
+static void shared_note(void)			/* x86_note_target() */
+{
+	lget(L_PC0); lget(L_FO); O(I64_EXT_S); O(I64_ADD); ltee(L_T); c64(13); O(I64_SHR_U); lget(L_T); O(I64_XOR); O(I32_WRAP);
+	c32(8191); O(I32_AND); c32(4); O(I32_SHL); ltee(L_TI);
+	lget(L_T); O(I64_STORE); O(3); ULEB((u32)(unsigned long)x86_itargets);
+	lget(L_TI); lget(L_RIP); O(I64_STORE); O(3); ULEB((u32)(unsigned long)x86_itargets + 8);
+	c32(COUNT_IT); lset(L_NEXT);
+}
+static void shared_indirect(void)
 {
 	jc_lookup();
 	lget(L_TI); O(I32_LOAD); O(2); ULEB(JCF(fn)); lget(L_SELF); O(I32_EQ); O(I32_AND);
 	j_hint(1); IF();
+	lget(L_NEXT); lset(L_HA);
 	lget(L_TI); O(I32_LOAD16_U); O(1); ULEB(JCF(entry)); lset(L_NEXT);
 	/* the region could also be mapped somewhere else */
 	home_of(L_RIP); lget(L_PC0); O(I64_EQ);
+	budget_sub(8); c32(0); O(I32_GT_S); O(I32_AND);
 	j_hint(1); IF();
 	count_event(5);
-	budget_sub(8);
-	lget(L_T32); c32(0); O(I32_GT_S);
-	j_hint(1); IF();
 	lget(L_NEXT); c32(ENTRY_MASK); O(I32_AND); lset(L_NEXT);
 	O(0x0c); ULEB(find_label(LB_DISPATCH, 0));
 	END();
+	lget(L_HA); lset(L_NEXT);
 	END();
-	END();
-	if (note) {			/* x86_note_target() */
-		lget(L_PC0); c64(J.off); O(I64_ADD); ltee(L_T); c64(13); O(I64_SHR_U); lget(L_T); O(I64_XOR); O(I32_WRAP);
-		c32(8191); O(I32_AND); c32(4); O(I32_SHL); ltee(L_TI);
-		lget(L_T); O(I64_STORE); O(3); ULEB((u32)(unsigned long)x86_itargets);
-		lget(L_TI); lget(L_RIP); O(I64_STORE); O(3); ULEB((u32)(unsigned long)x86_itargets + 8);
-		c32(COUNT_IT); lset(L_NEXT);
-	}
 	j_br_exit();
 }
 
-void j_return(void)
+void j_return(void) { O(0x0c); ULEB(find_label(LB_RETURN, 0)); }
+static void shared_return(void)
 {
 	lget(L_RIP); lget(L_RA); O(I64_EQ);
-	j_hint(1); IF();
-	budget_sub(4);
-	lget(L_T32); c32(0); O(I32_GT_S);
+	budget_sub(4); c32(0); O(I32_GT_S); O(I32_AND);
 	j_hint(1); IF();
 	c64(0xdead0a72beef3001); lset(L_RA);	/* used up */
 	lget(L_RN); lset(L_NEXT);
 	O(0x0c); ULEB(find_label(LB_DISPATCH, 0));
 	END();
-	END();
 	j_indirect(false);
 }
 
 #define NO_PAGE 0xdead0a72beef3000ULL
+/* [address] -> [tag, host - guest], for the page of the stack */
+static void stack_lookup(void)			/* body of a function: parameter 0, i32 local 1 */
+{
+	O(0x20); O(0); O(I32_WRAP); c32(8); O(I32_SHR_U); c32((TLB_SIZE - 1) << 4); O(I32_AND); O(0x22); O(1);
+	O(I64_LOAD); O(3); ULEB(X86 + offsetof(struct x86_cpu, tlb_w));
+	O(I32_WRAP); c32(1); O(I32_AND);
+	/* no such page: stand-ins (a non-canonical address, scratch memory) keep the check simple */
+	O(0x04); O(0x40);
+	c64(NO_PAGE); c32(X86 + offsetof(struct x86_cpu, dummy) - (u32)NO_PAGE); O(0x0f);
+	O(0x0b);
+	O(0x20); O(1); O(I64_LOAD); O(3); ULEB(X86 + offsetof(struct x86_cpu, tlb_w));
+	O(0x20); O(1); O(I32_LOAD); O(2); ULEB(X86 + offsetof(struct x86_cpu, tlb_w) + 8);
+}
 void j_stack_page(u32 addr)
 {
-	lget(addr); c64(8); O(I64_SHR_U); O(I32_WRAP); c32((TLB_SIZE - 1) << 4); O(I32_AND); ltee(L_TI);
-	O(I64_LOAD); O(3); ULEB(X86 + offsetof(struct x86_cpu, tlb_w)); lset(L_STAG);
-	lget(L_TI); O(I32_LOAD); O(2); ULEB(X86 + offsetof(struct x86_cpu, tlb_w) + 8); lset(L_SADD);
-	/* no such page: stand-ins (a non-canonical address, scratch memory) keep the check simple */
-	lget(L_STAG); O(I32_WRAP); c32(1); O(I32_AND);
-	j_hint(0); IF();
-	c64(NO_PAGE); lset(L_STAG);
-	c32(X86 + offsetof(struct x86_cpu, dummy) - (u32)NO_PAGE); lset(L_SADD);
-	END();
+	lget(addr); call(W_STACK); lset(L_SADD); lset(L_STAG);
 }
 
 void j_br_fault(void) { O(0x0c); ULEB(find_label(LB_FAULT, 0)); }
@@ -781,18 +796,17 @@ void j_br_exit(void) { O(0x0c); ULEB(find_label(LB_EXIT, 0)); }
 /* rip = home + off; leave */
 void j_exit_to(s32 off)
 {
-	lget(L_PC0); c64(off); O(I64_ADD); lset(L_RIP);
-	c32(COUNT_IT); lset(L_NEXT);
-	j_br_exit();
+	c32(off); lset(L_FO);
+	O(0x0c); ULEB(find_label(LB_LEAVE, 0));
 }
+/* L_FO is set; pops exc */
+void j_br_if_fault(void) { O(0x0d); ULEB(find_label(LB_FAULT, 0)); }
 
 static void budget_check(u32 cost, s32 target)
 {
-	budget_sub(cost);
-	lget(L_T32); c32(0); O(I32_LT_S);
-	j_hint(0); IF();
-	j_exit_to(target);
-	END();
+	c32(target); lset(L_FO);
+	budget_sub(cost); c32(0); O(I32_LT_S);
+	O(0x0d); ULEB(find_label(LB_LEAVE, 0));
 }
 
 static void jump(u32 b, s16 t, s32 off)
@@ -970,6 +984,7 @@ static void emit_level(u32 lo, u32 hi, bool inside, bool top)
 	}
 }
 
+static u32 main_type;		/* (entry, self), the last of the types */
 static void emit_function(void)
 {
 	J.depth = 0;
@@ -991,7 +1006,7 @@ static void emit_function(void)
 	if (J.used >> RSP & 1)
 		j_stack_page(L_R0 + RSP);
 	c64(0xdead0a72beef3001); lset(L_RA);	/* no return address looks like that */
-	budget_sub(10);
+	budget_sub(10); O(DROP);
 	count_event(4);
 #ifdef JIT_STATS
 	{
@@ -1011,16 +1026,29 @@ static void emit_function(void)
 
 	O(0x02); O(0x40);
 	push_label(LB_EXIT, 0);
-	O(0x02); O(0x40);
-	push_label(LB_FAULT, 0);
-	O(0x03); O(0x40);
-	push_label(LB_DISPATCH, 0);
+#define BLOCK(op, label) do { O(op); O(0x40); push_label(label, 0); } while (0)
+	BLOCK(0x02, LB_FAULT);
+	BLOCK(0x02, LB_LEAVE);
+	BLOCK(0x03, LB_DISPATCH);
+	BLOCK(0x02, LB_INDIRECT);
+	BLOCK(0x02, LB_NOTE);
+	BLOCK(0x02, LB_RETURN);
 	emit_level(0, n_blk - 1, false, true);
 	O(0x00);
 	j_end();
+	shared_return();
+	j_end();
+	shared_note();
+	j_end();
+	shared_indirect();
+	j_end();
 	O(0x00);
 	j_end();
-	lget(L_PC0); lget(L_T32); O(I64_EXT_S); O(I64_ADD); lset(L_RIP);
+	lget(L_PC0); lget(L_FO); O(I64_EXT_S); O(I64_ADD); lset(L_RIP);
+	c32(COUNT_IT); lset(L_NEXT);
+	j_br_exit();
+	j_end();
+	lget(L_PC0); lget(L_FO); O(I64_EXT_S); O(I64_ADD); lset(L_RIP);
 	c32(-1); lset(L_NEXT);			/* do not chain */
 	j_end();
 
@@ -1044,12 +1072,12 @@ static void emit_function(void)
 		END();
 		END();
 	}
-	ldx32(offsetof(struct x86_cpu, budget)); c32(0); O(I32_GT_S); jc_lookup(); O(I32_AND);
+	lget(L_BUD); c32(0); O(I32_GT_S); jc_lookup(); O(I32_AND);
 	IF();
 	lget(L_TI); O(I32_LOAD16_U); O(1); ULEB(JCF(entry));
 	lget(L_TI); O(I32_LOAD); O(2); ULEB(JCF(fn)); ltee(L_NEXT);
 	lget(L_NEXT);
-	O(0x13); ULEB(0); ULEB(0);		/* return_call_indirect */
+	O(0x13); ULEB(main_type); ULEB(0);	/* return_call_indirect */
 	END();
 	END();
 	O(0x0b);
@@ -1119,9 +1147,30 @@ static u32 emit_module(void)
 		[H_FLAGS] = { "flags", 3, { 0x7f, 0x7e, 0x7e }, 0x7f },
 		[H_NAN64] = { "nan64", 2, { 0x7e, 0x7e }, 0x7e },
 		[H_NAN32] = { "nan32", 2, { 0x7f, 0x7f }, 0x7f },
+		[H_REP]   = { "rep", 4, { 0x7e, 0x7e, 0x7e, 0x7f }, 0x7e },
+	};
+	/* own functions: parameters and results */
+	static const struct { u8 np, p[3], nr, r[4]; } own[] = {
+		[W_LD - H_NR]    = { 2, { 0x7e, 0x7f }, 2, { 0x7e, 0x7f } },
+		[W_ST - H_NR]    = { 3, { 0x7e, 0x7e, 0x7f }, 1, { 0x7f } },
+		[W_LDV - H_NR]   = { 2, { 0x7e, 0x7f }, 2, { 0x7b, 0x7f } },
+		[W_STV - H_NR]   = { 3, { 0x7e, 0x7f, 0x7b }, 1, { 0x7f } },
+		[W_LDS - H_NR]   = { 2, { 0x7e, 0x7f }, 4, { 0x7e, 0x7e, 0x7f, 0x7f } },
+		[W_STS - H_NR]   = { 3, { 0x7e, 0x7e, 0x7f }, 3, { 0x7e, 0x7f, 0x7f } },
+		[W_STACK - H_NR] = { 1, { 0x7e }, 2, { 0x7e, 0x7f } },
 	};
 	u8 *len, *body, *flen, *fstart, *codesec;
-	u32 k, n = H_NR, j;
+	u32 k, j, n_imp = 0, n_own = 0, main;
+
+	j_fn_used[H_LD] |= j_fn_used[W_LD] | j_fn_used[W_LDS];
+	j_fn_used[H_ST] |= j_fn_used[W_ST] | j_fn_used[W_STS];
+	j_fn_used[H_LDV] |= j_fn_used[W_LDV];
+	j_fn_used[H_STV] |= j_fn_used[W_STV];
+	j_fn_used[W_STACK] |= j_fn_used[W_LDS] | j_fn_used[W_STS];
+	for (k = 0; k < F_NR; k++)
+		if (j_fn_used[k])
+			j_fn[k] = n_imp + n_own, ++*(k < H_NR ? &n_imp : &n_own);
+	main = main_type = n_imp + n_own;
 
 	J.p = code;
 	J.end = code + sizeof(code);
@@ -1130,42 +1179,86 @@ static u32 emit_module(void)
 #define SECTION(id) do { O(id); len = J.p; J.p += 5; body = J.p; } while (0)
 #define SECTION_END() put_len5(len, J.p - body)
 	SECTION(1);
-	ULEB(n + 1);
-	O(0x60); ULEB(2); O(0x7f); O(0x7f); ULEB(0);
-	for (k = 0; k < n; k++) {
+	ULEB(main + 1);
+	for (k = 0; k < F_NR; k++) {
+		if (!j_fn_used[k])
+			continue;
 		O(0x60);
-		ULEB(imp[k].np);
-		for (j = 0; j < imp[k].np; j++)
-			O(imp[k].p[j]);
-		ULEB(imp[k].ret != 0);
-		if (imp[k].ret)
-			O(imp[k].ret);
+		if (k < H_NR) {
+			ULEB(imp[k].np);
+			for (j = 0; j < imp[k].np; j++)
+				O(imp[k].p[j]);
+			ULEB(imp[k].ret != 0);
+			if (imp[k].ret)
+				O(imp[k].ret);
+		} else {
+			ULEB(own[k - H_NR].np);
+			for (j = 0; j < own[k - H_NR].np; j++)
+				O(own[k - H_NR].p[j]);
+			ULEB(own[k - H_NR].nr);
+			for (j = 0; j < own[k - H_NR].nr; j++)
+				O(own[k - H_NR].r[j]);
+		}
 	}
+	O(0x60); ULEB(2); O(0x7f); O(0x7f); ULEB(0);
 	SECTION_END();
 	SECTION(2);
-	ULEB(n + 2);
+	ULEB(n_imp + 2);
 	O(1); O('e'); O(1); O('m'); O(2); O(0); O(1);
 	O(1); O('e'); O(1); O('t'); O(1); O(0x70); O(0); O(0);
-	for (k = 0; k < n; k++) {
+	for (k = 0; k < H_NR; k++) {
 		u32 l = __builtin_strlen(imp[k].name);
 
+		if (!j_fn_used[k])
+			continue;
 		O(1); O('e');
 		ULEB(l);
 		for (j = 0; j < l; j++)
 			O(imp[k].name[j]);
 		O(0);
-		ULEB(k + 1);
+		ULEB(j_fn[k]);
 	}
 	SECTION_END();
 	SECTION(3);
-	ULEB(1); ULEB(0);
+	ULEB(n_own + 1);
+	for (k = n_imp; k <= main; k++)
+		ULEB(k);
 	SECTION_END();
 	SECTION(7);
-	ULEB(1); O(1); O('f'); O(0); ULEB(n);
+	ULEB(1); O(1); O('f'); O(0); ULEB(main);
 	SECTION_END();
 	codesec = J.p;
 	SECTION(10);
-	ULEB(1);
+	ULEB(n_own + 1);
+	for (k = H_NR; k < F_NR; k++) {
+		static const u8 of[] = { [W_LD - H_NR] = H_LD, [W_ST - H_NR] = H_ST, [W_LDV - H_NR] = H_LDV, [W_STV - H_NR] = H_STV, [W_LDS - H_NR] = H_LD, [W_STS - H_NR] = H_ST };
+
+		if (!j_fn_used[k])
+			continue;
+		flen = J.p;
+		J.p += 5;
+		if (k == W_STACK) {
+			ULEB(1); ULEB(1); O(TI32);
+			stack_lookup();
+		} else {
+			ULEB(0);
+			if (k == W_STV) {
+				c32(0); O(0x20); O(2); SIMD(11); O(0); ULEB(X86 + offsetof(struct x86_cpu, scratch));
+			}
+			for (j = 0; j < (k == W_ST || k == W_STS ? 3 : 2); j++)
+				O(0x20), O(j);
+			call(of[k - H_NR]);
+			if (k == W_LDV) {
+				c32(0); SIMD(0); O(0); ULEB(X86 + offsetof(struct x86_cpu, scratch));
+			}
+			if (k == W_LDS || k == W_STS) {
+				O(0x20); O(0); call(W_STACK);
+			}
+			ldx32(offsetof(struct x86_cpu, exc));
+		}
+		O(0x0b);
+		put_len5(flen, J.p - flen - 5);
+	}
 	flen = J.p;
 	J.p += 5;
 	func_start = fstart = J.p;
@@ -1189,7 +1282,7 @@ static u32 emit_module(void)
 	emit_function();
 	put_len5(flen, J.p - fstart);
 	SECTION_END();
-	insert_hints(codesec, H_NR);
+	insert_hints(codesec, main);
 	return J.p - code;
 }
 
@@ -1219,12 +1312,13 @@ static void drop_region(struct x86_region *r)
 
 			while ((t = *tp)) {
 				if (t->region == r) {
+					x86_jc_drop(&x86, (r->root & PG_MASK) + ((s64)r->page[k] << 12) + (t->off & 4095), r->slot);
 					t->fn = 0;
 					t->region = NULL;
 					t->hits = 0;
 					if (!t->n) {
 						*tp = t->next;
-						x86_free(t, sizeof(*t));
+						x86_ward(t, sizeof(*t), 0);
 						continue;
 					}
 				}
@@ -1232,7 +1326,10 @@ static void drop_region(struct x86_region *r)
 			}
 		}
 	}
-	x86_jit_uninstall(r->slot);
+	if (x86.reopt == (u32)(unsigned long)r)
+		x86.reopt = 0;
+	x86.drops++;
+	x86_ward(0, 0, r->slot);
 	x86_live_bytes -= r->bytes;
 	x86_defer_free(r->insns, (r->n_insns + 1) * sizeof(struct x86_insn));
 	x86_defer_free(r, sizeof(*r));
@@ -1263,7 +1360,6 @@ bool x86_jit_check(struct x86_cpu *c, struct x86_tb *t, u64 rip)
 		if (!p || (unsigned long)p >> 12 != r->pfn[k]) {
 			c->no_prefault = 0;
 			drop_region(r);
-			x86_jc_flush(c);	/* other address spaces may still know it */
 			return false;
 		}
 	}
@@ -1274,6 +1370,39 @@ void x86_jit_drop(struct x86_codepage *cp)
 {
 	while (cp->regions)
 		drop_region(cp->regions->region);
+}
+static u32 region_slot(const struct x86_region *r, u32 pfn)
+{
+	u32 k;
+
+	for (k = 0; k < r->n_pages && r->pfn[k] != pfn; k++)
+		;
+	return k;
+}
+void x86_jit_drop_range(struct x86_codepage *cp, const u32 *map)
+{
+	struct x86_rlink *l;
+	u32 k, j;
+again:
+	for (l = cp->regions; l; l = l->next)
+		for (j = 0; j < l->region->n_pages; j++)	/* a page can be there twice */
+			if (l->region->pfn[j] == cp->pfn)
+				for (k = 0; k < CHUNKS / 32; k++)
+					if (l->region->map[j][k] & map[k]) {
+						drop_region(l->region);
+						goto again;
+					}
+}
+void x86_jit_map(struct x86_codepage *cp)
+{
+	struct x86_rlink *l;
+	u32 k, j;
+
+	for (l = cp->regions; l; l = l->next)
+		for (j = region_slot(l->region, cp->pfn); j < l->region->n_pages; j++)
+			if (l->region->pfn[j] == cp->pfn)
+				for (k = 0; k < CHUNKS / 32; k++)
+					cp->map[k] |= l->region->map[j][k];
 }
 
 /*
@@ -1384,8 +1513,10 @@ again:
 		j_local[k] = k;
 		j_local_used[k] = 0;
 	}
+	for (k = 0; k < F_NR; k++)
+		j_fn[k] = j_fn_used[k] = 0;
 	emit_module();
-	j_local_used[L_TI] = j_local_used[L_STAG] = j_local_used[L_SADD] = 1;	/* prologue of the second pass */
+	j_local_used[L_TI] = j_local_used[L_STAG] = j_local_used[L_SADD] = j_fn_used[W_STACK] = 1;	/* prologue of the second pass */
 	len = J.fail ? 0 : emit_module();
 	if (J.fail || !len)
 		goto fail;
@@ -1408,6 +1539,22 @@ again:
 		l->next = cp_of(page_pfn[k])->regions;
 		cp_of(page_pfn[k])->regions = l;
 	}
+	for (k = 0; k < n_pages; k++) {
+		u32 o;
+
+		for (o = 0; o < 4096; o++)
+			if (at_[k << 12 | o]) {
+				u32 end = o + insns[at_[k << 12 | o] - 1].len;
+				int q = end > 4096 ? slot_of((page_no[k] + 1) * 4096) : -1;
+
+				x86_map_add(r->map[k], o, end < 4096 ? end : 4096);
+				if (q >= 0)
+					x86_map_add(r->map[q], 0, end - 4096);
+			}
+	}
+	for (k = 0; k < n_pages; k++)
+		for (b = 0; b < CHUNKS / 32; b++)
+			cp_of(page_pfn[k])->map[b] |= r->map[k][b];
 	/*
 	 * Other programs use the same library without this one: only code of
 	 * the same file is entered from outside.
@@ -1449,8 +1596,6 @@ again:
 	}
 	for (k = 0; k < n_orphans; k++)
 		drop_region(orphans[k]);
-	if (n_orphans)
-		x86_jc_flush(c);
 	if (tb->fn)
 		tb->flags = 0;
 	JLOG("%llx: slot %u, %u insns %u pages %u blocks, len %u, entry %x, orphans %u\n", rip, r->slot, n_insns, n_pages, n_blk, len, tb->fn ? tb->entry : 0xffff, n_orphans);

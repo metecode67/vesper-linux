@@ -1,19 +1,20 @@
 #!/bin/bash
 # distro/build.sh: make build/root.sqfs, build/initrd.cpio and build/disk.img
-set -e
+set -e -o pipefail
 cd "$(dirname "$0")/.."
 R=build/root; V=$(cat distro/VERSION)
 . distro/packages
 
 rm -rf $R; mkdir -p $R
 # The 3D stack and a few other large things that nothing here needs.
-SKIP="$SKIP" python3 -I tools/apkget.py $R $PACKAGES $([ "${WINE:-1}" = 0 ] || echo $WINE_LIBS) | cut -c1-300
+SKIP="$SKIP" python3 -I tools/apkget.py $R $PACKAGES $([ "${WINE:-1}" = 0 ] || echo $WINE_LIBS) $([ "${JAVA:-1}" = 0 ] || echo $JAVA_LIBS) | cut -c1-300
 
 # ---- our own programs
 mkdir -p $R/usr/lib/vesper $R/etc/vesper $R/usr/share/vesper
 CC="tools/mcc -std=gnu2x -Wall -Wno-unused-result"
 $CC -static distro/src/vesper.c -o build/vesper
 cp build/vesper $R/usr/lib/vesper/vesper
+$CC -static distro/src/filesd.c -o $R/usr/lib/vesper/filesd
 for n in dl open xdg-open clip svc onscreen; do ln -sf ../lib/vesper/vesper $R/usr/bin/$n; done
 for n in init poweroff reboot halt vesperd; do ln -sf ../lib/vesper/vesper $R/usr/sbin/$n; done
 if [ -L $R/sbin ]; then :; else for n in init poweroff reboot halt; do ln -sf ../usr/lib/vesper/vesper $R/sbin/$n; done; fi
@@ -43,6 +44,9 @@ cp $R/etc/ssl/certs/ca-certificates.crt $R/usr/share/vesper/ca-certificates.crt
 ln -sf /run/vesper/ca-certificates.crt $R/etc/ssl/certs/ca-certificates.crt
 ln -sf /run/vesper/ca-certificates.crt $R/etc/ssl/cert.pem
 . distro/slim
+# so that the first program with windows does not have to read all fonts
+mkdir -p $R/var/cache/fontconfig; find $R/usr/share/fonts -type d -exec touch -d @1767225600 {} +	# whole seconds: squashfs knows no others
+$R/lib/ld-musl-x86_64.so.1 --library-path $R/lib:$R/usr/lib $R/usr/bin/fc-cache -s -y $PWD/$R || echo "no font cache"
 BS=${BS:-262144} tools/mksq.sh $R build/root.sqfs ${ZL:-19}
 python3 -I tools/mkcpio.py build/initrd.cpio build/vesper=init
 

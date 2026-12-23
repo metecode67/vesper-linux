@@ -1,0 +1,3 @@
+#!/bin/sh
+# does the work for the file manager of the page
+exec /usr/lib/vesper/filesd

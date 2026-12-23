@@ -42,6 +42,7 @@ void j_spill(void)
 	c32(0); lget(L_CCD); O(I64_STORE); O(3); ULEB(X86 + offsetof(struct x86_cpu, cc_dst));
 	c32(0); lget(L_CCS); O(I64_STORE); O(3); ULEB(X86 + offsetof(struct x86_cpu, cc_src));
 	c32(0); lget(L_CCOP); O(I32_STORE); O(2); ULEB(X86 + offsetof(struct x86_cpu, cc_op));
+	c32(0); lget(L_BUD); O(I32_STORE); O(2); ULEB(X86 + offsetof(struct x86_cpu, budget));
 }
 void j_reload(void)
 {
@@ -58,6 +59,7 @@ void j_reload(void)
 	ldx64(offsetof(struct x86_cpu, cc_dst)); lset(L_CCD);
 	ldx64(offsetof(struct x86_cpu, cc_src)); lset(L_CCS);
 	ldx32(offsetof(struct x86_cpu, cc_op)); lset(L_CCOP);
+	ldx32(offsetof(struct x86_cpu, budget)); lset(L_BUD);
 }
 
 /*
@@ -143,7 +145,7 @@ static void cur_rip(void)
 /* leave for good at this instruction; a helper has set exc */
 static void leave_here(void)
 {
-	c32(J.off); lset(L_T32);
+	c32(J.off); lset(L_FO);
 	j_br_fault();
 }
 /* let the interpreter have this instruction (rare or illegal operands) */
@@ -158,12 +160,12 @@ static void step_if(void)		/* pops a condition */
 	step_here();
 	END();
 }
-static void check_exc(void)
+/* a helper that may fault; exc is on top of what it returns */
+static void call_exc(u32 h)
 {
-	ldx32(offsetof(struct x86_cpu, exc));
-	j_hint(0); IF();
-	leave_here();
-	END();
+	c32(J.off); lset(L_FO);
+	call(h);
+	j_br_if_fault();
 }
 
 static void ea_noseg(void)
@@ -215,14 +217,9 @@ static void ea(void)			/* address of the r/m operand -> L_VA */
 /* pushes: does the TLB have the page(s) of L_VA .. + size? */
 static void tlb(u32 tab, u32 size)
 {
-	lget(L_VA); c64(8); O(I64_SHR_U); O(I32_WRAP); c32((TLB_SIZE - 1) << 4); O(I32_AND); ltee(L_TI);
+	lget(L_VA); lget(L_VA); O(I32_WRAP); c32(8); O(I32_SHR_U); c32((TLB_SIZE - 1) << 4); O(I32_AND); ltee(L_TI);
 	O(I64_LOAD); O(3); ULEB(X86 + tab);
-	lget(L_VA);
-	if (size > 1) {
-		c64(size - 1); O(I64_ADD);
-	}
-	c64(-4096); O(I64_AND);
-	O(I64_EQ);
+	O(I64_SUB); c64(4096 - size); O(I64_LE_U);
 }
 #define TLB_R offsetof(struct x86_cpu, tlb_r)
 #define TLB_W offsetof(struct x86_cpu, tlb_w)
@@ -264,11 +261,10 @@ static void mload(u32 lsz)		/* [L_VA] -> stack */
 		stack_host();
 		raw_load(lsz);
 		ELSE();
-		lget(L_VA); c32(1 << lsz); call(H_LD);
+		lget(L_VA); c32(1 << lsz); call_exc(W_LDS);
+		lset(L_SADD); lset(L_STAG);
 		if (lsz != 3)
 			O(I32_WRAP);
-		check_exc();
-		j_stack_page(L_VA);
 		END();
 		return;
 	}
@@ -277,10 +273,9 @@ static void mload(u32 lsz)		/* [L_VA] -> stack */
 	host(TLB_R);
 	raw_load(lsz);
 	ELSE();
-	lget(L_VA); c32(1 << lsz); call(H_LD);
+	lget(L_VA); c32(1 << lsz); call_exc(W_LD);
 	if (lsz != 3)
 		O(I32_WRAP);
-	check_exc();
 	END();
 }
 static void mstore(u32 lsz, u32 v)	/* local v (of type T) -> [L_VA] */
@@ -292,9 +287,8 @@ static void mstore(u32 lsz, u32 v)	/* local v (of type T) -> [L_VA] */
 		lget(v);
 		raw_store(lsz);
 		ELSE();
-		lget(L_VA); lget(v); ext(lsz); c32(1 << lsz); call(H_ST);
-		check_exc();
-		j_stack_page(L_VA);
+		lget(L_VA); lget(v); ext(lsz); c32(1 << lsz); call_exc(W_STS);
+		lset(L_SADD); lset(L_STAG);
 		END();
 		return;
 	}
@@ -304,8 +298,7 @@ static void mstore(u32 lsz, u32 v)	/* local v (of type T) -> [L_VA] */
 	lget(v);
 	raw_store(lsz);
 	ELSE();
-	lget(L_VA); lget(v); ext(lsz); c32(1 << lsz); call(H_ST);
-	check_exc();
+	lget(L_VA); lget(v); ext(lsz); c32(1 << lsz); call_exc(W_ST);
 	END();
 }
 /* host address for read-modify-write -> L_HA */
@@ -321,10 +314,9 @@ static void mptr(u32 lsz)
 	else
 		host(TLB_W);
 	ELSE();
+	c32(J.off); lset(L_FO);
 	lget(L_VA); c32(1 << lsz); call(H_WPTR); ltee(L_HA); O(I32_EQZ);
-	j_hint(0); IF();
-	leave_here();
-	END();
+	j_br_if_fault();
 	lget(L_HA);
 	END();
 	lset(L_HA);
@@ -633,7 +625,7 @@ static void shift_op(u32 n, u32 z)
 
 	if (n == 6)
 		n = 4;
-	if (n == 2 || n == 3 || (n < 2 && (J.live & (B_CF | B_OF))) || (n < 2 && z == 0) || (n < 2 && z == 1 && cl)) {
+	if (n == 2 || n == 3 || (n < 2 && z < 2 && (J.live & (B_CF | B_OF))) || (n < 2 && z == 0) || (n < 2 && z == 1 && cl)) {
 		fallback();
 		return;
 	}
@@ -675,6 +667,29 @@ static void shift_op(u32 n, u32 z)
 				OP(ROTL, z);
 		}
 		lset(LT(z));
+		if (z >= 2 && J.live & (B_CF | B_OF)) {		/* the other flags stay */
+			u32 top = z == 3 ? 63 : 31;
+
+			if (cl)
+				set_cc_when(L_TI);
+			lget(L_CCOP); lget(L_CCD); lget(L_CCS); call(H_FLAGS); c32(~(FL_CF | FL_OF)); O(I32_AND);
+			if (n) {		/* ror: CF is the top bit, OF whether it differs from the next */
+				lget(LT(z)); cT(top, z); OP(SHR_U, z); if (z == 3) O(I32_WRAP);
+				O(I32_OR);
+				lget(LT(z)); lget(LT(z)); cT(1, z); OP(SHL, z); OP(XOR, z);
+			} else {
+				lget(LT(z)); if (z == 3) O(I32_WRAP);
+				c32(1); O(I32_AND); O(I32_OR);
+				lget(LT(z)); lget(LT(z)); cT(top, z); OP(SHL, z); OP(XOR, z);
+			}
+			cT(top, z); OP(SHR_U, z); if (z == 3) O(I32_WRAP);
+			c32(11); O(I32_SHL); O(I32_OR);
+			flags_word();
+			if (cl) {
+				END();
+				J.kind = K_UNKNOWN;
+			}
+		}
 		rmw_put(z, LT(z));
 		return;
 	}
@@ -971,9 +986,7 @@ static void vload(u32 size)
 	host(TLB_R);
 	SIMD(size == 16 ? 0 : size == 8 ? 93 : 92); O(0); O(0);
 	ELSE();
-	lget(L_VA); c32(size); call(H_LDV);
-	check_exc();
-	c32(0); SIMD(0); O(0); ULEB(X86 + offsetof(struct x86_cpu, scratch));
+	lget(L_VA); c32(size); call_exc(W_LDV);
 	END();
 }
 static void vstore(u32 size, u32 v)
@@ -988,9 +1001,7 @@ static void vstore(u32 size, u32 v)
 		SIMD(size == 8 ? 91 : 90); O(0); O(0); O(0);
 	}
 	ELSE();
-	c32(0); lget(v); SIMD(11); O(0); ULEB(X86 + offsetof(struct x86_cpu, scratch));
-	lget(L_VA); c32(size); call(H_STV);
-	check_exc();
+	lget(L_VA); c32(size); lget(v); call_exc(W_STV);
 	END();
 }
 static void xrm(u32 size)		/* the source operand; stack */
@@ -1815,6 +1826,40 @@ static void leave_indirect(void)	/* pops the new rip */
 	j_indirect(true);
 }
 
+/* rep movs, rep stos: whole pages at a time; what is left goes to the interpreter */
+static bool rep_string(u32 op, u32 z)
+{
+	if (J.i->pfx & (P_A16 | P_F2) || J.i->seg || (!J.m32 && J.i->pfx & P_A32))
+		return false;
+	if (!(J.i->pfx & P_F3)) {		/* just one; musl's memcpy() begins and ends with these */
+		ldx32(offsetof(struct x86_cpu, eflags)); c32(FL_DF); O(I32_AND); step_if();
+		if (op < 0xa6) {
+			rget(RSI); lset(L_VA);
+			J.stack = false;
+			mload(z); lset(LT(z));
+		} else {
+			reg_get(RAX, z); lset(LT(z));
+		}
+		rget(RDI); lset(L_VA);
+		J.stack = false;
+		mstore(z, LT(z));
+		sp_plus(RDI, 1 << z); rset(RDI);
+		if (op < 0xa6) {
+			sp_plus(RSI, 1 << z); rset(RSI);
+		}
+		return true;
+	}
+	rget(RDI); rget(op < 0xa6 ? RSI : RAX); rget(RCX); c32(op << 2 | z); call(H_REP); lset(L_T);
+	rget(RCX); lget(L_T); O(I64_SUB); c64(z); O(I64_SHL); lset(L_A);
+	rget(RDI); lget(L_A); O(I64_ADD); rset(RDI);
+	if (op < 0xa6) {
+		rget(RSI); lget(L_A); O(I64_ADD); rset(RSI);
+	}
+	lget(L_T); rset(RCX);
+	lget(L_T); O(I64_EQZ); not_(); step_if();
+	return true;
+}
+
 void j_insn(void)
 {
 	const struct x86_insn *i = J.i;
@@ -1995,6 +2040,10 @@ void j_insn(void)
 			break;
 		}
 		return;
+	case 0xa4: case 0xa5: case 0xaa: case 0xab:
+		if (rep_string(op, z))
+			return;
+		break;
 	case 0xb0 ... 0xb7:
 		c32(i->imm & 0xff); reg_set(i->rm, 0);
 		return;
@@ -2315,10 +2364,16 @@ void JH(st)(u64 va, u64 v, u32 size)
 {
 	void *p = tlb_w_ptr(&x86, va, size);
 
-	if (likely(p))
+	if (likely(p)) {
 		__builtin_memcpy(p, &v, size);
-	else
+	} else {
+		u32 drops = x86.drops;
+
 		x86_st_slow(&x86, va, v, size);
+		/* That may have been this very code: leave.  The instruction is done once more, which changes nothing. */
+		if (unlikely(x86.drops != drops) && !x86.exc)
+			x86.exc = EXIT_STEP;
+	}
 }
 /* Host address for a read-modify-write, 0 if there is none (exc is set). */
 u32 JH(wptr)(u64 va, u32 size);
@@ -2330,8 +2385,16 @@ u32 JH(wptr)(u64 va, u32 size)
 	}
 	{
 		void *p = tlb_w_ptr(&x86, va, size);
+		u32 drops = x86.drops;
 
-		return (u32)(unsigned long)(p ? p : x86_walk(&x86, va, PF_WRITE));
+		if (likely(p))
+			return (u32)(unsigned long)p;
+		p = x86_walk_w(&x86, va, size);
+		if (unlikely(x86.drops != drops) && p) {
+			x86.exc = EXIT_STEP;
+			return 0;
+		}
+		return (u32)(unsigned long)p;
 	}
 }
 void JH(ldv)(u64 va, u32 size);
@@ -2341,7 +2404,14 @@ void JH(ldv)(u64 va, u32 size)
 	x86_rd_buf(&x86, va, x86.scratch, size);
 }
 void JH(stv)(u64 va, u32 size);
-void JH(stv)(u64 va, u32 size) { x86_wr_buf(&x86, va, x86.scratch, size); }
+void JH(stv)(u64 va, u32 size)
+{
+	u32 drops = x86.drops;
+
+	x86_wr_buf(&x86, va, x86.scratch, size);
+	if (unlikely(x86.drops != drops) && !x86.exc)
+		x86.exc = EXIT_STEP;
+}
 u32 JH(exec)(u32 insn);
 u32 JH(exec)(u32 insn)
 {
@@ -2373,3 +2443,46 @@ u64 JH(nan64)(u64 a, u64 b);
 u64 JH(nan64)(u64 a, u64 b) { return x86_fix_nan64(&x86, a, b); }
 u32 JH(nan32)(u32 a, u32 b);
 u32 JH(nan32)(u32 a, u32 b) { return x86_fix_nan32(&x86, a, b); }
+/* rep movs (0xa4, 0xa5) and stos of cnt elements; returns how many are left, because of a fault or something unusual */
+u64 JH(rep)(u64 di, u64 si, u64 cnt, u32 what);
+u64 JH(rep)(u64 di, u64 si, u64 cnt, u32 what)
+{
+	u32 lsz = what & 3, drops = x86.drops, total = 0;
+	bool movs = what >> 2 < 0xa6;
+
+	if (x86.eflags & FL_DF)
+		return cnt;
+	while (cnt && total < 1 << 17) {
+		u32 n = 4096 - (di & 4095), k;
+		void *d, *s = NULL;
+
+		if (movs && n > 4096 - (si & 4095))
+			n = 4096 - (si & 4095);
+		if ((u64)n > cnt << lsz)
+			n = cnt << lsz;
+		n &= ~((1u << lsz) - 1);
+		if (!n)
+			break;
+		if (movs && !(s = tlb_r_ptr(&x86, si, 1)) && !(s = x86_walk(&x86, si, 0)))
+			break;
+		d = tlb_w_ptr(&x86, di, 1);
+		if (!d && (!(d = x86_walk_w(&x86, di, n)) || x86.drops != drops))
+			break;
+		if (movs) {
+			if ((u64)d - (u64)s < n)	/* the copy sees what it wrote */
+				break;
+			__builtin_memmove(d, s, n);
+			si += n;
+		} else if (lsz == 0) {
+			__builtin_memset(d, (u8)si, n);
+		} else {
+			for (k = 0; k < n; k += 1 << lsz)
+				__builtin_memcpy((u8 *)d + k, &si, 1 << lsz);
+		}
+		di += n;
+		cnt -= n >> lsz;
+		total += n;
+	}
+	x86.exc = 0;
+	return cnt;
+}

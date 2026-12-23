@@ -14,6 +14,7 @@ u64 x86_rdtsc(void) { return (u64)(host_now_ms() * 1e6); }
 u64 x86_random(void) { return get_random_u64(); }
 u32 x86_jit_install(const u8 *code, u32 len) { return host_jit_compile(A32(code), len, 0); }
 void x86_jit_uninstall(u32 slot) { host_jit_free(slot); }
+void x86_jit_retire(u32 slot) { host_jit_retire(slot); }
 
 /* jit=N[,M[,L]]: translate blocks after N executions, along with those that ran M times, at most L instructions together; 0: never */
 static int __init jit_setup(char *s)

@@ -19,6 +19,7 @@
 extern void js_log(const char *p, u32 n) __attribute__((import_module("env"), import_name("log")));
 extern u32 js_jit(const u8 *p, u32 n) __attribute__((import_module("env"), import_name("jit")));
 extern void js_unjit(u32 slot) __attribute__((import_module("env"), import_name("unjit")));
+extern void js_retire(u32 slot) __attribute__((import_module("env"), import_name("retire")));
 
 void *memcpy_(void *d, const void *s, u32 n) __asm__("memcpy");
 void *memcpy_(void *d, const void *s, u32 n) { u8 *a = d; const u8 *b = s; while (n--) *a++ = *b++; return d; }
@@ -56,8 +57,8 @@ void *x86_walk(struct x86_cpu *c, u64 va, u32 acc)
 		c->exc = va + 0x800000000000ULL >> 48 ? EXIT_GP : EXIT_PF;
 		return 0;
 	}
-	if (acc & PF_WRITE && x86_code_map[(u32)h >> 12])
-		x86_code_flush_page((u32)h >> 12);
+	if (acc & PF_WRITE && x86_code_map[(u32)h >> 12] && x86_code_write(c, (u32)h >> 12, va & 4095))
+		return h + (va & 4095);
 	t = acc & PF_INSTR ? &c->tlb_x[(va >> 12) & (TLB_SIZE / 4 - 1)] :
 	    acc & PF_WRITE ? &c->tlb_w[(va >> 12) & (TLB_SIZE - 1)] : &c->tlb_r[(va >> 12) & (TLB_SIZE - 1)];
 	if (acc & PF_INSTR)
@@ -104,6 +105,7 @@ u64 x86_random(void) { return 0; }
 static u32 njit, jitbytes;
 u32 x86_jit_install(const u8 *code, u32 len) { njit++; jitbytes += len; return js_jit(code, len); }
 void x86_jit_uninstall(u32 s) { js_unjit(s); }
+void x86_jit_retire(u32 s) { js_retire(s); }
 
 /* output */
 static char out[16384];
@@ -132,6 +134,10 @@ static void run(int w, u32 jit)
 {
 	u32 n = 0, turns = 0, k;
 
+	/* programs may have jumped into their data; what changes memory from outside has to say so */
+	for (k = 0; k < DSIZE / 4096; k++)
+		x86_code_flush_page((u32)data / 4096 + k);
+	x86_code_flush_page((u32)cnt / 4096);
 	memcpy(data, init_data, DSIZE);
 	memcpy(cnt, init_cnt, 4096);
 	x86_tlb_clear(&x86);

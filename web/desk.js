@@ -1,0 +1,277 @@
+// The desktop: windows, panel, menus, dialogs.  Knows nothing about what is in the windows.
+const app = $('#app');
+document.documentElement.dataset.theme = cfg.theme;
+app.replaceChildren(
+  el('div', { id: 'space', tabIndex: -1 }, el('div', { id: 'wall' }), el('div', { id: 'icons' }), el('div', { id: 'windows' }), el('div', { id: 'free' }), el('div', { id: 'snap', hidden: true }), el('div', { id: 'toasts', 'aria-live': 'polite' })),
+  el('nav', { id: 'panel', 'aria-label': 'Panel' },
+    el('button', { id: 'start', class: 'pb', title: 'Programs', 'aria-expanded': 'false', onclick: () => startMenu(), html: LOGO }),
+    el('div', { id: 'tasks', role: 'toolbar', 'aria-label': 'Windows' }), el('div', { id: 'tray' })),
+  el('div', { id: 'layer' }), el('div', { id: 'cover', hidden: true }), el('div', { id: 'drop', hidden: true }, 'Drop files to put them into the machine'));
+const space = $('#space');
+const area = () => ({ w: space.clientWidth, h: space.clientHeight });
+const small = () => space.clientWidth < 700;
+
+const toast = (msg, bad) => {
+  const t = el('div', { class: 'toast' + (bad ? ' bad' : ''), role: 'status' });
+  t.append(...[].concat(msg)); $('#toasts').append(t);
+  const n = $('#toasts').childElementCount; if (n > 4) $('#toasts').firstElementChild.remove();
+  setTimeout(() => t.remove(), bad ? 9000 : 5000);
+  return t;
+};
+const cover = (title, text, actions, pre) => {
+  const c = $('#cover');
+  c.hidden = !title;
+  if (title) { c.replaceChildren(el('div', { class: 'card' }, el('h1', {}, title), el('p', {}, text), pre ? el('pre', {}, pre) : null, el('div', { class: 'btns' }, actions.map(([n, f, main]) => el('button', { class: 'btn' + (main ? ' main' : ''), onclick: f }, n))))); const b = $('.main', c); if (b) b.focus(); }
+};
+
+// ------------------------------------------------------------- windows
+const TITLE = 32;
+class Win {
+  static all = new Set(); static active = null; static z = 10; static cascade = 0;
+  // x, y, w, h are the inside of the window, in #space; the title bar sits on top of it
+  constructor(o) {
+    Object.assign(this, { x: null, y: null, w: 720, h: 460, min: [220, 120], max: [0, 0], title: '', icon: tile('window'), bare: false, quiet: false, resizable: true, state: 'normal', minimized: false }, o);
+    this.name = el('span', { class: 'name' });
+    this.bar = el('header', { class: 'bar' }, this.pic = el('span', { class: 'pic', html: this.icon }), this.name,
+      this.btn('min', 'Minimize', () => this.minimize(true)), this.btn('max', 'Maximize', () => this.maximize(this.state !== 'max')), this.btn('x', 'Close', () => this.close()));
+    this.body = el('div', { class: 'body' });
+    this.root = el('section', { class: 'win ' + (o.class || ''), role: 'dialog', tabIndex: -1 }, this.bar, this.body, ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'].map(d => el('div', { class: 'grip ' + d, onpointerdown: e => this.dragSize(e, d) })));
+    let last = null;
+    this.bar.addEventListener('pointerdown', e => {
+      if (e.button || e.target.closest('button')) return;
+      const twice = last && e.timeStamp - last.timeStamp < 400 && Math.hypot(e.clientX - last.clientX, e.clientY - last.clientY) < 6; last = twice ? null : e;
+      if (twice && this.resizable) { this.focus(); this.maximize(this.state !== 'max'); } else this.dragMove(e);
+    });
+    this.bar.addEventListener('contextmenu', e => { e.preventDefault(); this.menu(e.clientX, e.clientY); });
+    this.root.addEventListener('pointerdown', () => { if (Win.active !== this) this.focus(); }, true);
+    this.root.addEventListener('focusin', e => { if (e.target !== this.root) this.last = e.target; });
+    if (this.content) this.body.append(this.content);
+    this.task = el('button', { class: 'task', onclick: () => { if (Win.active === this && !this.minimized) this.minimize(true); else this.focus(); }, onauxclick: e => { if (e.button === 1) this.close(); }, oncontextmenu: e => { e.preventDefault(); this.menu(e.clientX, e.clientY); } });
+    this.setTitle(this.title); this.setBare(this.bare); this.setResizable(this.resizable);
+    Win.all.add(this);
+    if (!this.quiet) $('#tasks').append(this.task);
+    if (o.hidden) return;
+    this.show();
+  }
+  btn(kind, label, f) { return el('button', { class: 'wb ' + kind, title: label, 'aria-label': label, html: icon(kind), onclick: f }); }
+  get frame() { return this.bare || this.state === 'full' ? 0 : TITLE; }
+  show() {
+    this.place();
+    $('#windows').append(this.root);
+    if (small() && this.resizable && !this.bare) { this.state = 'normal'; this.maximize(true); }
+    this.focus();
+  }
+  place() {                            // where a new window goes
+    const a = area(), p = this.parent;
+    if (this.x === null) {
+      if (p && !p.minimized) { this.x = p.x + (p.w - this.w) / 2; this.y = p.y + (p.h - this.h) / 2; }
+      else { const c = Win.cascade++ % 6 * 30; this.x = Math.max(8, (a.w - this.w) / 2 - 60) + c; this.y = Math.max(8, (a.h - this.h - TITLE) / 2.6) + this.frame + c * .8; }
+    }
+    if (this.resizable && this.state === 'normal') { this.w = Math.min(this.w, Math.max(this.min[0], a.w - 12)); this.h = Math.min(this.h, Math.max(this.min[1], a.h - this.frame - 8)); }
+    this.x = Math.min(this.x, Math.max(0, a.w - this.w - 4)); this.y = Math.min(this.y, Math.max(this.frame, a.h - this.h - 6));
+    this.keepIn(); this.apply();
+  }
+  keepIn() {
+    const a = area();
+    this.x = Math.round(clamp(this.x, 60 - this.w, a.w - 60)); this.y = Math.round(clamp(this.y, this.frame, Math.max(this.frame, a.h - 8)));
+  }
+  apply(quiet) {
+    const s = this.root.style, t = this.frame;
+    s.left = this.x + 'px'; s.top = this.y - t + 'px'; s.width = this.w + 'px'; s.height = this.h + t + 'px';
+    this.root.classList.toggle('maxed', this.state === 'max' || this.state === 'full'); this.root.classList.toggle('full', this.state === 'full'); this.root.classList.toggle('tiled', this.state === 'left' || this.state === 'right');
+    app.classList.toggle('has-full', [...Win.all].some(w => w.state === 'full' && !w.minimized));
+    if (!quiet && this.onplace) this.onplace();
+  }
+  setTitle(t) { this.title = t; this.name.textContent = t; this.root.setAttribute('aria-label', t || 'Window'); this.drawTask(); }
+  setIcon(svg) { this.icon = svg; this.pic.innerHTML = svg; this.drawTask(); }
+  setBare(b) { this.bare = b; this.root.classList.toggle('bare', b); }
+  setResizable(r) { this.resizable = r; this.root.classList.toggle('fixed', !r); }
+  drawTask() { this.task.innerHTML = this.icon; this.task.append(el('span', {}, this.title || 'Window')); this.task.title = this.title; }
+  focus() {
+    if (this.minimized) { this.minimized = false; this.root.classList.remove('gone'); if (this.onshow) this.onshow(true); }
+    const old = Win.active;
+    // the windows a window belongs to come along, and its dialogs stay on top
+    const chain = []; for (let w = this; w && !chain.includes(w); w = w.parent) chain.unshift(w);
+    for (const w of chain) w.root.style.zIndex = ++Win.z;
+    for (const w of Win.all) if (w.parent && chain.includes(w.parent) && !chain.includes(w)) w.root.style.zIndex = ++Win.z;
+    if (this.above) this.root.style.zIndex = ++Win.z + 100000;
+    if (old === this) { if (this.onfocus) this.onfocus(); return; }
+    Win.active = this;
+    if (old) { old.root.classList.remove('active'); old.task.classList.remove('on'); if (old.onblur) old.onblur(); }
+    this.root.classList.add('active'); this.task.classList.add('on'); this.task.classList.remove('news'); this.root.classList.remove('gone');
+    this.apply(true); this.task.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (this.onfocus) this.onfocus(); else if (!this.root.contains(document.activeElement)) { const f = this.last && this.last.isConnected ? this.last : $('[autofocus]', this.body) || $('input, textarea, select', this.body) || $('button:not(.wb)', this.body); (f || this.root).focus({ preventScroll: true }); }
+  }
+  static none() { const w = Win.active; if (!w) return; Win.active = null; w.root.classList.remove('active'); w.task.classList.remove('on'); if (w.onblur) w.onblur(); }
+  static next(but) {
+    let best = null;
+    for (const w of Win.all) if (w !== but && !w.minimized && w.root.isConnected && !w.quiet && (!best || +w.root.style.zIndex > +best.root.style.zIndex)) best = w;
+    if (best) best.focus(); else { Win.none(); space.focus({ preventScroll: true }); }
+  }
+  minimize(on) {
+    if (on === this.minimized) return;
+    if (!on) { this.focus(); return; }
+    this.minimized = true; this.root.classList.add('gone'); this.apply(true);
+    if (this.onshow) this.onshow(false);
+    if (Win.active === this) Win.next(this);
+  }
+  setState(s, at) {                    // normal, max, full, left, right
+    if (s === this.state) { this.fill(); return; }
+    if (this.state === 'normal') this.old = [this.x, this.y, this.w, this.h];
+    if (s === 'full') this.before = this.state;
+    this.state = s;
+    if (s === 'normal' && this.old) { [this.x, this.y, this.w, this.h] = this.old; if (at) { this.x = at.x - this.w * at.f; this.y = at.y; } this.keepIn(); }
+    $('.wb.max', this.bar).innerHTML = icon(s === 'normal' ? 'max' : 'unmax');
+    this.fill();
+  }
+  fill() {
+    const a = area(), t = this.frame;
+    if (this.state === 'max' || this.state === 'full') Object.assign(this, { x: 0, y: t, w: a.w, h: a.h - t });
+    else if (this.state !== 'normal') Object.assign(this, { x: this.state === 'left' ? 0 : a.w >> 1, y: t, w: a.w >> 1, h: a.h - t });
+    this.apply();
+  }
+  maximize(on) { if (this.resizable || !on) this.setState(on ? 'max' : 'normal'); }
+  fullscreen(on) { this.setState(on ? 'full' : this.before && this.before !== 'full' ? this.before : 'normal'); }
+  close() { if (this.onclose && this.onclose() === false) return; this.destroy(); }
+  destroy() {
+    if (!Win.all.delete(this)) return;
+    for (const w of [...Win.all]) if (w.parent === this) { w.parent = null; if (w.modal) w.destroy(); }
+    this.gone = true; this.root.remove(); this.task.remove(); this.apply(true);
+    if (this.ondestroy) this.ondestroy();
+    if (Win.active === this) { Win.active = null; if (this.parent && !this.parent.gone) this.parent.focus(); else Win.next(this); }
+  }
+  menu(x, y) {
+    popup([
+      this.minimized ? { label: 'Restore', run: () => this.focus() } : { label: 'Minimize', run: () => this.minimize(true) },
+      this.resizable && { label: this.state === 'max' ? 'Restore size' : 'Maximize', run: () => { this.focus(); this.maximize(this.state !== 'max'); } },
+      this.resizable && { label: 'Left half', run: () => { this.focus(); this.setState('left'); } }, this.resizable && { label: 'Right half', run: () => { this.focus(); this.setState('right'); } },
+      { label: 'Full screen', run: () => { this.focus(); this.fullscreen(this.state !== 'full'); } },
+      { label: 'On top', check: !!this.above, run: () => { this.above = !this.above; this.focus(); } },
+      ...(this.more ? ['-', ...this.more()] : []), '-', { label: 'Close', icon: 'x', run: () => this.close() }], x, y);
+  }
+  // ---- moving and sizing with the pointer
+  dragMove(e, at) {
+    const sx = e.clientX, sy = e.clientY, ox = this.x, oy = this.y;
+    let moved = false, side = null;
+    this.focus();
+    track(e, ev => {
+      const dx = ev.clientX - sx, dy = ev.clientY - sy;
+      if (!moved && Math.hypot(dx, dy) < 5) return;
+      const r = space.getBoundingClientRect(), px = ev.clientX - r.left, py = ev.clientY - r.top, a = area();
+      if (!moved) {
+        moved = true; this.root.classList.add('moving');
+        if (this.state !== 'normal') { if (small()) return; this.setState('normal', { x: px, y: py + (at ? 0 : TITLE / 2), f: clamp((sx - r.left - ox) / this.w, .1, .9) }); this.grab = [px - this.x, py - this.y]; } else this.grab = [sx - r.left - ox, sy - r.top - oy];
+      }
+      if (this.state !== 'normal') return;
+      this.x = px - this.grab[0]; this.y = py - this.grab[1]; this.keepIn(); this.apply();
+      side = !this.resizable ? null : py < 6 ? 'max' : px < 6 ? 'left' : px > a.w - 6 ? 'right' : null;
+      const s = $('#snap'); s.hidden = !side;
+      if (side) s.style.cssText = side === 'max' ? 'inset:6px' : side === 'left' ? 'inset:6px 50% 6px 6px' : 'inset:6px 6px 6px 50%';
+    }, () => { this.root.classList.remove('moving'); $('#snap').hidden = true; if (side) this.setState(side); });
+  }
+  dragSize(e, d) {
+    if (!this.resizable || this.state === 'max' || this.state === 'full' || e.button > 0) return;
+    const sx = e.clientX, sy = e.clientY, o = { x: this.x, y: this.y, w: this.w, h: this.h }, a = area();
+    this.focus(); if (this.state !== 'normal') this.state = 'normal';
+    const lim = (v, i) => { v = Math.max(v, this.min[i] || 40); return this.max[i] ? Math.min(v, Math.max(this.max[i], this.min[i])) : v; };
+    if (this.onsizing) this.onsizing(true, d);
+    track(e, ev => {
+      const dx = ev.clientX - sx, dy = ev.clientY - sy, n = { ...o };
+      if (d.includes('e')) n.w = lim(o.w + dx, 0); if (d.includes('s')) n.h = lim(o.h + dy, 1);
+      if (d.includes('w')) { n.w = lim(o.w - dx, 0); n.x = o.x + o.w - n.w; } if (d.includes('n')) { n.h = lim(Math.min(o.h - dy, o.h + o.y - this.frame), 1); n.y = o.y + o.h - n.h; }
+      for (const k in n) n[k] = Math.round(n[k]);
+      if (this.sizeTo) this.sizeTo(n, d); else { Object.assign(this, n); this.apply(); }
+    }, () => { if (this.onsizing) this.onsizing(false, d); }, d + '-resize');
+  }
+}
+// follow the pointer until it is let go; the veil keeps frames and other windows from taking the events
+function track(e, move, end, cursor = '') {
+  const veil = el('div', { class: 'veil' }), id = e.pointerId; veil.style.cursor = cursor;
+  document.body.append(veil); if (e.preventDefault) e.preventDefault();
+  const on = ev => { if (ev.pointerId === id) move(ev); }, off = ev => { if (ev.pointerId !== undefined && ev.pointerId !== id) return; removeEventListener('pointermove', on, true); removeEventListener('pointerup', off, true); removeEventListener('pointercancel', off, true); veil.remove(); end(ev); };
+  addEventListener('pointermove', on, true); addEventListener('pointerup', off, true); addEventListener('pointercancel', off, true);
+}
+// buttons of the frame, of toolbars and the panel leave the keyboard where it is
+addEventListener('mousedown', e => { if (e.target.closest && e.target.closest('.wb, .fb, .mb, .task, .ftab, .crumb')) e.preventDefault(); }, true);
+let lastArea = area();
+new ResizeObserver(() => {
+  const a = area(); if (a.w === lastArea.w && a.h === lastArea.h) return;
+  lastArea = a;
+  for (const w of Win.all) { if (w.state !== 'normal') w.fill(); else if (w.x !== null) { const x = w.x, y = w.y; w.keepIn(); if (x !== w.x || y !== w.y) w.apply(); } }
+  for (const f of areaChanged) f();
+}).observe(space);
+const areaChanged = [];
+
+// ------------------------------------------------------------- menus
+let openMenus = [];
+const closeMenus = (from = 0) => { for (const m of openMenus.splice(from)) { m.remove(); if (m.done) m.done(); } };
+// items: { label, icon, key, run, off, check, sub, danger } or '-'
+function popup(items, x, y, depth = 0, opts = {}) {
+  closeMenus(depth);
+  const m = el('div', { class: 'menu', role: 'menu', tabIndex: -1 }), back = depth ? null : document.activeElement;
+  items = items.filter(Boolean).filter((it, i, a) => it !== '-' || (i && a[i - 1] !== '-' && i < a.length - 1));
+  for (const it of items) {
+    if (it === '-') { m.append(el('hr')); continue; }
+    const go = () => { if (it.off) return; if (it.sub) { const r = b.getBoundingClientRect(); popup(it.sub(), r.right - 4, r.top - 5, depth + 1, { left: r.left + 4 }); const f = $('.mi', openMenus[depth + 1]); if (f) f.focus(); return; } closeMenus(); it.run(); };
+    const b = el('button', { class: 'mi' + (it.danger ? ' danger' : ''), role: 'menuitem', disabled: !!it.off, onclick: go, onpointerenter: () => { b.focus({ preventScroll: true }); if (openMenus.length > depth + 1 && !it.sub) closeMenus(depth + 1); else if (it.sub && !it.off && openMenus.length <= depth + 1) go(); } },
+      el('span', { class: 'mic', html: it.check ? icon('check') : it.icon ? (it.icon[0] === '<' ? it.icon : icon(it.icon)) : '' }), el('span', { class: 'ml' }, it.label), it.key ? el('kbd', {}, it.key) : null, it.sub ? el('span', { class: 'mic', html: icon('chev') }) : null);
+    m.append(b);
+  }
+  m.addEventListener('keydown', e => {
+    const l = [...m.querySelectorAll('.mi:not(:disabled)')], i = l.indexOf(document.activeElement), step = n => { l[(i + n + l.length) % l.length].focus(); };
+    if (e.key === 'ArrowDown') step(1); else if (e.key === 'ArrowUp') step(i < 0 ? 0 : -1); else if (e.key === 'ArrowRight' && document.activeElement.lastElementChild.classList.contains('mic')) document.activeElement.click();
+    else if (e.key === 'ArrowLeft' && depth) { closeMenus(depth); } else if (e.key === 'Escape') { closeMenus(); if (back && back.focus) back.focus(); } else if (e.key.length === 1) { const f = l.find((b, k) => k > i && b.innerText.trim().toLowerCase().startsWith(e.key.toLowerCase())) || l.find(b => b.innerText.trim().toLowerCase().startsWith(e.key.toLowerCase())); if (f) f.focus(); } else return;
+    e.preventDefault(); e.stopPropagation();
+  });
+  $('#layer').append(m); openMenus.push(m);
+  const w = m.offsetWidth, h = m.offsetHeight;
+  if (x + w > innerWidth - 6) x = opts.left !== undefined ? opts.left - w : Math.max(6, opts.flip ? x - w : innerWidth - w - 6);
+  if (y + h > innerHeight - 6) y = Math.max(6, opts.up !== undefined ? opts.up - h : innerHeight - h - 6);
+  m.style.left = x + 'px'; m.style.top = y + 'px';
+  if (!depth) m.focus({ preventScroll: true });
+  return m;
+}
+addEventListener('pointerdown', e => { if (openMenus.length && !e.target.closest('.menu')) closeMenus(); if (startOpen && !e.target.closest('#menu, #start')) startMenu(false); }, true);
+addEventListener('blur', () => { if (!document.hasFocus()) closeMenus(); });
+
+// ------------------------------------------------------------- dialogs
+// fields: { name, label, value, type, options }; resolves to null, or { button, values }
+function ask({ title, text, fields = [], buttons = ['Cancel', 'OK'], parent = Win.active, danger, icon: ic, select }) {
+  return new Promise(done => {
+    const inputs = {}, box = el('form', { class: 'ask', onsubmit: e => { e.preventDefault(); finish(buttons[buttons.length - 1]); } });
+    const finish = b => { if (over) return; over = true; const values = {}; for (const k in inputs) values[k] = inputs[k].type === 'checkbox' ? inputs[k].checked : inputs[k].value; w.destroy(); done(b === buttons[0] && buttons.length > 1 ? null : { button: b, values }); };
+    let over = false;
+    if (text) box.append(el('div', { class: 'asktext' }, ic ? el('span', { class: 'askicon', html: ic }) : null, el('div', {}, [].concat(text).map(t => typeof t === 'string' ? el('p', {}, t) : t))));
+    for (const f of fields) {
+      const i = inputs[f.name] = f.options ? el('select', {}, f.options.map(([v, n]) => el('option', { value: v }, n))) : el('input', { type: f.type || 'text', spellcheck: false });
+      if (f.type === 'checkbox') i.checked = !!f.value; else i.value = f.value ?? (f.options ? f.options[0][0] : '');
+      box.append(el('label', { class: f.type === 'checkbox' ? 'check' : 'row' }, f.type === 'checkbox' ? [i, el('span', {}, f.label)] : [f.label, i]));
+    }
+    box.append(el('div', { class: 'btns end' }, buttons.map((b, i) => el('button', { class: 'btn' + (i === buttons.length - 1 ? danger ? ' danger' : ' main' : ''), type: i === buttons.length - 1 ? 'submit' : 'button', onclick: i === buttons.length - 1 ? undefined : () => finish(b) }, b))));
+    const w = new Win({ title, w: Math.min(420, area().w - 20), h: 60, content: box, parent, modal: true, resizable: false, quiet: true, class: 'dialog', icon: ic || (parent ? parent.icon : tile('info')), hidden: true, onclose: () => { finish(buttons[0]); return false; }, onfocus: () => {} });
+    document.body.append(w.root); w.h = box.offsetHeight + 2; w.root.remove(); w.show();
+    w.root.addEventListener('keydown', e => { if (e.key === 'Escape') { finish(buttons[0]); e.stopPropagation(); } });
+    const first = Object.values(inputs)[0] || $('.btns .btn:last-child', box); first.focus();
+    if (first.select) { first.select(); if (select && first.value) first.setSelectionRange(0, select); }
+  });
+}
+const tell_ = (title, text) => ask({ title, text, buttons: ['OK'] });
+
+// ------------------------------------------------------------- wallpaper
+const hills = (a, b, c) => `<path d="M0 700C260 610 420 640 640 690S1080 760 1300 670 1500 620 1600 650V1000H0z" fill="${a}"/><path d="M0 800C200 740 460 790 700 810S1180 760 1600 790V1000H0z" fill="${b}"/><path d="M0 905C300 850 640 900 900 890S1360 850 1600 890V1000H0z" fill="${c}"/>`;
+const stars = n => { let s = '', r = 7; const next = () => (r = r * 16807 % 2147483647) / 2147483647; for (let i = 0; i < n; i++) s += `<circle cx="${(next() * 1600).toFixed()}" cy="${(next() ** 1.4 * 560).toFixed()}" r="${(.5 + next() * 1.1).toFixed(1)}" opacity="${(.25 + next() * .6).toFixed(2)}"/>`; return `<g fill="#fff">${s}</g>`; };
+const scene = (stops, h, extra = '') => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMax slice"><defs><linearGradient id="s" x1="0" y1="0" x2="0" y2="1">${stops.map(([o, c]) => `<stop offset="${o}" stop-color="${c}"/>`).join('')}</linearGradient><radialGradient id="g"><stop offset="0" stop-color="#ffe2b0" stop-opacity=".9"/><stop offset=".25" stop-color="#f4b266" stop-opacity=".35"/><stop offset="1" stop-color="#f4b266" stop-opacity="0"/></radialGradient></defs><rect width="1600" height="1000" fill="url(#s)"/>${extra}${h}</svg>`;
+const evening = '<circle cx="1130" cy="330" r="130" fill="url(#g)"/><path d="M1130 296l6.500 27.500L1164 330l-27.500 6.500L1130 364l-6.500-27.500L1096 330l27.500-6.500z" fill="#fff3dc"/>';
+const WALLS = {
+  dusk: ['Dusk', () => scene([[0, '#141a2c'], [.38, '#3a2f4e'], [.6, '#8a4d5e'], [.74, '#d58a5f'], [.8, '#f0b878']], hills('#4b3249', '#2c2236', '#171624'), stars(70) + evening)],
+  night: ['Night', () => scene([[0, '#070a12'], [.55, '#121a2c'], [.8, '#24324a']], hills('#141c2b', '#0e1420', '#090d15'), stars(170) + evening)],
+  dawn: ['Dawn', () => scene([[0, '#7fa7c9'], [.45, '#c9d3da'], [.7, '#f2d5b8'], [.8, '#f6c39a']], hills('#8fa3a8', '#6a8285', '#4a6265'), '')],
+  sea: ['Sea', () => scene([[0, '#0f2530'], [.6, '#245a5e'], [.8, '#6cb5a5']], hills('#1f4c50', '#163a3f', '#0e282d'), stars(30))],
+  plain: ['Plain', () => null],
+};
+function wallpaper() {
+  const w = $('#wall'); let img = null; try { img = cfg.wall === 'own' && localStorage.getItem('vesper-wall'); } catch {}
+  const s = !img && (WALLS[cfg.wall] || WALLS.dusk)[1]();
+  w.style.backgroundImage = img ? `url("${img}")` : 'none'; w.innerHTML = s || '';
+}
+wallpaper();

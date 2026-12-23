@@ -5,6 +5,7 @@ G=$(dirname "$(ls /usr/lib/gcc/x86_64-linux-gnu/*/libgcc.a | tail -1)")
 CC="clang-18 --target=x86_64-linux-musl --sysroot=$S -nostdlibinc -isystem $S/usr/include -march=x86-64-v2 -O2 -fno-stack-protector"
 case " $* " in
 *" -c "*) exec $CC "$@";;
+*" -shared "*) exec $CC "$@" -nostdlib -fuse-ld=lld -Wl,-s -L$L -lc $G/libgcc.a;;
 *" -static "*) exec $CC "$@" -nostdlib -fuse-ld=lld -Wl,-s,--gc-sections $L/crt1.o $L/crti.o -L$L -Wl,--start-group -lc $G/libgcc.a $G/libgcc_eh.a -Wl,--end-group $L/crtn.o;;
 *) exec $CC "$@" -fPIE -pie -nostdlib -fuse-ld=lld -Wl,-s,--gc-sections,--as-needed,--dynamic-linker=/lib/ld-musl-x86_64.so.1,-rpath-link,$S/lib $L/Scrt1.o $L/crti.o -L$L -L$S/lib -lc $G/libgcc.a $L/crtn.o;;
 esac

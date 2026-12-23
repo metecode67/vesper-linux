@@ -15,16 +15,26 @@ function sparse(file) {
   for (let i = 0; i * B < size; i++) { fs.readSync(fd, buf, 0, B, i * B); if (!buf.equals(zero)) { const h = Buffer.alloc(4); h.writeUInt32BE(i); parts.push(h, Buffer.from(buf)); } }
   return Buffer.concat(parts);
 }
+// Bytes as text, seven bits to a character: an eighth smaller than base64.  Three characters mean something to HTML: they
+// are written as U+0080 to U+0082.  unpack() in web/base.js reads it.
+function text7(b) {
+  const out = Buffer.allocUnsafe(Math.ceil(b.length * 8 / 7 * 1.2) + 16); let o = 0, acc = 0, bits = 0;
+  const put = c => { if (c === 0 || c === 13 || c === 60) { out[o++] = 0xc2; out[o++] = c === 0 ? 0x80 : c === 13 ? 0x81 : 0x82; } else out[o++] = c; };
+  for (let i = 0; i < b.length; i++) { acc = acc << 8 | b[i]; bits += 8; while (bits >= 7) { bits -= 7; put(acc >> bits & 127); } acc &= 127; }
+  if (bits) put(acc << 7 - bits & 127);
+  return out.subarray(0, o);
+}
 const kver = /UTS_RELEASE "([^"]+)"/.exec(txt('build/linux/include/generated/utsrelease.h'))[1];
 const version = txt('distro/VERSION').trim();
 const lib = n => strip(txt(`${npm}${n === 'xterm' ? 'xterm/lib/xterm' : `addon-${n}/lib/addon-${n}`}.js`));
 const worker = strip(['tls', 'net', 'machine', 'worker'].map(f => txt(`web/${f}.js`)).join('\n'));
-const ui = strip(txt('web/ui.js')).replace('/*@apps*/[]', () => JSON.stringify(JSON.parse(txt('distro/apps.json'))));
+const ui = strip("(() => {\n'use strict';\n" + ['base', 'icons', 'desk', 'apps', 'files', 'guest', 'panel', 'main'].map(f => txt(`web/${f}.js`)).join('\n') + '\n})();').replace('/*@apps*/[]', () => JSON.stringify(JSON.parse(txt('distro/apps.json'))));
 const js = [...['xterm', 'fit', 'web-links', 'webgl', 'unicode11'].map(lib), `const VERSION=${JSON.stringify(version)},KERNEL=${JSON.stringify(kver)};`, ui].join('\n;\n');
-const data = { kernel: gz(rd('build/vmlinux.wasm')), root: rd('build/root.sqfs'), initrd: gz(rd('build/initrd.cpio')), disk: gz(sparse('build/disk.img')) };
-const tag = (id, body) => `<script type="text/plain" id="p-${id}">${body}</script>\n`;
-const payload = tag('worker', worker) + Object.entries(data).map(([k, b]) => tag(k, b.toString('base64'))).join('');
-const html = txt('web/index.html').replace('/*@css*/', () => txt(`${npm}xterm/css/xterm.css`) + txt('web/style.css')).replace('<!--@payload-->', () => payload).replace('/*@js*/', () => js);
-fs.writeFileSync(out, html);
+const data = { kernel: gz(rd('build/vmlinux.wasm')), root: rd(env('ROOT') || 'build/root.sqfs'), initrd: gz(rd('build/initrd.cpio')), disk: gz(sparse('build/disk.img')) };
+const [before, after] = txt('web/index.html').replace('/*@css*/', () => txt(`${npm}xterm/css/xterm.css`) + txt('web/style.css')).replace('/*@js*/', () => js).split('<!--@payload-->');
+const fd = fs.openSync(out, 'w'); let size = 0; const put = b => { size += b.length; fs.writeFileSync(fd, b); };
+put(Buffer.from(before + `<script type="text/plain" id="p-worker">${worker}</script>\n`));
+for (const [k, b] of Object.entries(data)) { put(Buffer.from(`<script type="text/plain" id="p-${k}" data-n="${b.length}">`)); put(text7(b)); put(Buffer.from('</script>\n')); }
+put(Buffer.from(after)); fs.closeSync(fd);
 for (const [k, b] of Object.entries(data)) console.log(k.padEnd(8), (b.length / 1e6).toFixed(2), 'MB');
-console.log(out, (html.length / 1e6).toFixed(1), 'MB');
+console.log(out, (size / 1e6).toFixed(1), 'MB');

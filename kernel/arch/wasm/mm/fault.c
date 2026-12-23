@@ -58,8 +58,11 @@ void *x86_walk(struct x86_cpu *c, u64 va, u32 acc)
 		e |= _PAGE_DIRTY;
 		t = &c->tlb_w[(va >> PAGE_SHIFT) & (TLB_SIZE - 1)];
 		if (unlikely(x86_code_map[host >> PAGE_SHIFT])) {
-			/* self-modifying code: throw translations away */
-			x86_code_flush_page(host >> PAGE_SHIFT);
+			/* self-modifying code, or data next to code */
+			if (x86_code_write(c, host >> PAGE_SHIFT, va & ~PAGE_MASK)) {
+				set_pte(pte, __pte(e));
+				return (void *)(host + (va & ~PAGE_MASK));
+			}
 		}
 	} else {
 		t = &c->tlb_r[(va >> PAGE_SHIFT) & (TLB_SIZE - 1)];

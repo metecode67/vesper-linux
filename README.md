@@ -1,35 +1,43 @@
 # Vesper Linux
 
 A Linux distribution in one HTML file. Open `vesper.html` and a real Linux 6.18 kernel boots in the tab, compiled to
-WebAssembly. It runs ordinary x86_64 programs. No server, no installation, works from `file://`.
+WebAssembly. It runs ordinary x86_64 programs, for the terminal, Wayland, X11, Windows and Java, and puts their windows on a
+desktop made of HTML. No server, no installation, works from `file://`.
 
-The page is not in this repository, because GitHub takes no files of its size (177 MB). `./build.sh` makes it in a few minutes,
-see [Building](#building).
+The page is not in this repository, because GitHub takes no files of its size (226 MB). `./build.sh` makes it, the first time
+in about a quarter of an hour, see [Building](#building).
 
 **Needs** Chrome, Edge or another Chromium browser from version 137 on (or any browser with WebAssembly JSPI).
 
 ## What is in it
 
+- **A desktop** in the page itself: windows that snap, a panel, a searchable menu of programs, terminals, a text editor, a
+  picture viewer, a preview for web servers that run inside, light and dark.
+- **Wayland and X11 programs** open as windows of that desktop, with popups, clipboard, drag and drop, pointer lock and the
+  keyboard layout of your computer. There is no screen in a window: each surface of a program is an element of the page.
+- **A file manager** like Thunar: icons or a detailed list, places at the side, tabs, copy, move and link by drag and drop, trash, bulk rename,
+  properties and permissions, archives, search, "open with", folders that update themselves. Drop files on it to bring them in.
+- **Java**: OpenJDK 25 with `javac`, `jshell` and Swing. `java -jar program.jar`, or a double-click.
+- **Windows programs**, 32 and 64-bit, through Wine: `wine setup.exe`, `./program.exe`, or a double-click.
 - A shell with the usual tools, vim, nano, mc, tmux, htop, git, curl, strace, Python 3.14 with pip, Lua, QuickJS, SQLite,
   a C compiler (tcc), nasm, binutils.
 - `vpkg`, a package manager for about 20,000 programs from the Nix binary cache, with checked signatures:
-  `vpkg search`, `vpkg install nodejs`, `vpkg run cowsay hello`.
+  `vpkg search`, `vpkg install nodejs`, `vpkg run cowsay hello`. Graphical ones appear in the menu.
 - musl and glibc, so most x86_64 Linux binaries run as they are: `chmod +x` and go.
-- **Windows programs**, 32 and 64-bit, through Wine: `wine setup.exe`, `./program.exe`, or from the desktop's menu.
-- A desktop on the **Screen** tab (Xorg, and a window manager written for this), DOOM with sound, a framebuffer demo.
+- DOOM with sound, and a framebuffer demo.
 - Your changes are kept in the browser: about two seconds after a program wrote them, at once with `sync`, and when you leave
   the tab. *Save as HTML* writes a copy of the page with your machine inside.
-- Files go in by drag and drop and out with `dl FILE`; *Preview* shows a web server that runs inside.
 
 Type `tour` for a walk through it.
 
 ## How it works
 
     vesper.html
-      page       terminals (xterm.js), screen, sound, files, storage           web/ui.js
-      worker     the machine's hardware: clock, disks, network, framebuffer    web/machine.js, net.js, tls.js
+      page       desktop, windows, files, terminals (xterm.js), sound          web/desk.js, files.js, guest.js, ...
+      worker     the machine's hardware: clock, disks, network, windows        web/machine.js, net.js, tls.js
         Linux    compiled for wasm64, lowered to 32-bit addressing             kernel/arch/wasm
           user   x86_64 processor: interpreter, and a translator to wasm       kernel/arch/wasm/emu
+            dusk, filesd, vesperd      speak for the machine with the page     distro/src
 
 **The kernel is not emulated.** `arch/wasm` is a port of Linux like the ones for x86 or arm64: the scheduler, memory
 management, file systems, network stack and drivers are native WebAssembly. Five small changes outside `arch/`
@@ -38,8 +46,14 @@ No tool chain links wasm kernels, so `tools/wlink.cc` does.
 
 **User mode is x86_64.** The "processor" the kernel returns to is an emulator with an MMU that walks the kernel's own
 page tables. It knows x86-64-v2 with x87, SSE4.2 and more, and 32-bit code inside 64-bit processes. Code that
-runs often is translated to WebAssembly modules while it runs. Both halves are tested with random programs against a real
+runs often is translated to WebAssembly modules while it runs. Programs that change their code, as Java does all the time, lose
+only the translations of the 16 bytes they touched. Both halves are tested with random programs against a real
 processor (`tests/emu`).
+
+**The desktop** is the page. In the machine runs `dusk`, a Wayland compositor on wlroots that has no screen and draws nothing: it
+hands the pixels of every surface to the page through `/dev/hostwin`, where the browser puts them together, and gets keys and
+pointer back. X11 programs come through Xwayland, which starts with the first of them. The file manager is HTML, too, and
+asks `filesd` in the machine through `/dev/hostfiles`. Their protocols are described at the top of `distro/src/dusk.c` and `filesd.c`.
 
 **The network** ends in the page. TCP from the guest is answered by a small stack in JavaScript, HTTP and HTTPS go out
 through `fetch`. For HTTPS the page is a gateway with a certificate authority of its own, made new at every boot, that only
@@ -47,9 +61,13 @@ this machine trusts.
 
 **Wine** is Alpine's package without debug symbols and without DLLs that have no use here (`distro/wine/drop`).
 The work was underneath it: a 32-bit mode for the processor with segments, signals and `set_thread_area()`; caches
-that survive the switch between Wine and its server; TLS 1.2 in the gateway, because Windows' own HTTPS functions do not offer
-1.3. Its C: drive is made when the image is built, so there is nothing to set up. `tests/win` compares what Windows
-programs print here with what they print on a real processor.
+that survive the switch between Wine and its server; the kernel's `ntsync`; TLS 1.2 in the gateway, because Windows' own HTTPS
+functions do not offer 1.3. Its C: drive is made when the image is built, so there is nothing to set up. `tests/win` compares
+what Windows programs print here with what they print on a real processor.
+
+**Java** is Alpine's OpenJDK, cut down with `jlink` when the image is built, with archives of loaded classes that make it start
+sooner (`distro/java`). It uses only the first of its two compilers, because the second takes longer here than it saves;
+`-XX:TieredStopAtLevel=4` turns it on for programs that compute for minutes.
 
 ## Limits
 
@@ -57,20 +75,21 @@ programs print here with what they print on a real processor.
   do; many others, and `git clone` from GitHub, do not. Other TCP and UDP (ssh, for example) does not get out at all.
   A relay changes both, see below.
 - **Speed:** hot loops run at 400 to 700 million x86 instructions per second on a current desktop, roughly 3 to 20 times slower than
-  the processor itself. Big programs take a while to get going: `pip install numpy` takes about half a minute, the
-  first `go build` about four.
-- **Windows programs:** no 3D graphics (OpenGL, Vulkan, Direct3D), no .NET, no video codecs. The first start of Wine takes a few
-  seconds, larger programs take longer. What does not run under Wine elsewhere does not run here either.
+  the processor itself. Programs with windows take one to five seconds to appear, Swing about ten, and big programs a while:
+  `pip install numpy` about half a minute, the first `go build` about four.
+- **No 3D graphics** (OpenGL, Vulkan, Direct3D), so no programs that insist on it.
+- **The disk** holds 8 GB. Most programs fit easily, but Firefox with everything it wants from Nixpkgs takes 10.6.
+- **Windows programs:** no .NET, no video codecs. What does not run under Wine elsewhere does not run here either.
   Wine writes its registry to disk every 30 seconds; `wineserver -k` ends it and saves at once.
 - One processor, no AVX, no 32-bit *Linux* programs, no kernel modules, no KVM.
-- Memory: 768 MB by default, up to 3 GB.
+- Memory: 1 GB by default, up to 3 GB.
 
 ## A real network
 
     sudo python3 tools/relay.py --nat
 
 on a Linux computer gives machines an ordinary network: it hands out addresses, connects them with each other and with
-that computer, and with `--nat` with the rest of the world. Paste the address it prints into *Machine > Network > Relay*.
+that computer, and with `--nat` with the rest of the world. Paste the address it prints into *Settings > Network > Relay*.
 The address contains a key; whoever has it is on your network. Whoever runs a relay can see its traffic. A page opened
 from `https://` needs a `wss://` address, so put a TLS proxy in front; from `file://`, `ws://127.0.0.1` works.
 
@@ -78,32 +97,42 @@ from `https://` needs a `wss://` address, so put a TLS proxy in front; from `fil
 
     ./build.sh
 
-downloads what is not written here (with checksums), builds and writes `vesper.html`. It needs Linux, about 6 GB of disk and:
-clang, lld and llvm 18, g++, make, flex, bison, bc, cmake, ninja, python3, perl, dpkg, ar, curl, xz, patch and Node.js 24. Wine makes its C: drive in a
-chroot, so run it as root or where user namespaces are allowed. `WINE=0 ./build.sh` leaves Wine out; the page is then half the size.
+downloads what is not written here, builds and writes `vesper.html`. It needs Linux on x86_64, about 8 GB of disk and:
+clang, lld and llvm 18, g++, make, flex, bison, bc, cmake, ninja, python3, perl, dpkg, ar, curl, xz, patch, openssl and Node.js 24. Wine makes its
+C: drive and Java its image in a chroot, so run it as root or where user namespaces are allowed. `WINE=0` leaves Wine out,
+`JAVA=0` leaves Java out: `WINE=0 JAVA=0 ./build.sh`.
+
+Sources have fixed versions and checksums. The packages of Alpine and Debian are the newest of their releases, checked against the
+checksums in their lists, Alpine's list by its signature; so two builds some weeks apart differ a little.
 
 | | |
 |---|---|
 | `tools/kernel.sh`, `tools/kernel.sh emu` | rebuild the kernel, or only the emulator |
 | `distro/build.sh` | rebuild the file system (`ZL=3` for a quick one) |
 | `node tools/mkhtml.js OUT.html` | pack the page (`FAST=1` for a quick one) |
-| `./run.sh -m 768 -i build/initrd.cpio -d build/root.sqfs -a vesper.ram --net 1 --in 'uname -a\npoweroff -f'` | boot in Node |
+| `./run.sh -m 1024 -i build/initrd.cpio -d build/root.sqfs -a vesper.ram --net 1 --in 'uname -a\npoweroff -f'` | boot in Node |
+| `node tests/desktop.js vesper.html` | the desktop, the file manager, and Wayland, X11, Windows and Java programs in Chromium |
 | `node tests/browser.js vesper.html STEP...` | drive the page in Chromium |
 | `node tests/http.js vesper.html` | check the network gateway against a local web server |
-| `tests/win/run.sh` | Windows programs, compared with a real processor |
+| `tests/win/run.sh`, `tests/java/run.sh` | Windows and Java programs, compared with a real processor |
 | `node tests/tls.js` | the gateway's TLS against OpenSSL |
+| `tests/guest/*.c` | memory mappings, processes and changing code, to be run inside |
 | `cd tests/emu; make; ../../build/emutest/diff 1`, `./r.sh 1 3000 all` | test the processor; `32all` instead of `all` for 32-bit code |
+
+The tests in Chromium need Playwright.
 
     kernel/   arch/wasm and the patch          web/      the page and the hardware
     distro/   packages, files, own programs    tools/    linker, packers, fetchers
 
 ## Where the rest comes from
 
-Written for this: `arch/wasm` with the emulator, the linker, the page, the network gateway, init and services, `vpkg`,
-the window manager `dusk`, DOOM's video and sound drivers, the build.
+Written for this: `arch/wasm` with the emulator, the linker, the page with its desktop and file manager, the network gateway, init and
+services, `vpkg`, the compositor `dusk`, the mouse pointers, DOOM's video and sound drivers, the build.
 
-Taken from others, as binaries: the programs in the image are packages of **Alpine Linux** 3.25, **Wine** 11 (LGPL-2.1) among them; glibc and libstdc++ are
-from **Debian** 13; what `vpkg` installs comes from **Nixpkgs** 25.11 (cache.nixos.org). DOOM is built from
+Taken from others: the programs in the image are packages of **Alpine Linux** 3.25, **Wine** 11 (LGPL-2.1), **Xwayland** (MIT) and
+**OpenJDK** 25 (GPL-2.0 with the Classpath Exception) among them; glibc and libstdc++ are
+from **Debian** 13; what `vpkg` installs comes from **Nixpkgs** 25.11 (cache.nixos.org). `dusk` is built with
+**wlroots** 0.20 (MIT). DOOM is built from
 **doomgeneric** (GPL-2.0) and plays the unmodified **shareware episode** of id Software. The terminal is **xterm.js** (MIT).
 Licences are in `/usr/share/licenses` in the image, with a list of all packages, and the source of this project is
 in `/usr/src/vesper`. Vesper's own code is GPL-2.0.

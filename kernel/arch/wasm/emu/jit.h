@@ -11,6 +11,7 @@ enum {
 	L_STAG, L_RA,			/* page of the stack; where the last call returns to */
 	/* i32 */
 	L_CCOP, L_NEXT, L_TI, L_HA, L_A32, L_B32, L_T32,
+	L_BUD, L_FO,			/* x86.budget; where to leave: an offset */
 	L_SADD, L_RN,			/* host address - guest address there; dispatch index of L_RA */
 	/* v128 */
 	L_X0, L_V = L_X0 + 16, L_W,
@@ -22,7 +23,13 @@ enum {
 };
 
 /* imported helpers; function index = value */
-enum { H_LD, H_ST, H_WPTR, H_LDV, H_STV, H_EXEC, H_COND, H_FLAGS, H_NAN64, H_NAN32, H_NR };
+enum {
+	H_LD, H_ST, H_WPTR, H_LDV, H_STV, H_EXEC, H_COND, H_FLAGS, H_NAN64, H_NAN32, H_REP, H_NR,
+	/* functions of the module itself: the helpers for when the TLB does not know, with exc behind the result */
+	W_LD = H_NR, W_ST, W_LDV, W_STV,
+	W_LDS, W_STS, W_STACK,		/* and the page of the stack looked up again */
+	F_NR
+};
 
 enum {
 	I32_LOAD = 0x28, I64_LOAD, F32_LOAD, F64_LOAD, I32_LOAD8_S, I32_LOAD8_U, I32_LOAD16_S, I32_LOAD16_U,
@@ -108,7 +115,8 @@ static inline void local(u32 op, u32 l)
 static inline void lget(u32 l) { local(0x20, l); }
 static inline void lset(u32 l) { local(0x21, l); }
 static inline void ltee(u32 l) { local(0x22, l); }
-static inline void call(u32 h) { O(0x10); ULEB(h); }
+extern u8 j_fn[F_NR], j_fn_used[F_NR];		/* those that are used, too */
+static inline void call(u32 h) { j_fn_used[h] = 1; O(0x10); ULEB(j_fn[h]); }
 static inline void SIMD(u32 op) { O(0xfd); ULEB(op); }
 static inline void ldx32(u32 off) { c32(0); O(I32_LOAD); O(2); ULEB(X86 + off); }
 static inline void ldx64(u32 off) { c32(0); O(I64_LOAD); O(3); ULEB(X86 + off); }
@@ -135,6 +143,7 @@ void j_indirect(bool note);		/* note: remember the target for the next translati
 void j_return(void);			/* the same, but probably to where the last call came from */
 void j_note_call(s32 ret);		/* a call that returns to ret */
 void j_stack_page(u32 addr);		/* look up the page of a local in the write TLB for L_STAG, L_SADD */
+void j_br_if_fault(void);		/* pops exc */
 
 /* jit_insn.c */
 void j_insn(void);

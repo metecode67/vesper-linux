@@ -20,8 +20,12 @@ function flushOut() {
 // ---- disks
 const BLOCK = 65536;
 class RomDisk {
-  constructor(data) { this.data = data; this.size = data.length & ~511; this.readonly = true; }
-  rw(wr, off, b) { if (wr) return false; b.set(this.data.subarray(off, off + b.length)); return true; }
+  constructor(data) { this.parts = Array.isArray(data) ? data : [data]; this.each = this.parts[0].length; this.size = this.parts.reduce((n, p) => n + p.length, 0) & ~511; this.readonly = true; }
+  rw(wr, off, b) {
+    if (wr) return false;
+    for (let p = 0; p < b.length;) { const i = Math.floor((off + p) / this.each), o = off + p - i * this.each, s = this.parts[i].subarray(o, o + b.length - p); b.set(s, p); p += s.length; }
+    return true;
+  }
 }
 const isZero = (b, i, e) => { while (i < e && !b[i]) i++; return i >= e; };
 class SparseDisk {                     // kept by the page in IndexedDB, or not at all
@@ -73,15 +77,37 @@ function saveDisk(now) {
 }
 
 // ---- messages to and from the daemon in the guest
-const ctlq = []; let ctlTimer = 0;
-function ctl(msg) { ctlq.push(msg); pumpCtl(); }
+// Channel 0 is the daemon, 1 the compositor, 2 the file service.
+const ctlq = [[], [], []]; let ctlTimer = 0;
+function ctl(msg, ch = 0) {
+  const q = ctlq[ch], last = q[q.length - 1];
+  if (ch === 1 && msg[0] === 109 && last && last[0] === 109) q[q.length - 1] = msg; else q.push(msg);       // of the ways of the pointer, only the last counts
+  pumpCtl();
+}
 function pumpCtl() {
   clearTimeout(ctlTimer);
-  while (ctlq.length && m && m.ctlInput(ctlq[0])) ctlq.shift();
-  if (ctlq.length && !(m && m.halted)) ctlTimer = setTimeout(pumpCtl, 15);
-  if (ctlq.length < 8 && wantMore) { wantMore = false; send({ t: 'more' }); }
+  let rest = 0;
+  for (let ch = 0; ch < 3; ch++) {
+    const q = ctlq[ch];
+    while (q.length && m && !(q[0][0] === 109 && ch === 1 && q.length === 1 && m.ctlUnread(1)) && m.ctlInput(q[0], ch)) q.shift();
+    rest += q.length;
+  }
+  if (rest && !(m && m.halted)) ctlTimer = setTimeout(pumpCtl, ctlq[1].length ? 4 : 15);
+  if (ctlq[0].length < 8 && wantMore) { wantMore = false; send({ t: 'more' }); }
 }
 let wantMore = false;
+
+// ---- pictures of windows: every surface has a canvas in the page, which arrives a little later than the first picture
+const pics = new Map();
+const win = {
+  size(id, w, h) {
+    let p = pics.get(id);
+    if (!w || !h) { pics.delete(id); send({ t: 'picgone', id }); return; }
+    if (!p) pics.set(id, p = {});
+    if (!p.c) { p.c = new OffscreenCanvas(w, h); p.x = p.c.getContext('2d', { willReadFrequently: true }); p.own = true; } else { p.c.width = w; p.c.height = h; }
+  },
+  put(id, x, y, w, h, b) { const p = pics.get(id); if (p) p.x.putImageData(new ImageData(b, w, h), x, y); },
+};
 
 // ---- the screen
 let fb = null, img = null, prev = null, still = 0, drawing = false;
@@ -138,7 +164,7 @@ const handlers = {
         panic: s => { flushOut(); send({ t: 'panic', s }); },
         crash: e => { flushOut(); send({ t: 'crash', s: String(e && e.stack || e) }); },
         log: s => send({ t: 'log', s }),
-        ctl: b => send({ t: 'ctl', b }, [b.buffer]),
+        ctl: (b, ch) => send({ t: 'ctl', ch, b }, [b.buffer]), win,
       });
     } catch (e) { send({ t: 'crash', s: `${d.memory} MB of memory could not be allocated: ${e.message}` }); return; }
     d.sizes.forEach((s, i) => { if (s) m.sizes[i] = s; });
@@ -160,7 +186,12 @@ const handlers = {
   input(d) { m && m.input(d.dev, d.ev); kick(); },
   canvas(d) { screen = d.canvas; if (fb) { screen.width = fb.w; screen.height = fb.h; } ctx = screen.getContext('2d', { alpha: false, desynchronized: true }); prev = null; kick(); },
   show(d) { visible = d.on; prev = null; kick(); },
-  ctl(d) { ctl(d.b); if (d.ask) { if (ctlq.length < 8) send({ t: 'more' }); else wantMore = true; } },
+  pic(d) {
+    const old = pics.get(d.id), p = { c: d.canvas, x: d.canvas.getContext('2d', { willReadFrequently: true }) };
+    if (!old) return;
+    p.c.width = old.c.width; p.c.height = old.c.height; p.x.drawImage(old.c, 0, 0); pics.set(d.id, p);
+  },
+  ctl(d) { ctl(d.b, d.ch); if (d.ask) { if (ctlq[0].length < 8) send({ t: 'more' }); else wantMore = true; } },
   saved(d) {
     const x = disk && disk.sent.shift();
     if (!x) return;

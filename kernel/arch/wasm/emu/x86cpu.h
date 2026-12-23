@@ -97,14 +97,15 @@ enum x86_exit {
 struct x86_tlbe { u64 tag, add; };	/* host = va + add when tag == page(va) */
 #define TLB_BITS 10
 #define TLB_SIZE (1 << TLB_BITS)
-#define TLB_INVALID 1ULL
+#define TLB_INVALID 0xdead0a72beef3001ULL	/* far from any address, so that "va - tag <= 4096 - size" fails */
 #define XPAGES 4096
-/* Jump cache: rip -> translated code.  64 groups (by page) of 512 entries. */
+/* Jump cache: rip -> translated code.  256 groups (by page) of 512 entries. */
 #define JC_LOW_BITS 9
-#define JC_SIZE (64 << JC_LOW_BITS)
+#define JC_PAGE_BITS 8
+#define JC_SIZE (1 << JC_PAGE_BITS + JC_LOW_BITS)
 static inline u32 x86_jc_index(u64 rip)		/* translated code does this, too: jit.c */
 {
-	return ((rip >> 12 ^ rip >> 18) & 63) << JC_LOW_BITS | ((rip & ((1 << JC_LOW_BITS) - 1)) ^ (rip >> 9 & 7));
+	return ((rip >> 12 ^ rip >> 12 + JC_PAGE_BITS) & ((1 << JC_PAGE_BITS) - 1)) << JC_LOW_BITS | ((rip & ((1 << JC_LOW_BITS) - 1)) ^ (rip >> 9 & 7));
 }
 
 /*
@@ -182,6 +183,8 @@ struct x86_cpu {
 	u32 gp_err;		/* error code of the last #GP */
 	u32 tls_base[3];
 	u32 tls_used;		/* bit set: entry present */
+	u32 wlen;		/* during x86_walk(): bytes about to be written, 0: not known */
+	u32 drops;		/* changes when translations are thrown away */
 	struct x86_fpu fpu;
 	u64 scratch[4];
 	struct x86_tlbe tlb_r[TLB_SIZE];
@@ -214,6 +217,7 @@ void x86_fxsave(struct x86_fpu *f, void *buf512);
 void x86_fxrstor(struct x86_fpu *f, const void *buf512);
 void x86_fpu_init_state(struct x86_fpu *f);
 void x86_code_flush_page(u64 pfn);	/* drop translations of one page */
+bool x86_code_write(struct x86_cpu *c, u64 pfn, u32 off);	/* c->wlen bytes; true: watch the next write, too */
 void x86_tlb_clear(struct x86_cpu *c);
 void x86_tlb_flush_range(struct x86_cpu *c, u64 start, u64 end);
 /* A page of code was mapped at va; must be told when that changes. */
@@ -239,6 +243,8 @@ u64 x86_rdtsc(void);
 u64 x86_random(void);
 u32 x86_jit_install(const u8 *code, u32 len);	/* returns table slot, 0 = failed */
 void x86_jit_uninstall(u32 slot);
+void x86_jit_retire(u32 slot);			/* x86_retired() takes its place */
+void x86_retired(u32 entry, u32 self);
 extern u32 *x86_code_map;			/* per physical page: struct x86_codepage or 0 */
 extern unsigned int x86_jit_enabled;
 

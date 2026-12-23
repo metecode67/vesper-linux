@@ -1,0 +1,5 @@
+#!/bin/bash
+# the compiler, with the cache that makes it start quickly
+J=/usr/lib/jvm/java-25 vm=() a=()
+for x; do case $x in -J*) vm+=("${x#-J}");; *) a+=("$x");; esac; done
+exec $J/bin/java -XX:AOTCache=$J/lib/javac.aot "${vm[@]}" -m jdk.compiler/com.sun.tools.javac.Main "${a[@]}"

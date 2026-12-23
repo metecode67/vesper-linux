@@ -37,27 +37,51 @@ struct x86_insn {
 	s32 disp;
 	u8 fb, fx;		/* base and index for fast_ea() */
 	u8 fsub;		/* operation, for some fast forms */
-	u8 pad;
+	u8 pad;			/* in blocks: offset from the start; translator: see predict() */
 	s64 imm;
 };
 
+/* The same for the interpreter's fast lane, in a quarter of a cache line; see pack() in fast.h. */
+struct x86_fast {
+	u16 aux;		/* F_... */
+	u8 reg, rm;
+	u8 fb, fx;		/* base and index of the address, as in struct x86_cpu */
+	u8 x;			/* scale, FX_A32, and the operand size above */
+	u8 pad;			/* offset from the start of the block */
+	s32 disp, imm;
+};
+#define FX_A32 4
+#define FX_LSZ(i) ((i)->x >> 4)
+
 /* A decoded basic block. */
 struct x86_tb {
-	struct x86_tb *next;	/* same hash bucket of the page */
-	u16 off;		/* offset in page, 4096 more for 32-bit code */
+	u32 link[2];		/* (struct x86_tb *) where it goes next on the same page: falling through, or by a jump */
+	u32 epoch;		/* the links are of this one */
+	u32 fn;			/* compiled code (table index) or 0 */
 	u16 n;
 	u16 hits;
 	u16 bytes;
-	u32 fn;			/* compiled code (table index) or 0 */
-	u16 entry;
 	u16 flags;
+	u16 off;		/* offset in page, 4096 more for 32-bit code */
+	u16 entry;
 	struct x86_region *region;
-	struct x86_insn insn[];	/* n of them; n = 0: only an entry of a region */
+	struct x86_tb *next;	/* same hash bucket of the page */
+	struct x86_fast f[];	/* n of them, then n struct x86_insn; n = 0: only an entry of a region */
 };
+#define TB_INSN(t) ((struct x86_insn *)((t)->f + (t)->n))
+#define TB_SIZE(n) (sizeof(struct x86_tb) + (n) * (sizeof(struct x86_fast) + sizeof(struct x86_insn)))
 #define TBF_NOJIT 1
 #define TBF_TRIED 2
+#define TBF_DEAD 4		/* was thrown away, jump caches may still know it */
 
 #define CP_BUCKETS 64
+#define CHUNK 16		/* bytes: how precisely writes to code are noticed */
+#define CHUNKS (4096 / CHUNK)
+static inline void x86_map_add(u32 *map, u32 from, u32 to)
+{
+	for (from /= CHUNK; from * CHUNK < to; from++)
+		map[from / 32] |= 1u << from % 32;
+}
 struct x86_region;
 struct x86_rlink { struct x86_region *region; struct x86_rlink *next; };
 struct x86_codepage {
@@ -66,6 +90,8 @@ struct x86_codepage {
 	struct x86_rlink *regions;
 	struct x86_codepage *lru_next, *lru_prev;
 	bool used;		/* since the last time something had to go */
+	u32 writes;		/* next to the code */
+	u32 map[CHUNKS / 32];	/* where instructions are that something was made of */
 	u32 hot[8192 / 32];		/* a block that runs often enough to be translated starts here */
 	struct x86_tb *bucket[CP_BUCKETS];
 };
@@ -100,11 +126,15 @@ u32 x86_fix_nan32(struct x86_cpu *c, u32 a, u32 b);
 struct x86_tb *x86_find_tb(struct x86_codepage *cp, u32 off);
 struct x86_tb *x86_make_tb(struct x86_codepage *cp, u32 off, const u8 *page);
 struct x86_codepage *x86_get_codepage(struct x86_cpu *c, u32 pfn);
+void x86_ward(void *p, u32 size, u32 slot);	/* freed once no jump cache can know it */
 void x86_defer_free(void *p, u32 size);		/* freed once no translated code can be using it */
 void x86_jit_compile(struct x86_cpu *c, struct x86_codepage *cp, struct x86_tb *tb, u64 rip);
 void x86_jit_reopt(struct x86_cpu *c);
 bool x86_jit_check(struct x86_cpu *c, struct x86_tb *tb, u64 rip);
 void x86_jit_drop(struct x86_codepage *cp);
+void x86_jit_drop_range(struct x86_codepage *cp, const u32 *map);	/* what has an instruction there */
+void x86_jit_map(struct x86_codepage *cp);				/* adds where those that are left have some */
+void x86_jc_drop(struct x86_cpu *c, u64 rip, u32 fn);
 void x86_jc_flush(struct x86_cpu *c);	/* translated code has gone, for all address spaces */
 void x86_jc_replace(struct x86_cpu *c, u64 rip, u32 fn, u32 entry);
 u32 x86_cond(struct x86_cpu *c, u32 cc);	/* evaluate Jcc condition 0..15 */
@@ -114,6 +144,16 @@ void *x86_mem_slow_ptr(struct x86_cpu *c, u64 va, u32 acc);
 u64 x86_ld_slow(struct x86_cpu *c, u64 va, u32 size);
 void x86_st_slow(struct x86_cpu *c, u64 va, u64 v, u32 size);
 bool x86_probe_w(struct x86_cpu *c, u64 va, u32 size);
+/* host address for writing len bytes, all on one page */
+static inline void *x86_walk_w(struct x86_cpu *c, u64 va, u32 len)
+{
+	void *p;
+
+	c->wlen = len;
+	p = x86_walk(c, va, PF_WRITE);
+	c->wlen = 0;
+	return p;
+}
 bool x86_rd_buf(struct x86_cpu *c, u64 va, void *buf, u32 n);
 bool x86_wr_buf(struct x86_cpu *c, u64 va, const void *buf, u32 n);
 
@@ -187,7 +227,7 @@ static __always_inline u64 x86_ea(struct x86_cpu *c, const struct x86_insn *i)
 	if (i->base >= 0)
 		a += c->r[i->base];
 	else if (i->base == BASE_RIPN)
-		a += c->rip;
+		a += c->rip - i->pad;
 	else if (i->base == BASE_RIP)
 		a += c->rip + i->len;
 	if (i->index >= 0)

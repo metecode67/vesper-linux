@@ -13,7 +13,7 @@ const SP = process.env.SP || require('os').tmpdir();
   else { b = await chromium.launch({ args, proxy: opts.proxy }); ctx = await b.newContext(opts); }
   const p = await ctx.newPage();
   p.on('console', m => { if (!process.env.QUIET || m.type() === 'error') console.log(`[${el()} ${m.type()}] ${m.text().slice(0, 600)}`); });
-  p.on('pageerror', e => console.log('[pageerror]', e.stack.slice(0, 900)));
+  p.on('pageerror', e => { console.log('[pageerror]', e.stack.slice(0, 900)); if (!process.env.GOON) setTimeout(() => process.exit(4), 300); });
   p.on('download', async d => { const f = path.join(SP, 'dl-' + d.suggestedFilename()); await d.saveAs(f); console.log(`[${el()} download] ${f}`); });
   await p.goto('file://' + path.resolve(file));
   const text = () => p.evaluate(() => [...window.vesper.terms.values()].map(t => { const b = t.term.buffer.active, o = []; for (let i = 0; i < b.length; i++) o.push(b.getLine(i).translateToString(true)); return o.join('\n'); }).join('\n=====\n'));

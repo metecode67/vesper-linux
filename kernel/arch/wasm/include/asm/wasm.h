@@ -42,8 +42,10 @@ void WASM_IMPORT(host_disk_discard)(u32 disk, double sector, double count);
 /* network */
 void WASM_IMPORT(host_net_tx)(u32 buf, u32 len);
 
-/* messages for the page (see drivers/hostctl.c) */
-void WASM_IMPORT(host_ctl)(u32 buf, u32 len);
+/* messages for the page (see drivers/hostctl.c), and pictures: RGBA, not premultiplied */
+void WASM_IMPORT(host_ctl)(u32 channel, u32 buf, u32 len);
+void WASM_IMPORT(host_win_size)(u32 surface, u32 w, u32 h);	/* 0, 0: it is gone */
+void WASM_IMPORT(host_win_put)(u32 surface, s32 x, s32 y, u32 w, u32 h, u32 buf);
 
 /* framebuffer */
 void WASM_IMPORT(host_fb_setup)(u32 base, u32 w, u32 h, u32 stride);
@@ -55,6 +57,7 @@ u32 WASM_IMPORT(host_snd_write)(u32 buf, u32 len);
 /* JIT: compile a wasm module located in guest memory; returns table index */
 u32 WASM_IMPORT(host_jit_compile)(u32 code, u32 len, u32 slot);
 void WASM_IMPORT(host_jit_free)(u32 slot);
+void WASM_IMPORT(host_jit_retire)(u32 slot);
 
 /* interrupt lines raised by the host */
 enum wasm_irq {

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """getdoom.py DIR: the doomgeneric sources that the build uses, file by file"""
 import re, sys, os, concurrent.futures, urllib.request
-B = 'https://raw.githubusercontent.com/ozkl/doomgeneric/master/doomgeneric/'
+B = 'https://raw.githubusercontent.com/ozkl/doomgeneric/e257a09527062bfb986b6e5e0780839b6cbd5b71/doomgeneric/'
 d = sys.argv[1]; os.makedirs(d, exist_ok=True)
 def get(n):
     f = os.path.join(d, n)

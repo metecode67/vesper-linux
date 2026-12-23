@@ -1,6 +1,40 @@
 [
- ["Start here", [["Tour", "A short look around", "tour"], ["Desktop", "Windows on the Screen tab", "desktop", 1], ["This machine", "What is running here", "vfetch; exec bash"]]],
- ["Work", [["Files", "Midnight Commander", "mc"], ["Editor", "nano", "nano"], ["Vim", "The other editor", "vim"], ["Python", "3.14", "python3"], ["JavaScript", "QuickJS", "qjs"], ["SQLite", "A database", "sqlite3"], ["Git", "Set up a repository", "git --version; exec bash"], ["Web, in text", "Links", "links file:///usr/share/vesper/www/index.html"], ["System monitor", "htop", "htop"]]],
- ["Windows programs", [["Notepad", "Wine, on the desktop", "wine notepad", 1], ["Minesweeper", "The one from Wine", "wine winemine", 1], ["Files", "The C: drive", "wine winefile", 1], ["Command line", "cmd.exe", "wine cmd"], ["Settings", "winecfg", "wine winecfg", 1]]],
- ["Play", [["DOOM", "The shareware episode", "doom", 1], ["NetHack", "Find the amulet", "nethack"], ["Plasma", "Colours, straight to the screen", "plasma", 1], ["Life", "In Lua", "lua5.4 /usr/share/vesper/examples/life.lua"], ["Matrix", "Falling letters", "cmatrix"], ["A tune", "Played from Python", "python3 /usr/share/vesper/examples/tune.py"]]]
+ ["Favourites", [
+  {"n":"Files","d":"Folders, and what is in them","h":"files","i":["folder","amber"]},
+  {"n":"Terminal","d":"The command line","h":"terminal","i":["terminal","ink"]},
+  {"n":"Text Editor","d":"Write and save","h":"editor","i":["pen","blue"]},
+  {"n":"Web Preview","d":"Servers inside the machine","h":"web","i":["globe","sea"]},
+  {"n":"System Monitor","d":"htop","t":"htop","i":["pulse","moss"]},
+  {"n":"Settings","d":"Desktop, keyboard, machine","h":"settings","i":["sliders","ash"]}]],
+ ["Work", [
+  {"n":"Software","d":"20,000 programs: vpkg","t":"vpkg; exec bash","i":["box","plum"]},
+  {"n":"Python","d":"3.14","t":"python3","i":["Py","blue"]},
+  {"n":"Java Shell","d":"jshell","t":"jshell","i":["cup","rose"],"if":"java"},
+  {"n":"JavaScript","d":"QuickJS","t":"qjs","i":["JS","amber"]},
+  {"n":"SQLite","d":"A database","t":"sqlite3","i":["db","sea"]},
+  {"n":"Vim","d":"The other editor","t":"vim","i":["Vi","moss"]},
+  {"n":"Midnight Commander","d":"Files, in text","t":"mc","i":["mc","ink"]},
+  {"n":"Dillo","d":"A small web browser","g":"dillo file:///usr/share/vesper/www/index.html","i":["globe","blue"],"x":"dillo.desktop"},
+  {"n":"Links","d":"The web, in text","t":"links file:///usr/share/vesper/www/index.html","i":["link","ash"]},
+  {"n":"Foot","d":"A terminal that speaks Wayland","g":"foot","i":["terminal","moss"],"x":"foot.desktop"},
+  {"n":"XTerm","d":"A terminal that speaks X11","g":"xterm","i":["X","ash"],"x":"xterm.desktop"}]],
+ ["Windows programs", [
+  {"n":"Notepad","d":"From Wine","g":"wine notepad","i":["page","wine"],"if":"wine"},
+  {"n":"Minesweeper","d":"The one from Wine","g":"wine winemine","i":["bomb","wine"],"if":"wine"},
+  {"n":"Drive C:","d":"Wine's file manager","g":"wine winefile","i":["folder","wine"],"if":"wine"},
+  {"n":"Command Prompt","d":"cmd.exe","t":"wine cmd","i":["C:","wine"],"if":"wine"},
+  {"n":"Wine Settings","d":"winecfg","g":"wine winecfg","i":["glass","wine"],"if":"wine"}]],
+ ["Play", [
+  {"n":"DOOM","d":"The shareware episode","s":"doom","i":["flame","rose"]},
+  {"n":"NetHack","d":"Find the amulet","t":"nethack","i":["@","plum"]},
+  {"n":"Eyes","d":"They follow you","g":"xeyes","i":["eyes","sea"]},
+  {"n":"Clock","d":"An X11 classic","g":"xclock","i":["clock","ash"]},
+  {"n":"Plasma","d":"Colours, straight to the screen","s":"plasma","i":["waves","plum"]},
+  {"n":"Life","d":"In Lua","t":"lua5.4 /usr/share/vesper/examples/life.lua","i":["grid","moss"]},
+  {"n":"Matrix","d":"Falling letters","t":"cmatrix","i":["rain","moss"]},
+  {"n":"A Tune","d":"Played from Python","t":"python3 /usr/share/vesper/examples/tune.py","i":["note","amber"]}]],
+ ["Start here", [
+  {"n":"Tour","d":"A short look around","t":"tour","i":["star","amber"]},
+  {"n":"This Machine","d":"What is running here","t":"vfetch; exec bash","i":["chip","ink"]},
+  {"n":"Screen","d":"For programs without windows","h":"screen","i":["screen","ink"]}]]
 ]

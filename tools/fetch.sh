@@ -1,7 +1,7 @@
 #!/bin/sh
 # fetch.sh: everything that is not written here, into build/dl (checked), and unpack it
 set -eu
-cd "$(dirname "$0")/.."; T=$PWD/tools; mkdir -p build/dl/npm build/dl/doom build/dl/nix; cd build/dl
+cd "$(dirname "$0")/.."; T=$PWD/tools; mkdir -p build/dl/npm build/dl/doom build/dl/nix build/dl/wl build/dl/apk build/dl/idx; cd build/dl
 get() { # SHA256 FILE URL
   [ -f "$2" ] || { echo "  $2"; curl -fsSL --retry 3 -o "$2.part" "$3"; mv "$2.part" "$2"; }
   echo "$1  $2" | sha256sum -c --quiet
@@ -16,6 +16,9 @@ xterm b665667792f916873fe946ba98cc98a1a742af08e163fb66e1c0809c120ca42e addon-uni
 xterm bf463cfff1af4bb1903509830c62ed06bcd0589039f15ea5fba71d7bae5a86da addon-web-links 0.12.0
 xterm b51c9ca08dfd1b35e1f1b833334497a9a8412110569b26e03cb6e1ab7341fb61 addon-webgl 0.19.0
 
+# wlroots, the library under the desktop's compositor
+get 80c567d2ed4efb2cfa6b077f22c7a710d9c78ba4e185a75e8694001114af0733 wl/wlroots-0.20.2.tar.gz https://gitlab.freedesktop.org/wlroots/wlroots/-/releases/0.20.2/downloads/wlroots-0.20.2.tar.gz
+
 # DOOM: doomgeneric (GPL) and the shareware episode, unchanged
 D=https://raw.githubusercontent.com/ozkl/doomgeneric/e257a09527062bfb986b6e5e0780839b6cbd5b71
 for f in doomgeneric/Makefile LICENSE; do [ -f "doom/${f##*/}" ] || curl -fsS -o "doom/${f##*/}" $D/$f; done
@@ -26,11 +29,26 @@ get 5802f176c0303e228095b5312def53de602781cf4c53e79842257484a0d9e938 doom/wad.de
 # the list of packages that vpkg knows (moves with the channel, so no checksum)
 C=https://channels.nixos.org/nixos-25.11
 for f in store-paths.xz packages.json.br; do [ -f nix/$f ] || { echo "  nix/$f"; curl -fsSL --retry 3 -o nix/$f $C/$f; }; done
+
+# the lists of Alpine's packages: they move, too, but are signed, and have the checksums of the packages
+for r in main community; do
+  [ -f idx/$r/APKINDEX ] && continue
+  echo "  idx/$r"; rm -rf idx/$r.part; mkdir idx/$r.part; curl -fsSL --retry 3 -o idx/$r.tar.gz https://dl-cdn.alpinelinux.org/alpine/v3.25/$r/x86_64/APKINDEX.tar.gz
+  python3 -I "$T/idxsplit.py" idx/$r.tar.gz idx/$r.part
+  openssl dgst -sha1 -verify "$T/alpine-6165ee59.rsa.pub" -signature idx/$r.part/signature idx/$r.part/signed >/dev/null || { echo "bad signature of Alpine's list of packages"; exit 1; }
+  rm -rf idx/$r; mv idx/$r.part idx/$r
+done
 cd ../..
 
 # programs for the build machine and headers to compile against, from Alpine
-[ -d build/host ] || python3 -I tools/apkget.py build/host squashfs-tools e2fsprogs zstd | cut -c1-60
-[ -d build/sysroot ] || python3 -I tools/apkget.py build/sysroot musl-dev linux-headers alsa-lib-dev libx11-dev libxft-dev curl-dev xz-dev zstd-dev openssl-dev | cut -c1-60
+apkget() { # DIR PACKAGE...
+  [ -d "$1" ] && return
+  d=$1; shift; rm -rf "$d.part"; o=$(python3 -I tools/apkget.py "$d.part" "$@"); mv "$d.part" "$d"; echo "$o" | cut -c1-60
+}
+apkget build/host squashfs-tools e2fsprogs zstd
+apkget build/sysroot musl-dev linux-headers alsa-lib-dev libx11-dev libxft-dev curl-dev xz-dev zstd-dev openssl-dev \
+  wayland-dev wayland-protocols libxkbcommon-dev pixman-dev libdrm-dev xcb-util-wm-dev libxcb-dev
+[ -d build/dl/wl/wlroots-0.20.2 ] || tar xzf build/dl/wl/wlroots-0.20.2.tar.gz -C build/dl/wl
 [ -d build/glibc ] || python3 -I tools/getglibc.py build/glibc
 [ -f build/packages.idx ] || python3 -I tools/mkindex.py build/packages.idx
 

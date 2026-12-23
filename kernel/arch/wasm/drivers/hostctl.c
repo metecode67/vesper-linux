@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * /dev/hostctl: a message pipe between a guest daemon and the page around
- * the machine (file transfer, clipboard, display size).
+ * Message pipes between daemons and the page around the machine: hostctl
+ * (terminals, transfers, clipboard), hostwin (the windows of the desktop) and
+ * hostfiles (the file manager).  hostwin also takes pictures: it copies them
+ * out of a buffer of the program, for the page to draw.
  */
 #include <linux/fs.h>
 #include <linux/init.h>
@@ -18,31 +20,42 @@
 
 /* messages: u32 length, data, padded to 4; written by the host */
 struct ctl_ring { u32 head, tail, open, pad; u8 buf[RING]; };
-static struct ctl_ring *ring;
-static DECLARE_WAIT_QUEUE_HEAD(ctl_wq);
-static DEFINE_MUTEX(ctl_lock);
+#define CHANNELS 3
+static struct channel {
+	struct ctl_ring *ring;
+	wait_queue_head_t wq;
+	struct mutex lock;
+	struct miscdevice dev;
+} chan[CHANNELS];
+static struct channel *chan_of(struct file *f) { return container_of(f->private_data, struct channel, dev); }
 
-u32 WASM_EXPORT(wasm_ctl_ring)(void);
-u32 WASM_EXPORT(wasm_ctl_ring)(void) { return A32(ring); }
+u32 WASM_EXPORT(wasm_ctl_ring)(u32 channel);
+u32 WASM_EXPORT(wasm_ctl_ring)(u32 channel) { return A32(chan[channel % CHANNELS].ring); }
 
 static irqreturn_t ctl_irq(int irq, void *d)
 {
-	wake_up_interruptible(&ctl_wq);
+	int k;
+
+	for (k = 0; k < CHANNELS; k++)
+		if (READ_ONCE(chan[k].ring->head) != chan[k].ring->tail)
+			wake_up_interruptible(&chan[k].wq);
 	return IRQ_HANDLED;
 }
 
 static ssize_t ctl_read(struct file *f, char __user *ubuf, size_t n, loff_t *pos)
 {
+	struct channel *c = chan_of(f);
+	struct ctl_ring *ring = c->ring;
 	u32 len, off, part;
 	ssize_t ret;
 
 	if (READ_ONCE(ring->head) == ring->tail) {
 		if (f->f_flags & O_NONBLOCK)
 			return -EAGAIN;
-		if (wait_event_interruptible(ctl_wq, READ_ONCE(ring->head) != ring->tail))
+		if (wait_event_interruptible(c->wq, READ_ONCE(ring->head) != ring->tail))
 			return -ERESTARTSYS;
 	}
-	if (mutex_lock_interruptible(&ctl_lock))
+	if (mutex_lock_interruptible(&c->lock))
 		return -ERESTARTSYS;
 	ret = -EAGAIN;
 	if (ring->head == ring->tail)
@@ -59,7 +72,7 @@ static ssize_t ctl_read(struct file *f, char __user *ubuf, size_t n, loff_t *pos
 	WRITE_ONCE(ring->tail, ring->tail + 4 + ALIGN(len, 4));
 	ret = len;
 out:
-	mutex_unlock(&ctl_lock);
+	mutex_unlock(&c->lock);
 	return ret;
 }
 
@@ -72,32 +85,107 @@ static ssize_t ctl_write(struct file *f, const char __user *ubuf, size_t n, loff
 	b = memdup_user(ubuf, n);
 	if (IS_ERR(b))
 		return PTR_ERR(b);
-	host_ctl(A32(b), n);
+	host_ctl(chan_of(f) - chan, A32(b), n);
 	kfree(b);
 	return n;
 }
 
 static __poll_t ctl_poll(struct file *f, poll_table *pt)
 {
-	poll_wait(f, &ctl_wq, pt);
-	return EPOLLOUT | EPOLLWRNORM | (READ_ONCE(ring->head) != ring->tail ? EPOLLIN | EPOLLRDNORM : 0);
+	struct channel *c = chan_of(f);
+
+	poll_wait(f, &c->wq, pt);
+	return EPOLLOUT | EPOLLWRNORM | (READ_ONCE(c->ring->head) != c->ring->tail ? EPOLLIN | EPOLLRDNORM : 0);
 }
-static int ctl_open(struct inode *i, struct file *f) { ring->open++; return nonseekable_open(i, f); }
-static int ctl_release(struct inode *i, struct file *f) { ring->open--; return 0; }
+static int ctl_open(struct inode *i, struct file *f) { chan_of(f)->ring->open++; return nonseekable_open(i, f); }
+static int ctl_release(struct inode *i, struct file *f) { chan_of(f)->ring->open--; return 0; }
+
+/* also in distro/src/shell/host.h */
+struct win_put {
+	u32 surface, format, stride;	/* format: 0 XRGB, 1 ARGB premultiplied, 2 and 3 the same with red and blue swapped */
+	s32 x, y;
+	u32 w, h;
+	u32 pad;
+	u64 pixels;			/* of the pixel at x, y */
+};
+struct win_size { u32 surface, w, h; };
+#define HOSTWIN_PUT _IOW('V', 1, struct win_put)
+#define HOSTWIN_SIZE _IOW('V', 2, struct win_size)
+void win_convert(u32 *dst, const u32 *src, u32 n, u32 format);
+
+#define STAGE (1 << 20)
+static long win_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
+{
+	static u32 *stage, *line;
+	struct win_size z;
+	struct win_put p;
+	u32 rows, y, k;
+	long ret = 0;
+
+	if (chan_of(f) != &chan[1])
+		return -ENOTTY;
+	if (cmd == HOSTWIN_SIZE) {
+		if (copy_from_user(&z, (void __user *)arg, sizeof(z)))
+			return -EFAULT;
+		host_win_size(z.surface, z.w, z.h);
+		return 0;
+	}
+	if (cmd != HOSTWIN_PUT)
+		return -ENOTTY;
+	if (copy_from_user(&p, (void __user *)arg, sizeof(p)))
+		return -EFAULT;
+	if (!p.w || !p.h)
+		return 0;
+	if (p.w > 16384 || p.h > 16384 || p.format > 3)
+		return -EINVAL;
+	mutex_lock(&chan[1].lock);
+	if (!stage) {
+		stage = kvmalloc(STAGE, GFP_KERNEL);
+		line = kvmalloc(16384 * 4, GFP_KERNEL);
+	}
+	if (!stage || !line)
+		ret = -ENOMEM;
+	rows = STAGE / 4 / p.w;
+	for (y = 0; y < p.h && !ret; y += rows) {
+		rows = min(rows, p.h - y);
+		for (k = 0; k < rows; k++) {
+			if (copy_from_user(line, (void __user *)(p.pixels + (u64)(y + k) * p.stride), p.w * 4)) {
+				ret = -EFAULT;
+				break;
+			}
+			win_convert(stage + k * p.w, line, p.w, p.format);
+		}
+		if (k)
+			host_win_put(p.surface, p.x, p.y + y, p.w, k, A32(stage));
+	}
+	mutex_unlock(&chan[1].lock);
+	return ret;
+}
 
 static const struct file_operations ctl_fops = {
 	.owner = THIS_MODULE, .read = ctl_read, .write = ctl_write, .poll = ctl_poll,
-	.open = ctl_open, .release = ctl_release,
+	.open = ctl_open, .release = ctl_release, .unlocked_ioctl = win_ioctl,
 };
-static struct miscdevice ctl_dev = { .minor = MISC_DYNAMIC_MINOR, .name = "hostctl", .fops = &ctl_fops, .mode = 0600 };
 
 static int __init ctl_init(void)
 {
-	ring = kzalloc(sizeof(*ring), GFP_KERNEL);
-	if (!ring)
-		return -ENOMEM;
-	if (request_irq(WIRQ_CTL, ctl_irq, 0, "hostctl", ring))
+	static const char *const names[CHANNELS] = { "hostctl", "hostwin", "hostfiles" };
+	int k, err;
+
+	for (k = 0; k < CHANNELS; k++) {
+		struct channel *c = &chan[k];
+
+		c->ring = kzalloc(sizeof(*c->ring), GFP_KERNEL);
+		if (!c->ring)
+			return -ENOMEM;
+		init_waitqueue_head(&c->wq);
+		mutex_init(&c->lock);
+		c->dev = (struct miscdevice){ .minor = MISC_DYNAMIC_MINOR, .name = names[k], .fops = &ctl_fops, .mode = 0600 };
+	}
+	if (request_irq(WIRQ_CTL, ctl_irq, 0, "hostctl", chan))
 		pr_err("hostctl: no interrupt\n");
-	return misc_register(&ctl_dev);
+	for (k = err = 0; k < CHANNELS && !err; k++)
+		err = misc_register(&chan[k].dev);
+	return err;
 }
 device_initcall(ctl_init);

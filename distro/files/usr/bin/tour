@@ -23,33 +23,44 @@ page "Get more software" <<'T'
 `vpkg run cowsay hello`     use one without installing it
 
 `pip install` and npm work, too. Programs can fetch from every site that
-lets web pages read it. A relay (Machine > Network) removes that limit.
+lets web pages read it. A relay (Settings, Network) removes that limit.
 T
 next
 page "Windows programs" <<'T'
 `wine notepad`           comes with it; so do `winemine` and `wine cmd`
-`wine setup.exe`         32 and 64-bit programs. Drop one on the page,
-                       it is in your home directory then
+`wine setup.exe`         32 and 64-bit programs. Drop one on the page and
+                       double-click it
 `./program.exe`          works, too, once it is `chmod +x`
 
 There is no 3D graphics. The C: drive is ~/.wine/drive_c.
 T
 next
-page "Your files" <<'T'
-Everything you change is kept in this browser. Drop files on the page to
-bring them in, and use `dl FILE` to save them on your computer.
+page "Java" <<'T'
+`java`, `javac`, `jshell` and the rest of OpenJDK 25, with Swing.
+`java -jar program.jar`, or a double-click in the file manager.
 
-"Save as HTML" under Machine makes a copy of the page with your
+This compiles for a while and then opens a window:
+`cd /tmp; javac -d . /usr/share/vesper/examples/Clock.java; java Clock`
+T
+next
+page "Your files" <<'T'
+Everything you change is kept in this browser. Drop files on the desktop or
+into a folder window to bring them in. `dl FILE` saves one on your computer,
+and so does "Send to" in the file manager. `open .` shows this folder there.
+
+"Save as HTML" (Settings, Disk) makes a copy of the page with your
 machine inside.
 T
 try 'df -h / | tail -1'; next
-page "Pictures and sound" <<'T'
-`desktop`     windows, on the Screen tab
+page "Windows, pictures and sound" <<'T'
+Programs for Wayland and X11 just open their windows on this desktop:
+`foot`, `xterm`, `xeyes`, `dillo`, or `vpkg install` more of them.
+
 `doom`        arrow keys, Ctrl to fire, Space to open doors
 `plasma`      a framebuffer demo; Ctrl+C ends it
 `vfetch`      shows off the machine
 
 `cd /usr/share/vesper/www && python3 -m http.server` starts a web server:
-look at it with Preview at the top of the page.
+`open 8000` shows it.
 T
 next; clear

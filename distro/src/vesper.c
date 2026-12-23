@@ -5,9 +5,9 @@
  *   vesperd   talks to the page around the machine through /dev/hostctl
  *   svc       services: list, start, stop, restart, enable, disable, log
  *   dl        save files on the computer the page runs on
- *   open      open a URL, a port or a file in the page
+ *   open      open a URL, a port, a file or a folder in the page
  *   clip      copy standard input to the clipboard
- *   onscreen  run something that draws on the Screen tab
+ *   onscreen  run something that draws on the framebuffer, in the Screen window
  *   poweroff, reboot, halt
  */
 #define _GNU_SOURCE
@@ -580,6 +580,7 @@ static struct { pid_t pid; int port; } shells[16];
 static void environment(void)
 {
 	setenv("HOME", "/root", 1); setenv("USER", "root", 1); setenv("LOGNAME", "root", 1); setenv("SHELL", "/bin/bash", 1);
+	setenv("XDG_RUNTIME_DIR", "/run/user/0", 1); setenv("WAYLAND_DISPLAY", "wayland-0", 1); setenv("DISPLAY", ":0", 1); setenv("_JAVA_AWT_WM_NONREPARENTING", "1", 1);
 	if (chdir("/root"))
 		chdir("/");
 }
@@ -656,7 +657,7 @@ static int onscreen_main(int argc, char **argv)
 	int st = 0, i;
 
 	if (argc < 2) {
-		fprintf(stderr, "onscreen PROGRAM [ARGUMENTS]: run something that draws, on the Screen tab\n");
+		fprintf(stderr, "onscreen PROGRAM [ARGUMENTS]: run something that draws, in the Screen window\n");
 		return 2;
 	}
 	if (!strcmp(argv[1], "--show")) {		/* only bring the tab to the front */
@@ -684,6 +685,7 @@ static int onscreen_main(int argc, char **argv)
 		;
 	unlink(RUN "/screen.pid");
 	screen_mode(false);
+	tell('V', "", 0, NULL, 0);
 	return WIFEXITED(st) ? WEXITSTATUS(st) : 0;
 }
 static void run_on_screen(const char *cmd)
@@ -828,8 +830,10 @@ static void status(void)
 	tell('s', b, strlen(b), NULL, 0);
 	free(m);
 }
+static void wake(int sig) { }
 static int daemon_main(void)
 {
+	struct sigaction chld = { .sa_handler = wake };	/* ends poll() */
 	int fd = open("/dev/hostctl", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 	static char m[65537];
 
@@ -838,6 +842,7 @@ static int daemon_main(void)
 		sleep(3600);
 		return 1;
 	}
+	sigaction(SIGCHLD, &chld, NULL);
 	tell('r', "1", 1, NULL, 0);
 	status();
 	for (;;) {
@@ -890,7 +895,7 @@ static int open_main(int argc, char **argv)
 	int i;
 
 	if (argc < 2) {
-		fprintf(stderr, "open URL|PORT|FILE...: show something in the browser around the machine\n");
+		fprintf(stderr, "open URL|PORT|FILE|FOLDER...: show it on the desktop\n");
 		return 2;
 	}
 	i = strlen(argv[1]);
@@ -899,8 +904,10 @@ static int open_main(int argc, char **argv)
 		execvp("wine", argv);
 	}
 	for (i = 1; i < argc; i++) {
-		if (!access(argv[i], R_OK) && !strstr(argv[i], "://"))
-			dl_main(2, (char *[]){ "dl", argv[i], NULL });
+		char real[4096];
+
+		if (!strstr(argv[i], "://") && realpath(argv[i], real))
+			tell('o', real, strlen(real), NULL, 0);
 		else
 			tell('o', argv[i], strlen(argv[i]), NULL, 0);
 	}

@@ -6,13 +6,16 @@
 <p>Linux is written for many processors, and this is one more: <code>arch/wasm</code>. The kernel is compiled to a WebAssembly module and the browser runs it directly. Every process has a WebAssembly stack of its own; when the scheduler picks another process, the browser suspends one stack and resumes the other.</p>
 <h2>The programs</h2>
 <p>They are x86_64 machine code. The part of the port that other architectures call "return to user mode" is a complete x86_64 processor in software: it decodes instructions, walks the page tables that Linux maintains, and raises page faults and signals. Code that runs often is translated into WebAssembly modules, which the browser in turn compiles for the real processor.</p>
+<h2>The desktop</h2>
+<p>It is made of HTML. Programs with windows talk to <code>dusk</code>, a Wayland compositor that has no screen: it hands the picture of each window to the page as a canvas, and gets back what mouse and keyboard do. X11 programs join in by way of Xwayland. The file manager is part of the page, too; <code>filesd</code> does its work in here.</p>
 <h2>Windows programs</h2>
 <p>Wine is a Windows made of ordinary Linux programs, so it runs here like anything else. Older Windows programs are 32-bit; for them the processor has a second mode.</p>
 <h2>The hardware</h2>
 <table>
 <tr><td>Disk</td><td>a compressed read-only image, and an ext4 disk kept in IndexedDB</td></tr>
 <tr><td>Network</td><td>Ethernet frames, answered by a small TCP/IP stack in the page that turns HTTP into <code>fetch()</code></td></tr>
-<tr><td>Screen</td><td>a framebuffer, copied to a canvas</td></tr>
+<tr><td>Windows</td><td>a canvas for each, put together by the browser</td></tr>
+<tr><td>Screen</td><td>a framebuffer, for programs that draw without windows</td></tr>
 <tr><td>Sound</td><td>an ALSA card that feeds Web Audio</td></tr>
 </table>
 <p><a href="index.html">Back</a></p>

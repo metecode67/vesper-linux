@@ -21,6 +21,7 @@ const env = {
       process.exit(2);
     }
   },
+  retire: s => { table.set(s, x.x86_retired); },
   unjit: s => { table.set(s, null); free.push(s); },
 };
 x = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(file)), { env }).exports;
