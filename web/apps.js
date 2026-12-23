@@ -12,7 +12,7 @@ const theme = { background: '#0c0f14', foreground: '#d9dde3', cursor: '#f4b266',
 const terms = new Map();             // port -> { term, fit, win }
 function makeTerm(port, name, opts = {}) {
   const view = el('div', { class: 'term' }), a = area();
-  const t = { port };
+  const t = { port, name, o: opts.icon ? opts.of : undefined };
   const win = t.win = new Win({ title: name, icon: opts.icon || tile('terminal', 'ink'), w: Math.min(760, a.w - 24), h: Math.min(470, a.h - 60), min: [260, 120], content: view, class: 'termwin', hidden: true,
     onfocus: () => t.term.focus(), onclose: () => { if (port) closeShell(port); else { win.root.remove(); win.task.remove(); win.away = true; Win.next(win); } return false; } });
   document.body.append(win.root); win.apply(true);
@@ -20,7 +20,7 @@ function makeTerm(port, name, opts = {}) {
   const fit = t.fit = new FitAddon.FitAddon();
   term.loadAddon(fit); term.loadAddon(new WebLinksAddon.WebLinksAddon((e, u) => visit(u)));
   term.loadAddon(new Unicode11Addon.Unicode11Addon()); term.unicode.activeVersion = '11';
-  term.open(view);
+  term.loadAddon(t.keep = new SerializeAddon.SerializeAddon()); term.open(view);
   try { const g = new WebglAddon.WebglAddon(); g.onContextLoss(() => g.dispose()); term.loadAddon(g); } catch {}
   term.onData(d => post({ t: 'in', port, b: enc.encode(d) }));
   term.onBinary(d => post({ t: 'in', port, b: Uint8Array.from(d, c => c.charCodeAt(0)) }));
@@ -39,6 +39,7 @@ function makeTerm(port, name, opts = {}) {
   view.addEventListener('dragover', e => { if (e.dataTransfer.types.includes(DND)) { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'copy'; } });
   view.addEventListener('drop', e => { const d = e.dataTransfer.getData(DND); if (d) { e.preventDefault(); e.stopPropagation(); term.paste(JSON.parse(d).map(sh).join(' ') + ' '); term.focus(); } });
   new ResizeObserver(() => { if (view.clientWidth) fit.fit(); }).observe(view);
+  if (opts.saved) { term.resize(opts.saved.cols, opts.saved.rows); term.write(opts.saved.text); }
   win.root.remove(); win.show(); fit.fit(); terms.set(port, t);
   return t;
 }
@@ -50,7 +51,7 @@ function newShell(cmd, name, o = {}) {
   if (!guestReady) { toast('The system is still starting.'); return null; }
   let p = 1; while (terms.has(p)) p++;
   if (p > 7) { toast('All eight terminals are in use. Foot and XTerm, in the menu, have no such limit.', true); return null; }
-  const t = makeTerm(p, name || 'Terminal', { icon: o.i ? iconFor(o) : undefined });
+  const t = makeTerm(p, name || 'Terminal', { icon: o.i ? iconFor(o) : undefined, of: o.i ? { n: o.n, i: o.i } : undefined });
   post({ t: 'size', port: p, cols: t.term.cols, rows: t.term.rows });
   if (o.cwd) cmd = `cd ${sh(o.cwd)}; exec bash`;
   if (cmd) ctl('R', p, cmd); else ctl('L', p);
@@ -146,7 +147,7 @@ addEventListener('dragleave', () => { if (--dragDepth <= 0) dropped(); });
 addEventListener('drop', e => { e.preventDefault(); dropped(); if (e.dataTransfer.files.length) takeDrop(e.dataTransfer, DESKTOP); });
 
 // ------------------------------------------------------------- text editor
-function openEditor(path) {
+function openEditor(path, draft) {   // draft: text that is not saved yet
   for (const w of Win.all) if (w.editing && w.editing() === path && path) return w.focus();
   const text = el('textarea', { spellcheck: false, 'aria-label': 'Text', wrap: 'off', autofocus: true }), nums = el('div', { class: 'nums', 'aria-hidden': 'true' }), stat = el('div', { class: 'fstatus' }), q = el('input', { type: 'text', placeholder: 'Find', spellcheck: false }), by = el('input', { type: 'text', placeholder: 'Replace with', spellcheck: false }), bar = el('div', { class: 'findbar', hidden: true }, q, el('button', { class: 'btn', onclick: () => find(1) }, 'Next'), el('button', { class: 'btn', onclick: () => find(-1) }, 'Before'), by, el('button', { class: 'btn', onclick: () => replace(false) }, 'Replace'), el('button', { class: 'btn', onclick: () => replace(true) }, 'All'), el('button', { class: 'fb', 'aria-label': 'Close', onclick: () => { bar.hidden = true; text.focus(); }, html: icon('x') }));
   let saved = '', crlf = false;
@@ -171,8 +172,8 @@ function openEditor(path) {
     if (!dirty()) return true;
     ask({ title: 'Not saved yet', text: `Save the changes to ${path ? `“${baseOf(path)}”` : 'the new document'}?`, buttons: ['Cancel', 'Discard', 'Save'], parent: w }).then(async r => { if (r && (r.button === 'Discard' || await write())) w.destroy(); }); return false;
   } });
-  w.editing = () => path; title(); lines();
-  if (path) fs.read(path, 8 << 20).then(d => { let t = dec.decode(d); if (d.includes(0)) { t = t.replace(/\0/g, '␀'); toast('This is not a text file: saving it from here would damage it.', true); } crlf = t.includes('\r\n'); text.value = saved = t.replace(/\r\n/g, '\n'); saved = text.value; text.setSelectionRange(0, 0); text.scrollTop = 0; lines(); title(); }, e => { if (!/No such file/.test(e.message)) { toast(e.message, true); w.destroy(); } });
+  w.editing = () => path; w.draft = () => dirty() ? { text: text.value, saved, crlf } : null; if (draft) { text.value = draft.text; saved = draft.saved; crlf = draft.crlf; } title(); lines();
+  if (path && !draft) fs.read(path, 8 << 20).then(d => { let t = dec.decode(d); if (d.includes(0)) { t = t.replace(/\0/g, '␀'); toast('This is not a text file: saving it from here would damage it.', true); } crlf = t.includes('\r\n'); text.value = saved = t.replace(/\r\n/g, '\n'); saved = text.value; text.setSelectionRange(0, 0); text.scrollTop = 0; lines(); title(); }, e => { if (!/No such file/.test(e.message)) { toast(e.message, true); w.destroy(); } });
   return w;
 }
 
@@ -236,8 +237,7 @@ function openPreview(at) {
 }
 
 // ------------------------------------------------------------- settings
-const NONET = 'An artifact may not reach other sites, so this machine has no network: vpkg install, pip and git clone do not work here. They do in vesper.html, the same machine as a page for your own computer.';
-let settingsWin = null;
+let settingsWin = null, gpuName = '';
 function openSettings(page = 'look') {
   if (settingsWin) { settingsWin.focus(); settingsWin.page(page); return; }
   const field = (label, input, note) => el('label', { class: 'row' }, label, input, note ? el('small', {}, note) : null);
@@ -264,12 +264,16 @@ function openSettings(page = 'look') {
       check('sharp', 'Sharp windows on high-density screens', () => dusk.screen()), note('Wayland programs then draw four times as many pixels, which takes them longer. X11 programs stay as they are.')]],
     keys: ['Keyboard', 'keyboard', () => [field('Layout, for programs with windows', sel('keys', [['auto', 'Automatic'], ...LAYOUTS], undefined, () => dusk.screen()), 'Terminals and the rest of the desktop follow your browser.'), el('h3', {}, 'Shortcuts'), el('table', { class: 'keys', html: [['Ctrl+Alt+T', 'Terminal'], ['Ctrl+Alt+F', 'Files'], ['Ctrl+Alt+Esc', 'Programs'], ['Ctrl+Alt+Tab', 'Next window'], ['Ctrl+Alt+← →', 'Left half, right half'], ['Ctrl+Alt+↑ ↓', 'Maximize, smaller again'], ['Ctrl+Shift+C, V', 'Copy and paste in terminals']].map(([k, t]) => `<tr><td><kbd>${k}</kbd></td><td>${t}</td></tr>`).join('') }), note('In full screen (Programs, below) more keys reach the machine, such as Esc and Alt+Tab.')]],
     machine: ['Machine', 'chip', () => [el('div', { class: 'btns' }, el('button', { class: 'btn main', onclick: () => ctl('B') }, 'Restart'), el('button', { class: 'btn', onclick: () => ctl('Q') }, 'Shut down'), el('button', { class: 'btn warn', onclick: () => hardReset() }, 'Reset')),
-      memorySlider(), diskSlider(), changed, el('h3', {}, 'More'), note('What is changed here counts from the next start on.'), field('Screen, for programs without windows', sel('fb', [['640x480', '640 × 480'], ['800x600', '800 × 600'], ['1024x768', '1024 × 768'], ['1280x720', '1280 × 720'], ['1280x800', '1280 × 800'], ['1600x900', '1600 × 900'], ['1920x1080', '1920 × 1080']])), field('Extra kernel command line', text('cmdline', 'quiet'))]],
-    disk: ['Disk', 'db', () => { const s = note(''); if (navigator.storage && navigator.storage.estimate) navigator.storage.estimate().then(e => { s.textContent = keeping ? `This browser stores ${mb(e.usage || 0)} for Vesper.` : 'Changes are not being kept at the moment.'; });
-      const copies = HOSTED ? [el('h3', {}, 'Copies'), note('A disk that was saved with vesper.html, the page for your own computer, can be loaded here. Saving the whole machine works only there.'), el('div', { class: 'btns' }, el('button', { class: 'btn', onclick: () => loadDisk() }, 'Load a disk'), el('button', { class: 'btn', onclick: () => forgetSystem() }, 'Choose another vesper.html'))] : [el('h3', {}, 'Copies'), note('“Save as HTML” makes a copy of this page with the machine in it the way it is now: open it anywhere and go on.'), el('div', { class: 'btns' }, el('button', { class: 'btn main', onclick: () => snapshot('html') }, 'Save as HTML'), el('button', { class: 'btn', onclick: () => snapshot('disk') }, 'Save the disk'), el('button', { class: 'btn', onclick: () => loadDisk() }, 'Load a disk'))];
-      return [check('keep', 'Keep changes in this browser (from the next start on)'), s, ...copies, el('h3', {}, 'Start afresh'), note('Erasing the disk removes your files and what you installed. Wiping also removes the settings and everything else that Vesper stored in this browser.'), el('div', { class: 'btns' }, el('button', { class: 'btn warn', onclick: () => eraseDisk() }, 'Erase the disk'), el('button', { class: 'btn danger', onclick: () => wipeAll() }, 'Wipe all storage'))]; }],
-    net: ['Network', 'globe', () => HOSTED ? [note(NONET), note('Programs inside can still talk to each other, and Web Preview shows servers that run in the machine.')] : [note('A page can only fetch from sites that allow it, so HTTP and HTTPS work with PyPI, npm, GitHub raw files and others, but not everywhere. A relay lifts that: it is a server that carries Ethernet frames over a WebSocket, such as /usr/src/vesper/tools/relay.py. Whoever runs it can see your traffic.'), field('Relay', text('relay', 'wss://relay.example')), field('CORS proxy', text('corsProxy', 'https://proxy.example/?url={url}'), 'Used when a site refuses the direct request. The proxy sees those requests.'), note('Both count from the next start on.')]],
-    about: ['About', 'star', () => [el('div', { class: 'about', html: LOGO + `<h2>Vesper Linux ${VERSION}</h2><p>Linux ${KERNEL}, compiled to WebAssembly</p>` }), note('A whole computer in one web page: a real Linux kernel, an x86 processor that translates programs to WebAssembly, and a desktop whose windows are part of the page. Nothing is sent anywhere except what programs in it send.'), note('Built from Linux, musl, glibc, BusyBox, wlroots, Xwayland, Wine, OpenJDK and many more free programs. Their licences are in ', el('code', {}, '/usr/share/licenses'), ', the source of Vesper itself is in ', el('code', {}, '/usr/src/vesper'), '.')]],
+      memorySlider(), diskSlider(), changed, el('h3', {}, 'More'), note('What is changed here counts from the next start on.'), field('Screen, for programs without windows', sel('fb', [['640x480', '640 × 480'], ['800x600', '800 × 600'], ['1024x768', '1024 × 768'], ['1280x720', '1280 × 720'], ['1280x800', '1280 × 800'], ['1600x900', '1600 × 900'], ['1920x1080', '1920 × 1080']])), field('Extra kernel command line', text('cmdline', 'quiet')), el('h3', {}, '3D graphics'), check('gpu', 'Let programs use the graphics card of this computer'), note(gpuName ? `Now in use: ${gpuName}${/swiftshader|llvmpipe|software|basic render/i.test(gpuName) ? '. This is a program that draws without a graphics card, so 3D is slow. Hardware acceleration may be off in the browser.' : '.'}` : cfg.gpu ? 'Not in use: this browser does not offer WebGL 2 at the moment.' : 'Off. Programs with windows still work.')]],
+    disk: ['Save and load', 'db', () => { const s = note(''); if (navigator.storage && navigator.storage.estimate) navigator.storage.estimate().then(e => { s.textContent = keeping ? `This browser stores ${mb(e.usage || 0)} for Vesper.` : 'Changes are not being kept at the moment.'; });
+      const b = (n, f, c = '') => el('button', { class: 'btn ' + c, onclick: f }, n), files = [
+        note('The state is everything: your files, and the programs that are open, which go on exactly where they were. It can be loaded in any browser with the same version of Vesper.'), el('div', { class: 'btns' }, b('Save the state', () => saveState(), 'main'), b('Load a state', () => loadState())),
+        el('h3', {}, 'Disk'), note('Only your files and what you installed. A saved disk also works with later versions.'), el('div', { class: 'btns' }, b('Save the disk', () => snapshot('disk')), b('Load a disk', () => loadDisk())),
+        el('h3', {}, 'The whole page'), note('“Save as HTML” puts your machine into a copy of this page: one file that you open anywhere to go on.'), el('div', { class: 'btns' }, b('Save as HTML', () => snapshot('html')))];
+      return [el('h3', {}, 'Running machine'), ...files, el('h3', {}, 'In this browser'), check('keep', 'Keep changes in this browser (from the next start on)'), s, el('div', { class: 'btns' }, b('Sleep now', () => sleep())), note('Asleep, the programs that are open are kept in this browser as well. They go on when you come back to this page.'),
+        el('h3', {}, 'Start afresh'), note('Erasing the disk removes your files and what you installed. Wiping also removes the settings and everything else that Vesper stored in this browser.'), el('div', { class: 'btns' }, b('Erase the disk', () => eraseDisk(), 'warn'), b('Wipe all storage', () => wipeAll(), 'danger'))]; }],
+    net: ['Network', 'globe', () => [note('A page can only fetch from sites that allow it, so HTTP and HTTPS work with PyPI, npm, GitHub raw files and others, but not everywhere. A relay lifts that: it is a server that carries Ethernet frames over a WebSocket, such as /usr/src/vesper/tools/relay.py. Whoever runs it can see your traffic.'), field('Relay', text('relay', 'wss://relay.example')), field('CORS proxy', text('corsProxy', 'https://proxy.example/?url={url}'), 'Used when a site refuses the direct request. The proxy sees those requests.'), note('Both count from the next start on.')]],
+    about: ['About', 'star', () => [el('div', { class: 'about', html: LOGO + `<h2>Vesper Linux ${VERSION}</h2><p>Linux ${KERNEL}, compiled to WebAssembly</p>` }), note('A whole computer in one web page: a real Linux kernel, an x86 processor that translates programs to WebAssembly, and a desktop whose windows are part of the page. Nothing is sent anywhere except what programs in it send.'), note('Built from Linux, musl, glibc, BusyBox, wlroots, Xwayland, Mesa, Wine, OpenJDK and many more free programs. Their licences are in ', el('code', {}, '/usr/share/licenses'), ', the source of Vesper itself is in ', el('code', {}, '/usr/src/vesper'), '.')]],
   };
   const body = el('div', { class: 'setbody' }), nav = el('nav', { class: 'places' }), box = el('div', { class: 'settings' }, nav, body);
   settingsWin = new Win({ title: 'Settings', icon: tile('sliders', 'ash'), w: 680, h: 480, min: [340, 260], content: box, ondestroy: () => { settingsWin = null; }, onfocus: () => {} });

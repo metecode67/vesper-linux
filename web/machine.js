@@ -10,7 +10,7 @@
 // whole system to run from a file:// page.
 'use strict';
 
-const IRQ = { TIMER: 1, CONSOLE: 2, NET: 3, INPUT: 4, SOUND: 5, CTL: 6, DISK: 7 };
+const IRQ = { TIMER: 1, CONSOLE: 2, NET: 3, INPUT: 4, SOUND: 5, CTL: 6, DISK: 7, GPU: 8 };
 
 class Machine {
   constructor(opts) {
@@ -19,6 +19,8 @@ class Machine {
     this.memory = new WebAssembly.Memory({ initial: this.bytes / 65536, maximum: this.bytes / 65536 });
     this.u8 = new Uint8Array(this.memory.buffer);
     this.u32 = new Uint32Array(this.memory.buffer);
+    this.gpu = opts.gpu ? opts.gpu(this.memory, { irq: () => this.irq(IRQ.GPU), log: s => opts.log && opts.log(s) }) : null;
+    this.past = 0;                     // what the clock showed when a loaded machine was saved, less what it showed at the start here
     this.waiting = new Map();          // task -> resume function
     this.wake = null;                  // resumes the idle loop
     this.disks = opts.disks || [];
@@ -32,6 +34,7 @@ class Machine {
     if (ch.port1.unref) ch.port1.unref();
   }
 
+  dv16(p) { return this.u8[p] | this.u8[p + 1] << 8; }
   str(p, n) { p >>>= 0; return this.dec.decode(this.u8.slice(p, p + n)); }
 
   // ---- interrupts ---------------------------------------------------------
@@ -143,10 +146,11 @@ class Machine {
         });
       }),
       host_task_free: t => { m.waiting.delete(t); },
-      host_now_ms: () => performance.now(),
+      host_now_ms: () => performance.now() + m.past,
       host_wall_ms: () => Date.now(),
       host_console_write: (port, p, n) => { p >>>= 0; return m.o.console(port, m.u8.slice(p, p + n)); },
       host_random: (p, n) => { p >>>= 0; crypto.getRandomValues(m.u8.subarray(p, p + n)); },
+      host_save: new S((map, pages, why, n) => m.o.save && m.o.save(map ? m.image(map >>> 0, pages) : null, map ? '' : m.str(why, n))),
       host_halt: why => { m.halted = true; m.o.halt && m.o.halt(why); },
       host_panic: (p, n) => { m.halted = true; m.o.panic && m.o.panic(m.str(p, n)); },
       host_backtrace: (p, n) => {
@@ -163,6 +167,10 @@ class Machine {
       host_ctl: (channel, p, n) => { p >>>= 0; m.o.ctl && m.o.ctl(m.u8.slice(p, p + n), channel); },
       host_win_size: (id, w, h) => { m.o.win && m.o.win.size(id, w, h); },
       host_win_put: (id, x, y, w, h, p) => { m.o.win && m.o.win.put(id, x, y, w, h, new Uint8ClampedArray(m.memory.buffer, p >>> 0, w * h * 4)); },
+      host_win_res: (id, res, opaque) => { m.o.win && m.o.win.res(id, res, !!opaque); },
+      host_gpu_capsets: () => m.gpu ? m.gpu.capsets() : 0,
+      host_gpu_queue: (q, size, desc, avail, used) => { m.gpu && m.gpu.queue(q >>> 0, size, desc >>> 0, avail >>> 0, used >>> 0); },
+      host_gpu_notify: q => { m.gpu && m.gpu.notify(q); },
       host_fb_setup: (base, w, h, stride) => { m.o.fb && m.o.fb(base >>> 0, w, h, stride); },
       host_snd_ctl: (op, rate, ch) => { m.o.sound && m.o.sound.ctl(op, rate, ch); },
       host_snd_write: (p, n) => { p >>>= 0; return m.o.sound ? m.o.sound.write(m.u8.slice(p, p + n)) : n; },
@@ -191,14 +199,32 @@ class Machine {
     }
   }
 
+  // ---- a machine that is saved ----------------------------------------------
+  // -> { state, data }: numbers for JSON, and a generator of the bytes that make up memory.  To be used while host_save() waits.
+  image(map, pages) {
+    const { u8, u32 } = this, runs = []; let n = 0;
+    for (let p = 0, from = -1; p <= pages; p++) {
+      let use = p < pages && !(u8[map + (p >> 3)] >> (p & 7) & 1);
+      if (use) { let i = p * 1024; const e = i + 1024; while (i < e && !u32[i]) i++; use = i < e; }
+      if (use && from < 0) from = p; else if (!use && from >= 0) { runs.push(from, p - from); n += p - from; from = -1; }
+    }
+    const state = { bytes: this.bytes, now: performance.now() + this.past, table: this.table.length, sizes: this.sizes, runs, used: n * 4096 };
+    return { state, *data() { for (let i = 0; i < runs.length; i += 2) for (let a = runs[i] * 4096, e = a + runs[i + 1] * 4096; a < e; a += 1 << 20) yield u8.slice(a, Math.min(e, a + (1 << 20))); } };
+  }
+  // the other way: state as above, data an async iterable of byte arrays
+  async load(module, state, data) {
+    await this.link(module); const { u8 } = this, { runs } = state; u8.fill(0, 0, Math.min(this.bytes, 64 << 20)); let r = 0, a = runs[0] * 4096, e = a + runs[1] * 4096;
+    for await (const b of data) for (let i = 0; i < b.length;) {
+      if (a === e) { r += 2; if (r >= runs.length) throw new Error('there is more in it than there should be'); a = runs[r] * 4096; e = a + runs[r + 1] * 4096; }
+      const n = Math.min(b.length - i, e - a); u8.set(b.subarray(i, i + n), a); a += n; i += n;
+    }
+    if (a !== e || r + 2 !== runs.length) throw new Error('it ends too early');
+    if (state.table > this.table.length) this.table.grow(state.table - this.table.length); this.sizes = state.sizes;
+  }
+  resume(state) { this.past = state.now - performance.now(); WebAssembly.promising(this.x.wasm_resume)().catch(this.fail); }
+
   async boot(module, cmdline, initrd) {
-    const inst = await WebAssembly.instantiate(module, this.imports());
-    const x = this.x = inst.exports || inst.instance.exports;
-    this.table = x.table;
-    this.jitImports = { e: { m: this.memory, t: this.table } };
-    for (const k in x) if (k.startsWith('x86_jh_')) this.jitImports.e[k.slice(7)] = x[k];
-    this.pendingPtr = x.wasm_irq_pending_ptr();
-    const bi = x.wasm_boot_info(), u32 = this.u32;
+    await this.link(module); const x = this.x, bi = x.wasm_boot_info(), u32 = this.u32;
     u32[bi >> 2] = this.bytes;
     if (initrd) {
       const at = Math.floor((this.bytes - initrd.length - 4096) / 4096) * 4096;
@@ -208,10 +234,18 @@ class Machine {
     this.u8.set(this.enc.encode(cmdline.slice(0, 2000) + '\0'), bi + 12);
     this.sizes.forEach((s, port) => this.resize(port, s[0], s[1]));
     this.conq.forEach((q, port) => this.pumpConsole(port));
-    const fail = e => { this.halted = true; (this.o.crash || console.error)(e); };
+    WebAssembly.promising(x.wasm_boot)().catch(this.fail);
+  }
+  async link(module) {
+    const inst = await WebAssembly.instantiate(module, this.imports());
+    const x = this.x = inst.exports || inst.instance.exports;
+    this.table = x.table;
+    this.jitImports = { e: { m: this.memory, t: this.table } };
+    for (const k in x) if (k.startsWith('x86_jh_')) this.jitImports.e[k.slice(7)] = x[k];
+    this.pendingPtr = x.wasm_irq_pending_ptr();
+    const fail = this.fail = e => { this.halted = true; (this.o.crash || console.error)(e); };
     const start = WebAssembly.promising(x.wasm_task_start);
     this.startTask = () => { start().catch(fail); };
-    WebAssembly.promising(x.wasm_boot)().catch(fail);
   }
 }
 

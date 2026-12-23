@@ -1,8 +1,8 @@
 REGEDIT4
 
-; no 3D hardware: let Direct3D draw without it where that is possible
+; one processor: a thread of its own for drawing only costs time
 [HKEY_CURRENT_USER\Software\Wine\Direct3D]
-"renderer"="no3d"
+"csmt"=dword:00000000
 
 ; the window manager of the desktop draws the frames
 [HKEY_CURRENT_USER\Software\Wine\X11 Driver]

@@ -1997,6 +1997,16 @@ void x86_jc_replace(struct x86_cpu *c, u64 rip, u32 fn, u32 entry)
 	}
 }
 
+/* Throw all translations away: a loaded machine has none of them. */
+void x86_forget_code(u32 pages)
+{
+	u32 k;
+
+	for (k = 0; k < pages; k++)
+		if (x86_code_map[k])
+			x86_code_flush_page(k);
+}
+
 void x86_code_flush_page(u64 pfn)
 {
 	struct x86_codepage *cp = (void *)(unsigned long)x86_code_map[pfn];

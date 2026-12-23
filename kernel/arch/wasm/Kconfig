@@ -25,7 +25,6 @@ config WASM
 	select HAVE_SYSCALL_TRACEPOINTS
 	select LOCK_MM_AND_FIND_VMA
 	select MODULES_USE_ELF_RELA
-	select NO_DMA
 	select NO_IOPORT_MAP
 	select THREAD_INFO_IN_TASK
 	select TTY
@@ -87,6 +86,11 @@ config WASM_INPUT
 	bool "Host keyboard and pointer"
 	default y
 	depends on INPUT
+config WASM_GPU
+	bool "Virtual graphics card"
+	default y
+	depends on DRM
+	select VIRTIO
 config WASM_SOUND
 	bool "Host audio"
 	default y

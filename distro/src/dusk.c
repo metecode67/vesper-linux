@@ -43,12 +43,21 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <wayland-server-core.h>
 #include <wlr/backend/headless.h>
 #include <wlr/interfaces/wlr_keyboard.h>
 #include <wlr/types/wlr_buffer.h>
+#include <wlr/types/wlr_linux_dmabuf_v1.h>
+#include <wlr/render/dmabuf.h>
+#include <wlr/render/drm_format_set.h>
+#include <xf86drm.h>
+#include <virtgpu_drm.h>
+#include <sys/stat.h>
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_cursor_shape_v1.h>
 #include <wlr/types/wlr_data_control_v1.h>
@@ -80,6 +89,9 @@ struct win_put { uint32_t surface, format, stride; int32_t x, y; uint32_t w, h, 
 struct win_size { uint32_t surface, w, h; };
 #define HOSTWIN_PUT _IOW('V', 1, struct win_put)
 #define HOSTWIN_SIZE _IOW('V', 2, struct win_size)
+struct win_res { uint32_t surface, resource, opaque; };
+#define HOSTWIN_RES _IOW('V', 3, struct win_res)
+static int gpu = -1;				/* the graphics card, if there is one */
 #define MAX_MSG 65000
 
 struct listener { struct wl_listener l; void *of; };
@@ -125,6 +137,8 @@ static struct wlr_seat *seat;
 static struct wlr_keyboard keyboard;
 static struct xkb_context *xkb;
 static struct wlr_xwayland *xwl;
+static struct wl_event_source *warm;
+static bool warmed;
 static struct wlr_server_decoration_manager *kde;
 static struct wlr_pointer_constraints_v1 *constraints;
 static struct wlr_pointer_constraint_v1 *constraint;
@@ -350,6 +364,50 @@ static void send_pointer(void)
 	send_out();
 }
 
+/* A buffer on the graphics card: the page has it already, and only needs to know which it is. */
+static bool take_resource(struct pic *p, struct wlr_buffer *b)
+{
+	struct wlr_dmabuf_attributes a;
+	struct drm_virtgpu_resource_info info = { 0 };
+	struct win_res r = { p->id };
+
+	if (gpu < 0 || !wlr_buffer_get_dmabuf(b, &a) || drmPrimeFDToHandle(gpu, a.fd[0], &info.bo_handle))
+		return false;
+	if (!drmIoctl(gpu, DRM_IOCTL_VIRTGPU_RESOURCE_INFO, &info)) {
+		if (b->width != p->w || b->height != p->h) {
+			struct win_size z = { p->id, p->w = b->width, p->h = b->height };
+
+			ioctl(host, HOSTWIN_SIZE, &z);
+		}
+		r.resource = info.res_handle;
+		r.opaque = a.format == DRM_FORMAT_XRGB8888 || a.format == DRM_FORMAT_XBGR8888;
+		ioctl(host, HOSTWIN_RES, &r);
+	}
+	drmCloseBufferHandle(gpu, info.bo_handle);
+	return true;
+}
+static void offer_gpu(void)
+{
+	static const uint32_t formats[] = { DRM_FORMAT_ARGB8888, DRM_FORMAT_XRGB8888, DRM_FORMAT_ABGR8888, DRM_FORMAT_XBGR8888 };
+	struct wlr_linux_dmabuf_feedback_v1 fb = { 0 };
+	struct wlr_linux_dmabuf_feedback_v1_tranche *t;
+	struct stat st;
+	int i;
+
+	gpu = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
+	if (gpu < 0 || fstat(gpu, &st))
+		return;
+	fb.main_device = st.st_rdev;
+	t = wlr_linux_dmabuf_feedback_add_tranche(&fb);
+	t->target_device = st.st_rdev;
+	for (i = 0; i < 4; i++) {
+		wlr_drm_format_set_add(&t->formats, formats[i], DRM_FORMAT_MOD_INVALID);
+		wlr_drm_format_set_add(&t->formats, formats[i], DRM_FORMAT_MOD_LINEAR);
+	}
+	wlr_linux_dmabuf_v1_create(display, 4, &fb);
+	wlr_linux_dmabuf_feedback_v1_finish(&fb);
+}
+
 /* The buffer goes back to the program right after this. */
 static void take_picture(struct pic *p)
 {
@@ -363,6 +421,8 @@ static void take_picture(struct pic *p)
 	int n, i;
 
 	if (!(s->current.committed & WLR_SURFACE_STATE_BUFFER) || !b)
+		return;
+	if (take_resource(p, b))
 		return;
 	if (!wlr_buffer_begin_data_ptr_access(b, WLR_BUFFER_DATA_PTR_ACCESS_READ, &data, &format, &stride))
 		return;
@@ -1345,6 +1405,8 @@ static void message(char *m, size_t n)
 	m[n] = 0;
 	switch (m[0]) {
 	case 'o':
+		if (warm)		/* the page is there and will be busy for a moment */
+			wl_event_source_timer_update(warm, 2500);
 		if (sscanf(m + 1, "%d %d %lf %60s %60s", &i[0], &i[1], &p[0], a, b) >= 3) {
 			set_screen(i[0], i[1], p[0]);
 			set_layout(a, b);
@@ -1475,13 +1537,40 @@ static void on_activate(struct wl_listener *l, void *data)
 static void on_xready(struct wl_listener *l, void *data)
 {
 	struct wlr_box b = { 0, 0, screen_w, screen_h };
+	pid_t pid = 0;
 
 	wlr_xwayland_set_seat(xwl, seat);
 	wlr_xwayland_set_workareas(xwl, &b, 1);
+	/* Whoever used Wine before will do so again: what it needs in the background can start now, too. */
+	if (warmed && !access("/root/.wine/.used", F_OK) && !(pid = fork())) {
+		if (fork())		/* whose child it is then does not matter to us */
+			_exit(0);
+		setsid();
+		execl("/bin/sh", "sh", "-c", "sleep 3; exec wine --warm", (char *)0);
+		_exit(1);
+	}
+	if (pid > 0)
+		waitpid(pid, NULL, 0);
+	warmed = false;
 }
 static int on_signal(int sig, void *data)
 {
 	wl_display_terminate(display);
+	return 0;
+}
+
+/* A program knocks and goes away again: that starts Xwayland. */
+static int on_warm(void *data)
+{
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+
+	snprintf(a.sun_path, sizeof(a.sun_path), "/tmp/.X11-unix/X%s", xwl->display_name + 1);
+	connect(fd, (struct sockaddr *)&a, sizeof(a));
+	close(fd);
+	wl_event_source_remove(warm);
+	warm = NULL;
+	warmed = true;
 	return 0;
 }
 
@@ -1519,6 +1608,7 @@ int main(int argc, char **argv)
 	HEAR(compositor->events.new_surface, *h, on_surface, NULL), h++;
 	wlr_subcompositor_create(display);
 	wlr_shm_create(display, 2, formats, 4);
+	offer_gpu();
 	wlr_data_device_manager_create(display);
 	wlr_primary_selection_v1_device_manager_create(display);
 	wlr_data_control_manager_v1_create(display);
@@ -1563,8 +1653,17 @@ int main(int argc, char **argv)
 		HEAR(xwl->events.ready, *h, on_xready, NULL), h++;
 		wlr_log(WLR_INFO, "X11 is %s", xwl->display_name);
 	}
+	/*
+	 * Xwayland takes two seconds to start, most of it for OpenGL.  So it does that before the first program wants it, and does
+	 * not end after the last one.
+	 */
+	if (xwl && sysconf(_SC_PHYS_PAGES) / 256 > 700) {
+		xwl->server->options.terminate_delay = 1000000;		/* the most it can count in milliseconds: eleven days */
+		warm = wl_event_loop_add_timer(loop, on_warm, NULL);
+	}
 	/* for Xwayland, which asks for libraries of a graphics card that is not there */
-	setenv("LD_LIBRARY_PATH", "/usr/lib/vesper/nogpu", 1);
+	if (gpu < 0)			/* else the real ones */
+		setenv("LD_LIBRARY_PATH", "/usr/lib/vesper/nogpu", 1);
 	wl_event_loop_add_fd(loop, host, WL_EVENT_READABLE, from_page, NULL);
 	say("r");
 	wl_display_run(display);

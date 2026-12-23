@@ -216,6 +216,7 @@ static inline void x86_set_eflags(struct x86_cpu *c, u64 fl)
 void x86_fxsave(struct x86_fpu *f, void *buf512);
 void x86_fxrstor(struct x86_fpu *f, const void *buf512);
 void x86_fpu_init_state(struct x86_fpu *f);
+void x86_forget_code(u32 pages);
 void x86_code_flush_page(u64 pfn);	/* drop translations of one page */
 bool x86_code_write(struct x86_cpu *c, u64 pfn, u32 off);	/* c->wlen bytes; true: watch the next write, too */
 void x86_tlb_clear(struct x86_cpu *c);

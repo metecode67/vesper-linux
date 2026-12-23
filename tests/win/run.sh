@@ -4,7 +4,7 @@
 cd "$(dirname "$0")/../.."; T=${T:-60}; O=$(mktemp -d); trap 'rm -rf $O' EXIT; mkdir $O/d
 for a in i686:32 x86_64:64; do ${a%:*}-w64-mingw32-g++ -O2 -msse2 -static -s -o $O/d/wintest${a#*:}.exe tests/win/wintest.cpp -lws2_32 -lgdi32 || exit; done
 tools/hostrun mksquashfs $O/d $O/d.sqfs -comp zstd -noappend -quiet -no-progress
-T=$T ./run.sh -m 1024 -i build/initrd.cpio -d build/root.sqfs -d $O/d.sqfs -a 'vesper.ram quiet' --ps '❯' \
+T=$T ./run.sh -m 1024 -i build/initrd.cpio -d ${ROOT:-build/root.sqfs} -d $O/d.sqfs -a 'vesper.ram quiet' --ps '❯' \
   --in 'mount -r /dev/vdb /mnt; for b in 32 64; do echo "<$b"; wine /mnt/wintest$b.exe | cat; echo ">$b"; done\npoweroff -f' 2> $O/err | tr -d '\r' > $O/out; [ ${PIPESTATUS[0]} = 0 ] || { cat $O/err; exit 1; }
 r=0
 for b in 32 64; do

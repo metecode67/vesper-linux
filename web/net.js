@@ -94,11 +94,13 @@ class Network {
   constructor(opts) {
     this.o = opts; this.conns = new Map(); this.names = new Map(); this.byName = new Map(); this.nextIp = 0xc6120001;
     this.out = []; this.guestMac = [255, 255, 255, 255, 255, 255]; this.id = 1; this.sport = 40000; this.tx = 0; this.rx = 0;
-    this.certs = new Map();
+    this.certs = new Map(); if (opts.saved) { const { names, byName, nextIp, guestMac } = opts.saved; Object.assign(this, { names, byName, nextIp, guestMac }); }
     if (opts.relay) this.openRelay(opts.relay);
-    else this.tls = typeof crypto !== 'undefined' && crypto.subtle ? makeCA().catch(e => { this.log('tls: ' + e.message); return null; }) : Promise.resolve(null);
+    else this.tls = typeof crypto !== 'undefined' && crypto.subtle ? (opts.saved && opts.saved.ca ? loadCA(opts.saved.ca) : makeCA()).catch(e => { this.log('tls: ' + e.message); return null; }) : Promise.resolve(null);
   }
   log(s) { this.o.log && this.o.log(s); }
+  // for a saved machine: its connections end, but the addresses that its programs know stay good
+  async save() { const ca = this.tls && await this.tls; return { ca: ca ? await saveCA(ca) : null, names: this.names, byName: this.byName, nextIp: this.nextIp, guestMac: this.guestMac }; }
   caPem() { return this.tls ? this.tls.then(ca => ca && ca.pem) : Promise.resolve(null); }
 
   openRelay(url) {
@@ -338,7 +340,7 @@ class Network {
     }
     if (!res) {
       this.log(`${r.method} ${urls[0]}: ${err && err.message}`);
-      return say(502, 'Bad Gateway', this.o.nonet ? `Vesper: ${this.o.nonet}\n` : `Vesper: the browser could not fetch ${urls[0]}\n(${err && err.message})\n\nEither the site is down or it does not let web pages read it (no CORS header).\nA relay or a CORS proxy, see Settings > Network in the page, gets around that.\n`);
+      return say(502, 'Bad Gateway', `Vesper: the browser could not fetch ${urls[0]}\n(${err && err.message})\n\nEither the site is down or it does not let web pages read it (no CORS header).\nA relay or a CORS proxy, see Settings > Network in the page, gets around that.\n`);
     }
     // The body arrives unpacked, but Content-Length counts the packed bytes, and
     // for other origins Content-Encoding, which would tell, is hidden.  So that
@@ -403,6 +405,7 @@ class Network {
 
 if (typeof module !== 'undefined') {
   const t = require('./tls.js');
-  globalThis.makeCA = t.makeCA; globalThis.TlsServer = t.TlsServer;
+  try { t.useChaCha(require('fs').readFileSync(__dirname + '/../build/chacha.wasm')); } catch { /* AES, then */ }
+  Object.assign(globalThis, t);
   module.exports = { Network };
 }

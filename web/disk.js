@@ -1,11 +1,19 @@
 // The disks of the machine.  rw() gives true or false, or a promise of that when the machine has to wait for the browser.
+// The read-only one, which comes in pieces of STEP bytes: read(i) gives one, or a promise of it.  Starting takes a small part of them.
 class RomDisk {
-  constructor(data) { this.parts = Array.isArray(data) ? data : [data]; this.each = this.parts[0].length; this.size = this.parts.reduce((n, p) => n + p.length, 0) & ~511; this.readonly = true; }
-  rw(wr, off, b) {
-    if (wr) return false;
-    for (let p = 0; p < b.length;) { const i = Math.floor((off + p) / this.each), o = off + p - i * this.each, s = this.parts[i].subarray(o, o + b.length - p); b.set(s, p); p += s.length; }
-    return true;
+  static STEP = 7 << 16; static MOST = 96;       // 458752 bytes are 2^19 characters of text7
+  constructor({ size, read }) { Object.assign(this, { size: size & ~511, read, readonly: true, parts: new Map(), coming: new Map(), last: -1 }); }
+  part(i) {
+    const c = this.coming.get(i); if (c) return c;
+    const p = Promise.resolve(this.read(i)).then(b => { this.coming.delete(i); this.parts.set(i, b); if (this.parts.size > RomDisk.MOST) this.parts.delete(this.parts.keys().next().value); return b; }, e => { this.coming.delete(i); throw e; });
+    this.coming.set(i, p); return p;
   }
+  rw(wr, off, b) {
+    if (wr) return false; const S = RomDisk.STEP, from = Math.floor(off / S), to = Math.floor((off + b.length - 1) / S);
+    for (let i = from; i <= to; i++) if (!this.parts.has(i)) return Promise.all(Array.from({ length: to - from + 1 }, (_, k) => this.parts.get(from + k) || this.part(from + k))).then(l => { this.fill(l, from, off, b); return true; });
+    const l = []; for (let i = from; i <= to; i++) { const d = this.parts.get(i); l.push(d); if (i !== this.last) { this.parts.delete(i); this.parts.set(i, d); } } this.last = to; this.fill(l, from, off, b); return true;
+  }
+  fill(l, from, off, b) { const S = RomDisk.STEP; for (let p = 0; p < b.length;) { const i = Math.floor((off + p) / S), o = off + p - i * S, s = l[i - from].subarray(o, o + b.length - p); b.set(s, p); p += s.length; } }
 }
 const isZero = (b, i, e) => { while (i < e && !b[i]) i++; return i >= e; };
 /*
@@ -117,6 +125,7 @@ class KeptDisk {
   after() { this.onstored(); const l = this.waiting; this.waiting = []; for (const f of l) f(true); }
   async finish() { this.closing = true; while (this.store && !this.gone && !this.bad && !this.hold && (this.dirty.size || this.busy)) await this.save(); this.closing = false; }
   async freeze() { await this.finish(); if (!this.hold) this.hold = 'copy'; }       // what is stored stays as it is, until settle()
+  unstored() { return (this.store ? [...this.dirty, ...this.sending] : [...this.cache.keys()]).map(i => [i, this.cache.has(i) ? this.cache.get(i).slice() : null]); }      // what a copy needs besides the store
   settle() { this.hold = null; this.after(); return this.save(); }
 }
 if (typeof module !== 'undefined') module.exports = { RomDisk, KeptDisk };

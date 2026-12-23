@@ -661,6 +661,82 @@ static void one_app(const char *dir, const char *file)
 		if (i != 9 && i != 10)
 			field(v[i]);
 }
+/* the whole of a small file in /proc */
+static int slurp(const char *path, char *b, int max)
+{
+	int f = open(path, O_RDONLY | O_CLOEXEC), n = f < 0 ? -1 : read(f, b, max - 1);
+
+	if (f >= 0)
+		close(f);
+	b[n < 0 ? 0 : n] = 0;
+	return n;
+}
+/*
+ * What the system monitor shows.  First a line of numbers: seconds since the start, memory in all and available, swap
+ * in all and free (kB).  Then for every program: PID PPID STATE TICKS NICE THREADS KB, its name, its command line.
+ */
+static void procs(void)
+{
+	static const char *const keys[] = { "MemTotal:", "MemAvailable:", "SwapTotal:", "SwapFree:" };
+	char path[300], b[4096], cmd[400], line[600], *p, *e;
+	DIR *d = opendir("/proc");
+	struct dirent *q;
+	int i, n, len;
+
+	head('d');
+	slurp("/proc/uptime", b, sizeof(b));
+	n = sprintf(line, "%ld", strtol(b, NULL, 10));
+	slurp("/proc/meminfo", b, sizeof(b));
+	for (i = 0; i < 4; i++) {
+		p = strstr(b, keys[i]);
+		n += sprintf(line + n, " %ld", p ? strtol(p + strlen(keys[i]), NULL, 10) : 0);
+	}
+	put(line, n + 1);
+	while (d && (q = readdir(d))) {
+		long ticks = 0, nice = 0, threads = 0, size, res = 0, shared = 0;
+		int ppid = 0;
+		char state = '?';
+
+		if (!isdigit(q->d_name[0]))
+			continue;
+		snprintf(path, sizeof(path), "/proc/%s/cmdline", q->d_name);
+		len = slurp(path, cmd, sizeof(cmd));
+		if (len <= 0)			/* a thread of the kernel, or gone */
+			continue;
+		for (i = 0; i < len; i++)
+			if (!cmd[i])
+				cmd[i] = ' ';
+		while (len && cmd[len - 1] == ' ')
+			cmd[--len] = 0;
+		snprintf(path, sizeof(path), "/proc/%s/stat", q->d_name);
+		if (slurp(path, b, sizeof(b)) <= 0 || !(p = strchr(b, '(')) || !(e = strrchr(b, ')')))
+			continue;
+		*e = 0;
+		for (i = 3, e = strtok(e + 2, " "); e; e = strtok(NULL, " "), i++)
+			switch (i) {
+			case 3: state = *e; break;
+			case 4: ppid = atoi(e); break;
+			case 14: case 15: ticks += atol(e); break;
+			case 19: nice = atol(e); break;
+			case 20: threads = atol(e); break;
+			}
+		n = snprintf(line, 100, "%s %d %c %ld %ld %ld ", q->d_name, ppid, state, ticks, nice, threads);
+		snprintf(line + 100, 100, "%s", p + 1);
+		snprintf(path, sizeof(path), "/proc/%s/statm", q->d_name);
+		slurp(path, b, sizeof(b));
+		sscanf(b, "%ld %ld %ld", &size, &res, &shared);
+		n += sprintf(line + n, "%ld", (res - shared) * 4);
+		if (n_out + n + strlen(line + 100) + len + 3 > PART)
+			flush_part();
+		put(line, n + 1);
+		field(line + 100);
+		field(cmd);
+	}
+	if (d)
+		closedir(d);
+	flush_part();
+	reply('e', "");
+}
 static const char *const app_dirs[] = { "/root/.local/share", "/usr/local/share", "/usr/share", "/nix/profile/share", "/root/.nix-profile/share" };
 static void apps(void)
 {
@@ -773,6 +849,13 @@ static void handle(char *m, size_t n)
 			fail(a[2]);
 		else
 			reply('e', "%llu %llu", (unsigned long long)s.f_bavail * s.f_frsize, (unsigned long long)s.f_blocks * s.f_frsize);
+	} else if (IS("procs", 0)) {
+		procs();
+	} else if (IS("end", 2)) {
+		if (kill(atoi(a[2]), atoi(a[3])))
+			fail(a[2]);
+		else
+			reply('e', "");
 	} else if (IS("apps", 0)) {
 		apps();
 	} else if (IS("icon", 1)) {

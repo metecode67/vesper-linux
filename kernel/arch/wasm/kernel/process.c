@@ -40,6 +40,9 @@ void WASM_EXPORT(wasm_task_start)(void)
 	struct task_struct *t = current;
 
 	wasm_set_sp((unsigned long)task_pt_regs(t) - 64);
+	if (unlikely(t->thread.started))
+		wasm_task_again(t, switch_last);
+	t->thread.started = 1;
 	schedule_tail(switch_last);
 	if (t->thread.kfn) {
 		int (*fn)(void *) = t->thread.kfn;
@@ -56,7 +59,7 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	struct pt_regs *childregs = task_pt_regs(p);
 
 	p->thread.sp = 0;
-	p->thread.started = 0;
+	p->thread.started = p->thread.again = p->thread.keep_stack = 0;
 	if (args->fn) {
 		memset(childregs, 0, sizeof(*childregs));
 		p->thread.kfn = args->fn;

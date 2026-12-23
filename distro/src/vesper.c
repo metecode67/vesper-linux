@@ -16,6 +16,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/kd.h>
+#include <linux/random.h>
 #include <linux/reboot.h>
 #include <linux/vt.h>
 #include <poll.h>
@@ -38,6 +39,7 @@
 #include <unistd.h>
 
 #define RUN "/run/vesper"
+#define HOSTCTL_SAVE _IO('V', 4)
 #define SOCK RUN "/init.sock"
 #define SERVICES "/etc/vesper/services"
 #define DISABLED "/etc/vesper/disabled"
@@ -876,6 +878,21 @@ static void message(char *m, size_t n)
 		}
 		break;
 	case 'P': put(RUN "/clipboard", m + 1); break;
+	case 'Z':		/* save the running machine: without what can be read from the disks again */
+		if (!fork()) {
+			sync();
+			put("/proc/sys/vm/drop_caches", "3");
+			if ((i = open("/dev/hostctl", O_WRONLY | O_CLOEXEC)) >= 0)
+				ioctl(i, HOSTCTL_SAVE);
+			_exit(0);
+		}
+		break;
+	case 'Y':		/* the machine was loaded: random numbers must not come twice */
+		if ((i = open("/dev/urandom", O_RDWR | O_CLOEXEC)) >= 0) {
+			ioctl(i, RNDRESEEDCRNG);
+			close(i);
+		}
+		break;
 	case 'S':
 		if (!fork()) {
 			sync();

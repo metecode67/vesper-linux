@@ -28,6 +28,8 @@ struct thread_struct {
 	int		(*kfn)(void *);
 	void		*karg;
 	u8		started;	/* has its own wasm stack already */
+	u8		again;		/* in a loaded machine: on its first way to user mode, see state.c */
+	u8		keep_stack;	/* something on the stack is linked from elsewhere */
 	struct x86_fpu_state fpu;
 };
 #define INIT_THREAD { .started = 1, }

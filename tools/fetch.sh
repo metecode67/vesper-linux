@@ -1,7 +1,7 @@
 #!/bin/sh
 # fetch.sh: everything that is not written here, into build/dl (checked), and unpack it
 set -eu
-cd "$(dirname "$0")/.."; T=$PWD/tools; mkdir -p build/dl/npm build/dl/doom build/dl/nix build/dl/wl build/dl/apk build/dl/idx; cd build/dl
+cd "$(dirname "$0")/.."; T=$PWD/tools; mkdir -p build/dl/npm build/dl/doom build/dl/nix build/dl/wl build/dl/apk build/dl/idx build/dl/mesa; cd build/dl
 get() { # SHA256 FILE URL
   [ -f "$2" ] || { echo "  $2"; curl -fsSL --retry 3 -o "$2.part" "$3"; mv "$2.part" "$2"; }
   echo "$1  $2" | sha256sum -c --quiet
@@ -15,9 +15,13 @@ xterm 26003b4517a132b64e4ff228fd88a5fda3fff5e606c76093f6dcff772e9ecec0 addon-fit
 xterm b665667792f916873fe946ba98cc98a1a742af08e163fb66e1c0809c120ca42e addon-unicode11 0.9.0
 xterm bf463cfff1af4bb1903509830c62ed06bcd0589039f15ea5fba71d7bae5a86da addon-web-links 0.12.0
 xterm b51c9ca08dfd1b35e1f1b833334497a9a8412110569b26e03cb6e1ab7341fb61 addon-webgl 0.19.0
+xterm f9a290923dc9c6178446e3fc082c29812a7096a1664fd7bf904022c141c5bbfb addon-serialize 0.14.0
 
 # wlroots, the library under the desktop's compositor
 get 80c567d2ed4efb2cfa6b077f22c7a710d9c78ba4e185a75e8694001114af0733 wl/wlroots-0.20.2.tar.gz https://gitlab.freedesktop.org/wlroots/wlroots/-/releases/0.20.2/downloads/wlroots-0.20.2.tar.gz
+
+# Mesa: OpenGL
+get a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d mesa/mesa-26.3.2.tar.xz https://archive.mesa3d.org/mesa-26.3.2.tar.xz
 
 # DOOM: doomgeneric (GPL) and the shareware episode, unchanged
 D=https://raw.githubusercontent.com/ozkl/doomgeneric/e257a09527062bfb986b6e5e0780839b6cbd5b71

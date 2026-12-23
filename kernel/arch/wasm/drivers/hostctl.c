@@ -111,6 +111,9 @@ struct win_put {
 struct win_size { u32 surface, w, h; };
 #define HOSTWIN_PUT _IOW('V', 1, struct win_put)
 #define HOSTWIN_SIZE _IOW('V', 2, struct win_size)
+struct win_res { u32 surface, resource, opaque; };
+#define HOSTWIN_RES _IOW('V', 3, struct win_res)
+#define HOSTCTL_SAVE _IO('V', 4)	/* save the running machine, soon */
 void win_convert(u32 *dst, const u32 *src, u32 n, u32 format);
 
 #define STAGE (1 << 20)
@@ -118,16 +121,27 @@ static long win_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 {
 	static u32 *stage, *line;
 	struct win_size z;
+	struct win_res c;
 	struct win_put p;
 	u32 rows, y, k;
 	long ret = 0;
 
+	if (cmd == HOSTCTL_SAVE && chan_of(f) == &chan[0]) {
+		wasm_save_state();
+		return 0;
+	}
 	if (chan_of(f) != &chan[1])
 		return -ENOTTY;
 	if (cmd == HOSTWIN_SIZE) {
 		if (copy_from_user(&z, (void __user *)arg, sizeof(z)))
 			return -EFAULT;
 		host_win_size(z.surface, z.w, z.h);
+		return 0;
+	}
+	if (cmd == HOSTWIN_RES) {
+		if (copy_from_user(&c, (void __user *)arg, sizeof(c)))
+			return -EFAULT;
+		host_win_res(c.surface, c.resource, c.opaque);
 		return 0;
 	}
 	if (cmd != HOSTWIN_PUT)

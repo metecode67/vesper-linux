@@ -7,10 +7,10 @@ PACKAGES="
  python3 python3-pycache-pyc0 py3-pip py3-pip-pyc lua5.4 quickjs sqlite tcc tcc-dev musl-dev make nasm binutils
  alsa-lib alsa-utils mpg123
  figlet sl cmatrix nethack
- xwayland wayland-libs-server libxkbcommon xcb-util-wm xkeyboard-config xprop xset xrdb xterm foot xclock xeyes dillo font-dejavu font-terminus
+ mesa-utils xwayland wayland-libs-server libxkbcommon xcb-util-wm xkeyboard-config xprop xset xrdb xterm foot xclock xeyes dillo font-dejavu font-terminus
 "
 WINE_LIBS="libxcursor libxcomposite libxxf86vm gnutls"
 JAVA_LIBS="freetype giflib libjpeg-turbo lcms2 libpng libxtst libxi libxrender"
-SKIP="mesa mesa-gl mesa-egl mesa-gbm mesa-glapi mesa-dri-gallium llvm21-libs llvm20-libs spirv-tools eudev-openrc xkeyboard-config-doc
+SKIP="mesa mesa-gl mesa-gles mesa-egl mesa-gbm mesa-glapi mesa-dri-gallium llvm21-libs llvm20-libs spirv-tools eudev-openrc xkeyboard-config-doc
  perl icu-libs alsa-ucm-conf alsa-topology-conf hwdata-pci font-misc-misc font-liberation fftw-single-libs shared-mime-info
  util-macros mkfontscale pyc icu-data-en"

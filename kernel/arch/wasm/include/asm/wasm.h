@@ -10,6 +10,8 @@
 
 #include <linux/types.h>
 
+struct task_struct;
+
 #define WASM_IMPORT(n) __attribute__((import_module("env"), import_name(#n))) n
 #define WASM_EXPORT(n) __attribute__((export_name(#n), used)) n
 #define A32(p) ((u32)(unsigned long)(p))
@@ -46,9 +48,15 @@ void WASM_IMPORT(host_net_tx)(u32 buf, u32 len);
 void WASM_IMPORT(host_ctl)(u32 channel, u32 buf, u32 len);
 void WASM_IMPORT(host_win_size)(u32 surface, u32 w, u32 h);	/* 0, 0: it is gone */
 void WASM_IMPORT(host_win_put)(u32 surface, s32 x, s32 y, u32 w, u32 h, u32 buf);
+void WASM_IMPORT(host_win_res)(u32 surface, u32 resource, u32 opaque);	/* the picture is a resource of the graphics card */
 
 /* framebuffer */
 void WASM_IMPORT(host_fb_setup)(u32 base, u32 w, u32 h, u32 stride);
+
+/* graphics card (see drivers/gpu.c): virtio rings in guest memory; notify works a queue off, WIRQ_GPU follows */
+u32 WASM_IMPORT(host_gpu_capsets)(void);	/* 0: there is none */
+void WASM_IMPORT(host_gpu_queue)(u32 queue, u32 size, u32 desc, u32 avail, u32 used);	/* queue ~0: reset */
+void WASM_IMPORT(host_gpu_notify)(u32 queue);
 
 /* sound */
 void WASM_IMPORT(host_snd_ctl)(u32 op, u32 rate, u32 channels);
@@ -59,6 +67,14 @@ u32 WASM_IMPORT(host_jit_compile)(u32 code, u32 len, u32 slot);
 void WASM_IMPORT(host_jit_free)(u32 slot);
 void WASM_IMPORT(host_jit_retire)(u32 slot);
 
+/*
+ * Saving the machine (see kernel/state.c): the host copies memory, except for the pages in free_map, and returns.  Without a map
+ * there is a reason why it cannot be saved now.  A copy goes on in wasm_resume().
+ */
+void WASM_IMPORT(host_save)(u32 free_map, u32 pages, u32 why, u32 len);
+void wasm_save_state(void);
+void __attribute__((noreturn)) wasm_task_again(struct task_struct *t, struct task_struct *prev);
+
 /* interrupt lines raised by the host */
 enum wasm_irq {
 	WIRQ_TIMER	= 1,
@@ -68,6 +84,7 @@ enum wasm_irq {
 	WIRQ_SOUND	= 5,
 	WIRQ_CTL	= 6,
 	WIRQ_DISK	= 7,
+	WIRQ_GPU	= 8,
 	WIRQ_NR		= 16,
 };
 

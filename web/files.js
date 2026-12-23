@@ -1,4 +1,5 @@
 // The file manager, and the icons on the desktop.  The other half is distro/src/filesd.c.
+const GONE = 'The machine was restarted';
 const fs = {
   n: 0, calls: new Map(), up: false, queue: [], watchers: new Map(),
   // -> { data, text }; more: { onpart, onprogress, id }
@@ -19,7 +20,7 @@ const fs = {
   },
   cancel(id) { this.send('0', 'cancel', id); },
   watch(path, f) { const id = String(++this.n); this.watchers.set(id, { id, path, f }); this.send(id, 'watch', path); return () => { this.watchers.delete(id); this.send('0', 'unwatch', id); }; },
-  reset() { this.up = false; this.queue = []; for (const c of this.calls.values()) c.no(new Error('The machine was restarted')); this.calls.clear(); },
+  reset() { this.up = false; this.queue = []; for (const c of this.calls.values()) c.no(new Error(GONE)); this.calls.clear(); },
   parse(d, i = 0) {
     const f = dec.decode(d).split('\0'), out = [];
     for (; i + 3 <= f.length; i += 3) { const [type, link, mode, size, mtime, user, group] = f[i].split(' '); out.push({ name: f[i + 1], type, link: link === '1' ? f[i + 2] : null, mode: parseInt(mode, 8), size: +size, mtime: +mtime * 1000, user, group }); }
@@ -115,8 +116,8 @@ async function download(paths) {        // to the computer in front of the user
     const st = await fs.stat(...paths);
     if (st.length === 1 && st[0].type === '-') { const parts = []; await fs.call('read', paths[0], 0, 1e15, { onpart: d => parts.push(d.slice()) }); save(baseOf(paths[0]), parts); return; }
     const parts = [], dir = dirOf(paths[0]); toast('Packing…');
-    const r = await fs.call('exec', dir, HOSTED ? `t=$(mktemp -d) && python3 -m zipfile -c $t/z.zip ${paths.map(p => sh(baseOf(p))).join(' ')} && cat $t/z.zip; r=$?; rm -r "$t"; exit $r` : `tar cz ${paths.map(p => sh('./' + baseOf(p))).join(' ')} 2>/dev/null`, { onpart: d => parts.push(d.slice()) }); if (+r.text) throw new Error('Packing failed');
-    save((paths.length === 1 ? baseOf(paths[0]) : baseOf(dir) === '/' ? 'files' : baseOf(dir)) + (HOSTED ? '.zip' : '.tar.gz'), parts);
+    const r = await fs.call('exec', dir, `tar cz ${paths.map(p => sh('./' + baseOf(p))).join(' ')} 2>/dev/null`, { onpart: d => parts.push(d.slice()) }); if (+r.text) throw new Error('Packing failed');
+    save((paths.length === 1 ? baseOf(paths[0]) : baseOf(dir) === '/' ? 'files' : baseOf(dir)) + '.tar.gz', parts);
   })());
 }
 const extractCmd = f => /\.(zip|whl|war|ear)$/i.test(f) ? `unzip -o -q ${sh(f)}` : /\.(tar(\.\w+)?|tgz|txz|tbz|tzst|apk)$/i.test(f) ? `tar xf ${sh(f)}` : { gz: `gunzip -k -f ${sh(f)}`, xz: `unxz -k -f ${sh(f)}`, bz2: `bunzip2 -k -f ${sh(f)}`, zst: `unzstd -q -f ${sh(f)}` }[extOf(f)];
@@ -164,7 +165,12 @@ class FileView {
   constructor(o) {                     // { el, go, changed, desktop }
     Object.assign(this, { path: null, entries: [], sel: new Set(), shown: [], find: '' }, o);
     const b = this.el; b.classList.add('fileview'); b.tabIndex = 0;
-    b.addEventListener('pointerdown', e => this.down(e)); b.addEventListener('dblclick', e => { const i = this.itemOf(e.target); if (i) this.open(i.dataset.n); });
+    b.addEventListener('pointerdown', e => this.down(e)); 
+    // Twice on the same name.  The browser's own dblclick wants the same element, and the list may be drawn anew in between
+    let last = null; b.addEventListener('click', e => {
+      const i = this.itemOf(document.elementFromPoint(e.clientX, e.clientY) || e.target), n = i && i.dataset.n, twice = last && n && last.n === n && e.timeStamp - last.t < 500 && !e.ctrlKey && !e.shiftKey && !e.metaKey;
+      last = twice || !n ? null : { n, t: e.timeStamp }; if (twice) this.open(n);
+    });
     b.addEventListener('contextmenu', e => { e.preventDefault(); const i = this.itemOf(e.target); if (i && !this.sel.has(i.dataset.n)) this.select([i.dataset.n]); else if (!i) this.select([]); this.menu(e.clientX, e.clientY, !!i); });
     b.addEventListener('keydown', e => this.key(e));
     b.addEventListener('dragstart', e => {

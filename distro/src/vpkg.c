@@ -474,8 +474,19 @@ static int fits(struct path *root)
 
 /* -------------------------------------------------------------- unpacking */
 
+/* The kernel can unpack, too, and much faster: see drivers/unpack.c in arch/wasm. */
+struct unpack {
+	uint64_t in, out;
+	uint32_t in_len, out_len, in_used, out_used, done, pad;
+};
+#define UNPACK_START	_IO('U', 1)
+#define UNPACK_RUN	_IOWR('U', 2, struct unpack)
+#define UNPACK_SHA256	_IOR('U', 3, unsigned char[32])
+
 struct in {
 	CURL *c;
+	int kernel;		/* /dev/unpack, or -1 */
+	bool begun;
 	unsigned char *buf, *out;
 	size_t in_n, in_o, in_cap, out_n, out_o;
 	lzma_stream x;
@@ -485,6 +496,7 @@ struct in {
 	int elf_x86, elf_arm;
 	CURLcode res;
 	char kind;
+	struct path *path;
 	double got, *total;
 	const char *what;
 };
@@ -497,14 +509,21 @@ static void bar(bool force)
 	static struct timespec last;
 	struct timespec now;
 	struct winsize w = { .ws_col = 80 };
+	static int page = -1;
 	int len, on;
 
-	if (!isatty(2))
+	if (page < 0)		/* the page's Software window reads this */
+		page = !!getenv("VPKG_PAGE");
+	if (!isatty(2) && !page)
 		return;
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	if (!force && (now.tv_sec - last.tv_sec) * 1000 + (now.tv_nsec - last.tv_nsec) / 1000000 < 80)
 		return;
 	last = now;
+	if (page) {
+		fprintf(stderr, "@ %.0f %.0f\n", all_got, all_file);
+		return;
+	}
 	ioctl(2, TIOCGWINSZ, &w);
 	len = w.ws_col > 100 ? 30 : 16;
 	on = all_file ? all_got / all_file * len : len;
@@ -534,24 +553,35 @@ static size_t feed(char *p, size_t s, size_t n, void *arg)
 	bar(false);
 	return n;
 }
+static void transfers(void)			/* what has come in the meantime, for all of them */
+{
+	int running, left;
+	struct in *whose;
+	CURLMsg *m;
+
+	curl_multi_perform(multi, &running);
+	while ((m = curl_multi_info_read(multi, &left)))
+		if (m->msg == CURLMSG_DONE) {
+			curl_easy_getinfo(m->easy_handle, CURLINFO_PRIVATE, &whose);
+			whose->eof = true;
+			whose->res = m->data.result;
+		}
+}
 static void more(struct in *in)		/* at least one more byte of the archive */
 {
 	in->out_o = in->out_n = 0;
+	if (in->paused && in->in_n - in->in_o < 2 << 20) {
+		in->paused = false;
+		curl_easy_pause(in->c, CURLPAUSE_CONT);
+	}
+	transfers();
 	while (!in->out_n) {
 		if (in->in_o == in->in_n && !in->eof) {
-			int running, left;
-			CURLMsg *m;
-
 			if (in->paused) {
 				in->paused = false;
 				curl_easy_pause(in->c, CURLPAUSE_CONT);
 			}
-			curl_multi_perform(multi, &running);
-			while ((m = curl_multi_info_read(multi, &left)))
-				if (m->msg == CURLMSG_DONE) {
-					in->eof = true;
-					in->res = m->data.result;
-				}
+			transfers();
 			if (in->in_o == in->in_n && !in->eof)
 				curl_multi_poll(multi, NULL, 0, 1000, NULL);
 			continue;
@@ -560,7 +590,26 @@ static void more(struct in *in)		/* at least one more byte of the archive */
 			die("%s: %s", in->what, curl_easy_strerror(in->res));
 		if (in->done)
 			die("%s ends too early", in->what);
-		if (in->kind == 'x') {
+		if (in->kernel >= 0) {
+			struct unpack u = { .in = (uintptr_t)(in->buf + in->in_o), .out = (uintptr_t)in->out, .in_len = in->in_n - in->in_o, .out_len = OUT };
+
+			if (ioctl(in->kernel, UNPACK_RUN, &u)) {
+				if (errno == ENOMEM && !in->begun) {	/* more than the kernel wants to spend */
+					close(in->kernel);
+					in->kernel = -1;
+					continue;
+				}
+				die("%s is damaged (%s)", in->what, strerror(errno));
+			}
+			in->begun |= u.in_used || u.out_used;
+			in->in_o += u.in_used;
+			in->out_n = u.out_used;
+			in->done = u.done;
+			if (!u.in_used && !u.out_used && !u.done && in->eof)
+				die("%s ends too early", in->what);
+			if (u.done && !u.out_used)
+				die("%s ends too early", in->what);
+		} else if (in->kind == 'x') {
 			lzma_ret r;
 
 			in->x.next_in = in->buf + in->in_o; in->x.avail_in = in->in_n - in->in_o;
@@ -590,7 +639,8 @@ static void more(struct in *in)		/* at least one more byte of the archive */
 			in->done = !n && in->eof;
 		}
 	}
-	EVP_DigestUpdate(in->md, in->out, in->out_n);
+	if (in->kernel < 0)
+		EVP_DigestUpdate(in->md, in->out, in->out_n);
 }
 static void get(struct in *in, void *to, size_t n)
 {
@@ -711,53 +761,115 @@ static void node(struct in *in, char *path, size_t at)
 		die("%s: unknown type '%s'", in->what, t);
 	}
 }
+/*
+ * Loading takes no work here, only time, so the next few parts are already on
+ * their way while one is unpacked.  Each may bring 4 MB before it has to wait.
+ */
+#define AHEAD 6
+static struct in *coming[AHEAD];
+static struct in *begin(struct path *p)
+{
+	struct in *in = calloc(1, sizeof(*in));
+	char url[512];
+
+	in->path = p;
+	in->what = p->name;
+	in->c = curl_easy_init();
+	snprintf(url, sizeof(url), "%s/%s", cache, p->url);
+	curl_easy_setopt(in->c, CURLOPT_URL, url);
+	curl_easy_setopt(in->c, CURLOPT_PRIVATE, in);
+	curl_easy_setopt(in->c, CURLOPT_WRITEFUNCTION, feed);
+	curl_easy_setopt(in->c, CURLOPT_WRITEDATA, in);
+	curl_easy_setopt(in->c, CURLOPT_FAILONERROR, 1L);
+	curl_easy_setopt(in->c, CURLOPT_FOLLOWLOCATION, 1L);
+	curl_easy_setopt(in->c, CURLOPT_USERAGENT, "vpkg");
+	curl_easy_setopt(in->c, CURLOPT_BUFFERSIZE, 262144L);
+	curl_multi_add_handle(multi, in->c);
+	return in;
+}
+static void finish(struct in *in)
+{
+	curl_multi_remove_handle(multi, in->c);
+	curl_easy_cleanup(in->c);
+	free(in->buf);
+	free(in);
+}
+/* the next that are missing among n parts, from the last to the first */
+static void load_ahead(struct path **l, int n)
+{
+	for (int i = n - 1, k = 0; i >= 0 && k < AHEAD; i--) {
+		int j, room = -1;
+
+		if (l[i]->here)
+			continue;
+		k++;
+		for (j = 0; j < AHEAD && (!coming[j] || coming[j]->path != l[i]); j++)
+			if (!coming[j])
+				room = j;
+		if (j == AHEAD && room >= 0)
+			coming[room] = begin(l[i]);
+	}
+}
+static void forget_ahead(void)
+{
+	for (int j = 0; j < AHEAD; j++)
+		if (coming[j]) {
+			finish(coming[j]);
+			coming[j] = NULL;
+		}
+}
 static bool unpack(struct path *p)		/* false: made for another processor */
 {
 	static const char digits[] = "0123456789abcdfghijklmnpqrsvwxyz";
-	char tmp[4096], url[512], dst[512], b[64], hex[72];
+	char tmp[4096], dst[512], b[64], hex[72];
 	unsigned char h[32];
-	struct in in = { .what = p->name, .kind = !strcmp(p->comp, "xz") ? 'x' : !strcmp(p->comp, "zstd") ? 'z' : !strcmp(p->comp, "none") ? 'n' : 0 };
+	struct in *in = NULL;
 	int n;
 
-	if (!in.kind)
+	for (n = 0; n < AHEAD; n++)
+		if (coming[n] && coming[n]->path == p) {
+			in = coming[n];
+			coming[n] = NULL;
+		}
+	if (!in)
+		in = begin(p);
+	in->kind = !strcmp(p->comp, "xz") ? 'x' : !strcmp(p->comp, "zstd") ? 'z' : !strcmp(p->comp, "none") ? 'n' : 0;
+	if (!in->kind)
 		die("%s is packed with %s, which vpkg does not know", p->name, p->comp);
 	all_what = p->name + HASH + 1;
 	bar(false);
-	in.out = grow(NULL, OUT);
-	if (in.kind == 'x' && lzma_stream_decoder(&in.x, UINT64_MAX, LZMA_CONCATENATED))
+	in->out = grow(NULL, OUT);
+	in->kernel = in->kind == 'n' ? -1 : open("/dev/unpack", O_RDWR | O_CLOEXEC);
+	if (in->kernel >= 0 && ioctl(in->kernel, UNPACK_START, (unsigned long)in->kind)) {
+		close(in->kernel);
+		in->kernel = -1;
+	}
+	if (in->kind == 'x' && lzma_stream_decoder(&in->x, UINT64_MAX, LZMA_CONCATENATED))
 		die("xz");
-	if (in.kind == 'z')
-		in.z = ZSTD_createDStream();
-	in.md = EVP_MD_CTX_new();
-	EVP_DigestInit(in.md, EVP_sha256());
-	in.c = curl_easy_init();
-	snprintf(url, sizeof(url), "%s/%s", cache, p->url);
-	curl_easy_setopt(in.c, CURLOPT_URL, url);
-	curl_easy_setopt(in.c, CURLOPT_WRITEFUNCTION, feed);
-	curl_easy_setopt(in.c, CURLOPT_WRITEDATA, &in);
-	curl_easy_setopt(in.c, CURLOPT_FAILONERROR, 1L);
-	curl_easy_setopt(in.c, CURLOPT_FOLLOWLOCATION, 1L);
-	curl_easy_setopt(in.c, CURLOPT_USERAGENT, "vpkg");
-	curl_easy_setopt(in.c, CURLOPT_BUFFERSIZE, 262144L);
-	curl_multi_add_handle(multi, in.c);
+	if (in->kind == 'z')
+		in->z = ZSTD_createDStream();
+	in->md = EVP_MD_CTX_new();
+	EVP_DigestInit(in->md, EVP_sha256());
 
 	snprintf(tmp, sizeof(tmp), STORE "/.new-%s", p->hash);
 	remove_tree(tmp);
-	expect(&in, "nix-archive-1");
+	expect(in, "nix-archive-1");
 	n = strlen(tmp);
-	node(&in, tmp, n);
+	node(in, tmp, n);
 	tmp[n] = 0;
-	curl_multi_remove_handle(multi, in.c);
-	curl_easy_cleanup(in.c);
-	if (in.kind == 'x')
-		lzma_end(&in.x);
-	if (in.z)
-		ZSTD_freeDStream(in.z);
-	free(in.buf);
-	free(in.out);
+	if (in->kind == 'x')
+		lzma_end(&in->x);
+	if (in->z)
+		ZSTD_freeDStream(in->z);
+	free(in->out);
 
-	EVP_DigestFinal(in.md, h, NULL);
-	EVP_MD_CTX_free(in.md);
+	EVP_DigestFinal(in->md, h, NULL);
+	if (in->kernel >= 0) {
+		if (ioctl(in->kernel, UNPACK_SHA256, h))
+			die("%s", strerror(errno));
+		close(in->kernel);
+	}
+	EVP_MD_CTX_free(in->md);
 	strcpy(b, "sha256:");
 	for (int i = 51, k = 7; i >= 0; i--) {		/* Nix writes hashes backwards, in base 32 */
 		int bit = i * 5, c = h[bit / 8] >> bit % 8 | (bit / 8 < 31 ? h[bit / 8 + 1] << (8 - bit % 8) : 0);
@@ -772,7 +884,9 @@ static bool unpack(struct path *p)		/* false: made for another processor */
 		remove_tree(tmp);
 		die("%s arrived with the wrong contents (%s, not %s)", p->name, b, p->narhash);
 	}
-	if (in.elf_arm > in.elf_x86) {
+	n = in->elf_arm > in->elf_x86;
+	finish(in);
+	if (n) {
 		remove_tree(tmp);
 		return false;
 	}
@@ -937,8 +1051,12 @@ again:
 		all_file = load;
 		all_got = 0;
 		/* what others need comes first, so that an interruption leaves nothing broken */
-		for (int i = n - 1; i >= 0; i--)
-			if (!l[i]->here && !unpack(l[i])) {
+		for (int i = n - 1; i >= 0; i--) {
+			if (l[i]->here)
+				continue;
+			load_ahead(l, i + 1);
+			if (!unpack(l[i])) {
+				forget_ahead();
 				if (l[i] != p || strlen(k->hashes) < 2 * HASH)
 					die("%s is not for x86_64", l[i]->name);
 				h = strstr(k->hashes, p->hash);
@@ -947,6 +1065,7 @@ again:
 				fprintf(stderr, "\r\033[K");
 				goto again;
 			}
+		}
 		fprintf(stderr, "\r\033[K");
 	}
 	free(l);
@@ -1007,6 +1126,49 @@ static int cmd_install(int argc, char **argv)
 			printf(AMBER "%s" OFF " is installed. Programs: %s\n", k[i]->attr, b);
 		else
 			printf(AMBER "%s" OFF " is installed in " STORE "/%s\n", k[i]->attr, p->name);
+	}
+	return 0;
+}
+/* what installing it would mean: bytes to load, bytes on disk, parts */
+static int cmd_size(int argc, char **argv)
+{
+	double disk = 0, load = 0;
+	struct path *p, **l;
+	int n = 0, todo = 0;
+	struct pkg *k;
+
+	load_index();
+	k = argc ? find(argv[0]) : NULL;
+	if (!k)
+		die("there is no package called %s", argc ? argv[0] : "that");
+	p = choose(k);
+	if (!p)
+		die("%s is not available for x86_64", k->attr);
+	l = calloc(count_paths() + 1, sizeof(*l));
+	collect(p, l, &n);
+	for (int i = 0; i < n; i++)
+		if (!l[i]->here) {
+			disk += l[i]->nar;
+			load += l[i]->file;
+			todo++;
+		}
+	printf("%.0f %.0f %d\n", load, disk, todo);
+	return 0;
+}
+/* what is installed: name, version, programs */
+static int cmd_installed(void)
+{
+	char b[4096];
+	int n;
+	struct root *r = roots(&n);
+
+	for (int i = 0; i < n; i++) {
+		struct path *p = path_of(r[i].hash);
+
+		if (!from_db(p))
+			continue;
+		programs(p, b, sizeof(b));
+		printf("%s\t%s\t%s\n", r[i].name, p->name + HASH + 1, b);
 	}
 	return 0;
 }
@@ -1214,6 +1376,8 @@ int main(int argc, char **argv)
 	if (!strcmp(c, "run")) return cmd_run(argc, argv);
 	if (!strcmp(c, "list") || !strcmp(c, "ls")) return cmd_list();
 	if (!strcmp(c, "info")) return cmd_info(argc, argv);
+	if (!strcmp(c, "size")) return cmd_size(argc, argv);
+	if (!strcmp(c, "installed")) return cmd_installed();
 	if (!strcmp(c, "clean")) { prepare(); sweep(); return 0; }
 	printf(AMBER "vpkg" OFF " installs programs from the binary cache of Nixpkgs.\n\n"
 	       "  vpkg search WORD...   look for software\n"

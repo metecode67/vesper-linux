@@ -32,7 +32,7 @@ page "Windows programs" <<'T'
                        double-click it
 `./program.exe`          works, too, once it is `chmod +x`
 
-There is no 3D graphics. The C: drive is ~/.wine/drive_c.
+Direct3D 9 to 11 and OpenGL work. The C: drive is ~/.wine/drive_c.
 T
 next
 page "Java" <<'T'
@@ -48,14 +48,16 @@ Everything you change is kept in this browser. Drop files on the desktop or
 into a folder window to bring them in. `dl FILE` saves one on your computer,
 and so does "Send to" in the file manager. `open .` shows this folder there.
 
-"Save as HTML" (Settings, Disk) makes a copy of the page with your
-machine inside.
+"Sleep" in the menu keeps the programs that are open, too: they go on when
+you come back. Settings, Save and load, makes files of all this: of the
+running machine, of its disk, or a copy of the page with both inside.
 T
 try 'df -h / | tail -1'; next
 page "Windows, pictures and sound" <<'T'
 Programs for Wayland and X11 just open their windows on this desktop:
 `foot`, `xterm`, `xeyes`, `dillo`, or `vpkg install` more of them.
 
+`glxgears`    3D graphics, drawn by the graphics card of your computer
 `doom`        arrow keys, Ctrl to fire, Space to open doors
 `plasma`      a framebuffer demo; Ctrl+C ends it
 `vfetch`      shows off the machine

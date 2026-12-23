@@ -7,8 +7,8 @@ winewayland.drv winegstreamer.dll winedmo.dll winevulkan.dll vulkan-1.dll opencl
 # --- video and audio codecs and Media Foundation, which need GStreamer or FFmpeg
 mf.dll mfplat.dll mfplay.dll mfreadwrite.dll mfmediaengine.dll mfsrcsnk.dll mfmp4srcsnk.dll mfasfsrcsnk.dll mfh264enc.dll mferror.dll msmpeg2vdec.dll msauddecmft.dll mfwmaaec.dll
 msvproc.dll colorcnv.dll resampledmo.dll vidreszr.dll wmvdecod.dll wmadmod.dll wmvcore.dll wmasf.dll wmphoto.dll mp3dmod.dll rtworkq.dll evr.dll qasf.dll wmp.dll wmplayer.exe ir50_32.dll strmdll.dll l3codecx.ax
-# --- Direct3D 10 to 12, Vulkan and the many numbered copies of the DirectX helpers (no 3D hardware)
-d3d10*.dll d3d11.dll d3d12*.dll d3dx10_*.dll d3dx11_*.dll d3dx9_2?.dll d3dx9_3[0-9].dll d3dx9_4[0-2].dll d3dcompiler_[34]*.dll d2d1.dll dcomp.dll dxcore.dll xactengine*.dll xaudio2_[0-6].dll x3daudio1_[0-6].dll xapofx1_[1-4].dll dxdiag* hrtfapo.dll
+# --- Direct3D 12 and Vulkan, which WebGL cannot do; old sound engines
+d3d12*.dll xactengine*.dll xaudio2_[0-6].dll x3daudio1_[0-6].dll xapofx1_[1-4].dll hrtfapo.dll
 # --- Windows Runtime, app packages, handwriting, speech
 windows.*.dll windows.*.winmd wintypes.dll twinapi.appcore.dll threadpoolwinrt.dll rometadata.dll wpnapps.dll appxdeploymentclient.dll uianimation.dll uiribbon.dll directmanipulation.dll graphicscapture.dll gamingtcui.dll coremessaging.dll
 cryptowinrt.dll dataexchange.dll inkobj.dll rtscom.dll tiptsf.dll ninput.dll sapi.dll msttsengine.dll geolocation.dll hvsimanagementapi.dll bcp47langs.dll opcservices.dll webservices.dll wsdapi.dll concrt140.dll vccorlib140.dll *_app.dll

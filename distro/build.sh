@@ -47,7 +47,7 @@ ln -sf /run/vesper/ca-certificates.crt $R/etc/ssl/cert.pem
 # so that the first program with windows does not have to read all fonts
 mkdir -p $R/var/cache/fontconfig; find $R/usr/share/fonts -type d -exec touch -d @1767225600 {} +	# whole seconds: squashfs knows no others
 $R/lib/ld-musl-x86_64.so.1 --library-path $R/lib:$R/usr/lib $R/usr/bin/fc-cache -s -y $PWD/$R || echo "no font cache"
-BS=${BS:-262144} tools/mksq.sh $R build/root.sqfs ${ZL:-19}
+START=distro/start.list BS=${BS:-262144} tools/mksq.sh $R build/root.sqfs ${ZL:-19}
 python3 -I tools/mkcpio.py build/initrd.cpio build/vesper=init
 
 # ---- the empty disk

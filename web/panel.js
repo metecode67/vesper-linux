@@ -31,7 +31,7 @@ function launch(cmd, name = cmd, cwd = HOME) {
   const key = Symbol(), t = el('button', { class: 'task starting', disabled: true, html: '<i class="spin"></i>' }); t.append(el('span', {}, name)); $('#tasks').append(t);
   const end = () => { if (starting.delete(key)) t.remove(); };
   starting.set(key, end); setTimeout(end, 45000);
-  fs.call('launch', cwd, cmd).then(end, e => { end(); const [, code, out] = /^(\d+) ?([^]*)$/.exec(e.message) || [0, '', e.message]; toast([el('b', {}, `${name} ended with an error`), code === '127' && !out ? el('pre', {}, 'not found') : el('pre', {}, out.trim().split('\n').slice(-6).join('\n') || `status ${code}`)], true); });
+  fs.call('launch', cwd, cmd).then(end, e => { end(); if (e.message === GONE) return; const [, code, out] = /^(\d+) ?([^]*)$/.exec(e.message) || [0, '', e.message]; toast([el('b', {}, `${name} ended with an error`), code === '127' && !out ? el('pre', {}, 'not found') : el('pre', {}, out.trim().split('\n').slice(-6).join('\n') || `status ${code}`)], true); });
 }
 const launched = () => { const [k] = starting.keys(); if (k) starting.get(k)(); };
 const inTerminal = (cmd, name, cwd) => newShell((cwd && cwd !== HOME ? `cd ${sh(cwd)}; ` : '') + cmd, name);
@@ -41,7 +41,7 @@ function runApp(a, files) {
   if (!guestReady) return toast('The system is still starting.');
   if (a.t) newShell(a.t, a.n, a); else if (a.s) { openScreen(); ctl('D', a.s); } else launch(a.g, a.n);
 }
-const BUILTIN = { files: () => openFiles(HOME), terminal: () => newShell(), editor: () => openEditor(), web: () => openPreview(), settings: () => openSettings(), screen: () => openScreen() };
+const BUILTIN = { files: () => openFiles(HOME), terminal: () => newShell(), editor: () => openEditor(), web: () => openPreview(), settings: () => openSettings(), software: () => openSoftware(), monitor: () => openMonitor(), screen: () => openScreen() };
 
 // ------------------------------------------------------------- the menu
 let startOpen = false;
@@ -52,7 +52,7 @@ function startMenu(show = !startOpen) {
   closeMenus();
   const find = el('input', { type: 'text', id: 'find', placeholder: 'Search programs, or type a command', spellcheck: false, autocomplete: 'off', oninput: () => drawStart() });
   const m = el('div', { id: 'menu' }, el('div', { class: 'findbox' }, el('span', { html: icon('search') }), find), el('div', { class: 'applist' }),
-    el('div', { class: 'foot' }, el('span', { class: 'ver' }, `Vesper ${VERSION}`), el('button', { class: 'btn', onclick: () => { startMenu(false); fullPage(); }, html: icon('full') + 'Full screen' }), el('button', { class: 'btn', onclick: () => { startMenu(false); ctl('B'); }, html: icon('reload') + 'Restart' }), el('button', { class: 'btn', onclick: () => { startMenu(false); ctl('Q'); }, html: icon('power') + 'Shut down' })));
+    el('div', { class: 'foot' }, el('span', { class: 'ver' }, `Vesper ${VERSION}`), el('button', { class: 'btn', onclick: () => { startMenu(false); fullPage(); }, html: icon('full') + 'Full screen' }), el('button', { class: 'btn', title: 'Keep the programs that are open in this browser, and go on later', onclick: () => { startMenu(false); sleep(); }, html: icon('moon') + 'Sleep' }), el('button', { class: 'btn', onclick: () => { startMenu(false); ctl('B'); }, html: icon('reload') + 'Restart' }), el('button', { class: 'btn', onclick: () => { startMenu(false); ctl('Q'); }, html: icon('power') + 'Shut down' })));
   m.addEventListener('keydown', e => {
     const l = [...m.querySelectorAll('.app')], i = l.indexOf(document.activeElement);
     if (e.key === 'Escape') { startMenu(false); $('#start').focus(); }
@@ -89,14 +89,14 @@ function fullPage() {
 const tray = $('#tray');
 const pbtn = (id, label, ic, f) => el('button', { class: 'pb', id, title: label, 'aria-label': label, onclick: f, html: icon(ic) });
 tray.append(
-  el('button', { class: 'pb', id: 'meters', title: 'Load', 'aria-label': 'Load of the machine', onclick: () => runApp(known.find(a => a.t === 'htop')) }, el('canvas', { id: 'graph', width: 72, height: 40 }), el('span', { id: 'm-ram' }, '–')),
+  el('button', { class: 'pb', id: 'meters', title: 'Load', 'aria-label': 'Load of the machine', onclick: () => openMonitor() }, el('canvas', { id: 'graph', width: 72, height: 40 }), el('span', { id: 'm-ram' }, '–')),
   pbtn('t-kbd', 'Keyboard', 'keyboard', () => { sink.focus(); if (navigator.virtualKeyboard) navigator.virtualKeyboard.show(); }),
   pbtn('t-snd', 'Volume', 'sound', e => volume(e)),
   el('button', { class: 'pb', id: 'clock', onclick: e => calendar(e) }));
-if (HOSTED) tray.prepend(el('claude-comment'), el('claude-share'));       // drawn by the viewer, where it offers them
 const load = []; let meterText = '';
 function meter(d) {
   load.push(d.load); if (load.length > 36) load.shift();
+  remember('load', d.load); remember('rx', d.rx * 1000 / d.ms); remember('tx', d.tx * 1000 / d.ms); if (monitorWin && monitorWin.cards) monitorWin.cards();
   const c = $('#graph').getContext('2d'); c.clearRect(0, 0, 72, 40);
   const st = getComputedStyle(document.documentElement); c.fillStyle = st.getPropertyValue('--sea');
   load.forEach((v, i) => { const h = Math.max(2, v * 38); c.globalAlpha = .55 + .45 * v; c.fillRect((36 - load.length + i) * 2, 40 - h, 1.6, h); });

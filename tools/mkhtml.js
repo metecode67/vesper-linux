@@ -1,6 +1,5 @@
 // node tools/mkhtml.js OUT.html: pack everything into one file
 // SITE=1 node tools/mkhtml.js DIR: index.html and the system in files next to it, for a web server such as GitHub Pages
-// ARTIFACT=1 node tools/mkhtml.js OUT.html: the page without the system, to be hosted as a Claude artifact; it asks for a vesper.html
 //   build/vmlinux.wasm, build/root.sqfs, build/initrd.cpio, build/disk.img
 'use strict';
 const fs = require('fs'), path = require('path'), zlib = require('zlib');
@@ -29,30 +28,36 @@ function text7(b) {
 const kver = /UTS_RELEASE "([^"]+)"/.exec(txt('build/linux/include/generated/utsrelease.h'))[1];
 const version = txt('distro/VERSION').trim();
 const lib = n => strip(txt(`${npm}${n === 'xterm' ? 'xterm/lib/xterm' : `addon-${n}/lib/addon-${n}`}.js`));
-const worker = strip(['tls', 'net', 'machine', 'blocks', 'disk', 'worker'].map(f => txt(`web/${f}.js`)).join('\n'));
-const ui = strip("(() => {\n'use strict';\n" + ['blocks', 'base', 'icons', 'desk', 'apps', 'files', 'guest', 'panel', 'main'].map(f => txt(`web/${f}.js`)).join('\n') + '\n})();').replace('/*@apps*/[]', () => JSON.stringify(JSON.parse(txt('distro/apps.json'))));
-const js = [...['xterm', 'fit', 'web-links', 'webgl', 'unicode11'].map(lib), `const VERSION=${JSON.stringify(version)},KERNEL=${JSON.stringify(kver)};`, ui].join('\n;\n');
+require('child_process').execFileSync('clang', ['--target=wasm32-unknown-unknown', '-ffreestanding', '-nostdlib', '-msimd128', '-mbulk-memory', '-O3', '-Wall', '-Wl,--no-entry', '-Wl,-z,stack-size=8192', path.join(R, 'web/chacha.c'), '-o', path.join(R, 'build/chacha.wasm')], { stdio: 'inherit' });
+const worker = strip(['tls', 'net', 'tgsi', 'gpu', 'gpudraw', 'text7', 'flat', 'machine', 'blocks', 'disk', 'worker'].map(f => txt(`web/${f}.js`)).join('\n').replace('/*@chacha*/', () => `useChaCha(Uint8Array.from(atob('${rd('build/chacha.wasm').toString('base64')}'), c => c.charCodeAt(0)));`));
+const ui = strip("(() => {\n'use strict';\n" + ['blocks', 'text7', 'base', 'system', 'icons', 'desk', 'apps', 'files', 'guest', 'panel', 'software', 'monitor', 'state', 'main'].map(f => txt(`web/${f}.js`)).join('\n') + '\n})();').replace('/*@apps*/[]', () => JSON.stringify(JSON.parse(txt('distro/apps.json'))));
 const data = { kernel: gz(rd('build/vmlinux.wasm')), root: rd(env('ROOT') || 'build/root.sqfs'), initrd: gz(rd('build/initrd.cpio')), disk: gz(sparse('build/disk.img')) };
-const [before, after] = txt('web/index.html').replace('/*@css*/', () => txt(`${npm}xterm/css/xterm.css`) + txt('web/style.css')).replace('/*@js*/', () => js).split('<!--@payload-->');
-if (env('ARTIFACT')) {
-  const about = 'A Linux computer in a web page: a real Linux kernel compiled to WebAssembly with a desktop, terminals, a file manager, and programs for Linux (x86_64, Wayland, X11), Windows (through Wine) and Java. It asks once for the file vesper.html, which holds the system. Dark, with a dusk landscape as wallpaper. Similar to a virtual machine or JSLinux in the browser.';
-  const tags = Object.keys(data).map(k => `<script type="text/plain" id="p-${k}" data-src="pick"></script>\n`).join('');
-  fs.writeFileSync(out, before.replace('</title>', () => `</title>\n<meta name="claude:search" content="${about}">`) + `<script type="text/plain" id="p-worker">${worker}</script>\n` + tags + after);
-  console.log(out, (fs.statSync(out).size / 1e6).toFixed(1), 'MB, without the system'); process.exit(0);
-}
+// a running machine can only go on with the very same kernel and programs
+const machine = [data.kernel, data.root].reduce((h, b) => h.update(b), require('crypto').createHash('sha256')).digest('hex').slice(0, 16);
+const js = [...['xterm', 'fit', 'web-links', 'webgl', 'unicode11', 'serialize'].map(lib), `const VERSION=${JSON.stringify(version)},KERNEL=${JSON.stringify(kver)},MACHINE=${JSON.stringify(machine)};`, ui].join('\n;\n');
+const page = txt('web/index.html').replace('/*@css*/', () => txt(`${npm}xterm/css/xterm.css`) + txt('web/style.css')).replace('/*@js*/', () => js);
+const tag = (id, more = '', text = '') => `<script type="text/plain" id="${id}"${more}>${text}</script>\n`;
+// The page's code comes first, then what the machine needs to start (web/system.js): of the image first its end, from the table
+// of inodes on, and its beginning, where distro/build.sh puts the files of distro/start.list.
+const STEP = 458752, root = data.root, pieces = Math.ceil(root.length / STEP), tail = Math.floor(Number(root.readBigUInt64LE(64)) / STEP), first = Math.min(+env('FIRST') || 24, tail);
+const about = ` data-n="${root.length}" data-tail="${tail}" data-first="${first}"`;
 if (env('SITE')) {
-  const P = 31.5 * 1048576, build = require('crypto').createHash('sha256'); for (const b of Object.values(data)) build.update(b);
+  const P = 72 * STEP, build = require('crypto').createHash('sha256'); for (const b of Object.values(data)) build.update(b);
   const id = build.digest('hex').slice(0, 16); fs.mkdirSync(path.join(out, 'machine'), { recursive: true });
-  const tags = Object.entries(data).map(([k, b]) => {
+  const meta = Object.entries(data).map(([k, b]) => {
     const l = []; for (let i = 0; i * P < b.length; i++) { const p = b.subarray(i * P, (i + 1) * P), f = `machine/${k}-${id}${b.length > P ? '-' + (i + 1) : ''}.bin`; fs.writeFileSync(path.join(out, f), p); l.push(`${f}:${p.length}`); }
-    return `<script type="text/plain" id="p-${k}" data-build="${id}" data-src="${l.join(' ')}"></script>\n`;
+    return tag('p-' + k, `${k === 'root' ? about : ''} data-src="${l.join(' ')}"`);
   });
-  fs.writeFileSync(path.join(out, 'index.html'), before.replace('</title>', () => '</title>\n<meta name="description" content="A Linux distribution in a web page: a real Linux kernel compiled to WebAssembly, with a desktop, Wayland, X11, Windows and Java programs.">') + `<script type="text/plain" id="p-worker">${worker}</script>\n` + tags.join('') + after);
+  fs.writeFileSync(path.join(out, 'index.html'), page.replace('</title>', () => '</title>\n<meta name="description" content="A Linux distribution in a web page: a real Linux kernel compiled to WebAssembly, with a desktop, Wayland, X11, Windows and Java programs.">').replace('<!--@meta-->\n', () => meta.join('')).replace('<!--@payload-->\n', () => tag('p-worker', '', worker)));
   fs.writeFileSync(path.join(out, '.nojekyll'), ''); console.log(out, id); process.exit(0);
 }
-const fd = fs.openSync(out, 'w'); let size = 0; const put = b => { size += b.length; fs.writeFileSync(fd, b); };
-put(Buffer.from(before + `<script type="text/plain" id="p-worker">${worker}</script>\n`));
-for (const [k, b] of Object.entries(data)) { put(Buffer.from(`<script type="text/plain" id="p-${k}" data-n="${b.length}">`)); put(text7(b)); put(Buffer.from('</script>\n')); }
-put(Buffer.from(after)); fs.closeSync(fd);
+const [before, after] = page.replace('<!--@meta-->\n', () => tag('p-root', about)).split('<!--@payload-->\n');
+const fd = fs.openSync(out, 'w'); let size = 0; const put = b => { b = Buffer.from(b); size += b.length; fs.writeFileSync(fd, b); };
+const packed = (id, b, more = '') => { put(`<script type="text/plain" id="${id}"${more}>`); put(text7(b)); put('</script>\n'); };
+put(before); put(tag('p-worker', '', worker));
+for (const k of ['kernel', 'initrd', 'disk']) packed('p-' + k, data[k], ` data-n="${data[k].length}"`);
+for (let i = tail; i < pieces; i++) packed('r-' + i, root.subarray(i * STEP, (i + 1) * STEP));
+for (let i = 0; i < tail; i++) packed('r-' + i, root.subarray(i * STEP, (i + 1) * STEP));
+put(after); fs.closeSync(fd);
 for (const [k, b] of Object.entries(data)) console.log(k.padEnd(8), (b.length / 1e6).toFixed(2), 'MB');
-console.log(out, (size / 1e6).toFixed(1), 'MB');
+console.log(out, (size / 1e6).toFixed(1), 'MB,', first + pieces - tail, 'of', pieces, 'pieces first');

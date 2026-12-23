@@ -1,5 +1,6 @@
 // Just enough TLS 1.3 (RFC 8446) and 1.2 (RFC 5246, 5288, 7627, 8422) to be the
-// server for programs in the guest: one cipher suite each, X25519 or P-256,
+// server for programs in the guest: ChaCha20-Poly1305 (1.3 only; the fastest for
+// the emulated processor) or AES-128-GCM, X25519 or P-256,
 // certificates from an authority that is made at boot, lives in this page only
 // and is trusted by this guest only.
 'use strict';
@@ -28,11 +29,13 @@ async function certificate(subject, spki, issuer, issuerKey, exts) {
   return seq(tbs, ECDSA_SHA256, der(3, [0], sigDer(U(await S().sign(SIGN, issuerKey, tbs)))));
 }
 async function makeCA() {
-  const k = await S().generateKey(EC, false, ['sign', 'verify']), spki = U(await S().exportKey('spki', k.publicKey)), kid = (await sha(spki)).subarray(0, 20);
+  const k = await S().generateKey(EC, true, ['sign', 'verify']), spki = U(await S().exportKey('spki', k.publicKey)), kid = (await sha(spki)).subarray(0, 20);
   const cert = await certificate('Vesper Browser Gateway', spki, 'Vesper Browser Gateway', k.privateKey, [ext(19, true, seq(der(1, [255]))), ext(15, true, der(3, [1, 6])), ext(14, false, der(4, kid))]);
   const b64 = btoa(String.fromCharCode(...cert)).replace(/.{64}/g, '$&\n');
   return { key: k.privateKey, kid, cert, pem: `-----BEGIN CERTIFICATE-----\n${b64.trimEnd()}\n-----END CERTIFICATE-----\n` };
 }
+// for a saved machine: its programs know this certificate
+const saveCA = async ca => ({ ...ca, key: U(await S().exportKey('pkcs8', ca.key)) }), loadCA = async ca => ({ ...ca, key: await S().importKey('pkcs8', ca.key, EC, true, ['sign']) });
 async function leaf(ca, host) {
   const k = await S().generateKey(EC, false, ['sign', 'verify']), spki = U(await S().exportKey('spki', k.publicKey));
   const san = /^[0-9.]+$/.test(host) ? der(0x87, host.split('.').map(Number)) : der(0x82, txt(host));
@@ -42,9 +45,12 @@ async function leaf(ca, host) {
 // ---- key schedule
 const hmac = async (key, data) => U(await S().sign('HMAC', await S().importKey('raw', key.length ? key : new Uint8Array(32), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']), data));
 const expand = async (secret, label, ctx, len) => (await hmac(secret, join(u16(len), vec8(txt('tls13 ' + label)), vec8(ctx), [1]))).subarray(0, len);
+let chacha = null;                     // web/chacha.c
+const useChaCha = wasm => { const x = new WebAssembly.Instance(new WebAssembly.Module(wasm), {}).exports, at = i => { const p = x.at(i); return new Uint8Array(x.memory.buffer, p); }; chacha = { x, key: at(0), nonce: at(1), ad: at(2), tag: at(3), text: at(4) }; };
 class Cipher {
-  static async make(secret) {
-    const c = new Cipher();
+  static async make(secret, cha) {
+    const c = new Cipher(); c.cha = cha;
+    if (cha) c.key = await expand(secret, 'key', [], 32); else
     c.key = await S().importKey('raw', await expand(secret, 'key', [], 16), 'AES-GCM', false, ['encrypt', 'decrypt']);
     c.iv = await expand(secret, 'iv', [], 12); c.n = 0; c.secret = secret;
     return c;
@@ -52,10 +58,13 @@ class Cipher {
   nonce() { const v = this.iv.slice(); let n = this.n++; for (let i = 11; n; i--) { v[i] ^= n % 256; n = Math.floor(n / 256); } return v; }
   async seal(type, data) {
     const ad = U([23, 3, 3, ...u16(data.length + 17)]), iv = this.nonce();
+    if (this.cha) { const c = chacha, n = data.length + 1, r = new Uint8Array(n + 21); c.key.set(this.key); c.nonce.set(iv); c.ad.set(ad); c.text.set(data); c.text[n - 1] = type; c.x.seal(5, n); r.set(ad); r.set(c.text.subarray(0, n), 5); r.set(c.tag.subarray(0, 16), n + 5); return r; }
     return join(ad, await S().encrypt({ name: 'AES-GCM', iv, additionalData: ad }, this.key, join(data, [type])));
   }
   async open(rec) {
-    const iv = this.nonce(), p = U(await S().decrypt({ name: 'AES-GCM', iv, additionalData: rec.subarray(0, 5) }, this.key, rec.subarray(5)));
+    const iv = this.nonce(), n = rec.length - 21; let p;
+    if (this.cha) { const c = chacha; if (n < 1 || n > 16640) throw new Error('bad record'); c.key.set(this.key); c.nonce.set(iv); c.ad.set(rec.subarray(0, 5)); c.text.set(rec.subarray(5, 5 + n)); c.tag.set(rec.subarray(5 + n)); if (!c.x.open(5, n)) throw new Error('bad record'); p = c.text.slice(0, n); }
+    else p = U(await S().decrypt({ name: 'AES-GCM', iv, additionalData: rec.subarray(0, 5) }, this.key, rec.subarray(5)));
     let e = p.length - 1;
     while (e > 0 && !p[e]) e--;
     return [p[e], p.subarray(0, e)];
@@ -124,8 +133,8 @@ class TlsServer {
       return this.opened();
     }
     if (this.state === 'open' && m[0] === 24 && !this.locked) {                // key update
-      this.rx = await Cipher.make(await expand(this.rx.secret, 'traffic upd', [], 32));
-      if (m[4]) { this.outq = this.outq.then(async () => { this.out(await this.tx.seal(22, U([24, 0, 0, 1, 0]))); this.tx = await Cipher.make(await expand(this.tx.secret, 'traffic upd', [], 32)); }); }
+      this.rx = await Cipher.make(await expand(this.rx.secret, 'traffic upd', [], 32), this.rx.cha);
+      if (m[4]) { this.outq = this.outq.then(async () => { this.out(await this.tx.seal(22, U([24, 0, 0, 1, 0]))); this.tx = await Cipher.make(await expand(this.tx.secret, 'traffic upd', [], 32), this.tx.cha); }); }
       return;
     }
     throw new Error('unexpected handshake message ' + m[0]);
@@ -184,9 +193,10 @@ class TlsServer {
     p += 2 + v.getUint16(p); p += 1 + m[p];
     const x = {}; for (let e = p + 2 + v.getUint16(p), q = p + 2; q < e; q += 4 + v.getUint16(q + 2)) x[v.getUint16(q)] = m.subarray(q + 4, q + 4 + v.getUint16(q + 2));
     if (x[0]) this.host = new TextDecoder().decode(x[0].subarray(5));
-    if (!suites.includes(0x1301) || !x[43] || !x[51]) {
+    const cha = !!chacha && suites.includes(0x1303), suite = [0x13, cha ? 3 : 1, 0];
+    if (!cha && !suites.includes(0x1301) || !x[43] || !x[51]) {
       if (suites.includes(0xc02b) && m[4] === 3 && m[5] === 3) return this.hello12(m, suites, x);
-      throw new Error('TLS 1.2 or 1.3 with AES-128-GCM needed');
+      throw new Error('TLS 1.3, or 1.2 with AES-128-GCM needed');
     }
     const share = {}; for (let q = 2; q < x[51].length;) { const n = x[51][q + 2] << 8 | x[51][q + 3]; share[x[51][q] << 8 | x[51][q + 1]] = x[51].subarray(q + 4, q + 4 + n); q += 4 + n; }
     const group = share[0x1d] ? 0x1d : share[0x17] ? 0x17 : 0;
@@ -195,20 +205,20 @@ class TlsServer {
       if (this.retried) throw new Error('no common key exchange');
       this.retried = true;
       const hrr = [0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91, 0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c];
-      const r = join([2], vec24(join([3, 3], hrr, vec8(sid), [0x13, 1, 0], vec16(U([...versions, 0, 51, 0, 2, 0, 0x1d])))));
+      const r = join([2], vec24(join([3, 3], hrr, vec8(sid), suite, vec16(U([...versions, 0, 51, 0, 2, 0, 0x1d])))));
       this.log = [U([254, 0, 0, 32]), await sha(m), r];
       this.out(join([22, 3, 3], vec16(r), [20, 3, 3, 0, 1, 1]));
       return;
     }
     const mine = await S().generateKey(algOf(group), false, ['deriveBits']), pub = U(await S().exportKey('raw', mine.publicKey));
     const shared = await agree(group, mine.privateKey, share[group]);
-    const sh = join([2], vec24(join([3, 3], crypto.getRandomValues(new Uint8Array(32)), vec8(sid), [0x13, 1, 0], vec16(join(versions, [0, 51], vec16(join(u16(group), vec16(pub))))))));
+    const sh = join([2], vec24(join([3, 3], crypto.getRandomValues(new Uint8Array(32)), vec8(sid), suite, vec16(join(versions, [0, 51], vec16(join(u16(group), vec16(pub))))))));
     this.log.push(m, sh);
     const none = await sha(new Uint8Array(0)), zero = new Uint8Array(32);
     const early = await hmac(zero, zero), hs = await hmac(await expand(early, 'derived', none, 32), shared), h1 = await this.hash();
     const cs = await expand(hs, 'c hs traffic', h1, 32), ss = await expand(hs, 's hs traffic', h1, 32);
-    this.rx = await Cipher.make(cs);
-    const tx = await Cipher.make(ss);
+    this.rx = await Cipher.make(cs, cha);
+    const tx = await Cipher.make(ss, cha);
     const ee = join([8], vec24(vec16(this.alpn(x))));
     const lf = await this.leaf();
     const ct = join([11], vec24(join([0], vec24(join(vec24(lf.cert), [0, 0])))));
@@ -220,8 +230,8 @@ class TlsServer {
     this.log.push(fin);
     this.out(join([22, 3, 3], vec16(sh), [20, 3, 3, 0, 1, 1], await tx.seal(22, join(ee, ct, cv, fin))));
     const master = await hmac(await expand(hs, 'derived', none, 32), zero), h2 = await this.hash();
-    this.rxApp = await Cipher.make(await expand(master, 'c ap traffic', h2, 32));
-    this.tx = await Cipher.make(await expand(master, 's ap traffic', h2, 32));
+    this.rxApp = await Cipher.make(await expand(master, 'c ap traffic', h2, 32), cha);
+    this.tx = await Cipher.make(await expand(master, 's ap traffic', h2, 32), cha);
     this.state = 'finish';
   }
   write(b) {
@@ -235,6 +245,6 @@ class TlsServer {
 }
 // the connection may only be closed once everything has been encrypted
 TlsServer.prototype.flushed = function () { return this.outq; };
-globalThis.makeCA = makeCA; globalThis.TlsServer = TlsServer;
-if (typeof module !== 'undefined') module.exports = { makeCA, TlsServer };
+Object.assign(globalThis, { makeCA, saveCA, loadCA, TlsServer, useChaCha });
+if (typeof module !== 'undefined') module.exports = { makeCA, saveCA, loadCA, TlsServer, useChaCha };
 }

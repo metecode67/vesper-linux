@@ -57,3 +57,43 @@
  #define EPOLL_PACKED __attribute__((packed))
  #else
  #define EPOLL_PACKED
+--- a/drivers/base/devtmpfs.c
++++ b/drivers/base/devtmpfs.c
+@@ -485,11 +485,16 @@
+  */
+ static int __ref devtmpfsd(void *p)
+ {
+-	int err = devtmpfs_setup(p);
++	static bool ready;
++	int err;
+ 
+-	complete(&setup_done);
+-	if (err)
+-		return err;
++	if (!ready) {			/* arch/wasm enters again, see state.c there */
++		err = devtmpfs_setup(p);
++		ready = !err;
++		complete(&setup_done);
++		if (err)
++			return err;
++	}
+ 	devtmpfs_work_loop();
+ 	return 0;
+ }
+--- a/kernel/freezer.c
++++ b/kernel/freezer.c
+@@ -125,6 +125,14 @@
+ 		return 0;
+ 
+ 	/*
++	 * On wasm programs are frozen to save the machine, and must not be
++	 * inside of a system call then: see arch/wasm/kernel/state.c.
++	 */
++	if (IS_ENABLED(CONFIG_WASM) && !(p->flags & PF_KTHREAD) &&
++	    !(state & __TASK_STOPPED))
++		return 0;
++
++	/*
+ 	 * Only TASK_NORMAL can be augmented with TASK_FREEZABLE, since they
+ 	 * can suffer spurious wakeups.
+ 	 */

@@ -3,6 +3,8 @@ const KEYS = { Escape: 1, Digit1: 2, Digit2: 3, Digit3: 4, Digit4: 5, Digit5: 6,
 const BUTTONS = [0x110, 0x112, 0x111, 0x113, 0x114];
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 
+// the canvas of a surface; the machine's worker draws on it
+const newPic = id => { const c = el('canvas', { width: 1, height: 1 }); dusk.pics.set(id, c); const off = c.transferControlToOffscreen(); post({ t: 'pic', id, canvas: off }, [off]); return c; };
 const dusk = {
   up: false, views: new Map(), pics: new Map(), focused: 0, asked: 0, drag: null, last: null,
   say(s) { if (this.up) { const b = enc.encode(s); post({ t: 'ctl', ch: 1, b }, [b.buffer]); } },
@@ -64,11 +66,11 @@ const fromDusk = {
   },
   t(s) {
     const [first, ...list] = s.split('|'), [id, gx, gy, gw, gh] = first.split(' ').map(Number), v = dusk.views.get(id);
-    if (!v) return;
+    if (!v) return; v.tree = s;
     const old = new Set(v.el.querySelectorAll(':scope > canvas'));
     list.forEach((l, i) => {
       const [sid, x, y, w, h, bw, bh, ...src] = l.split(' ').map(Number); let c = dusk.pics.get(sid);
-      if (!c) { c = el('canvas', { width: Math.max(bw, 1), height: Math.max(bh, 1) }); dusk.pics.set(sid, c); const off = c.transferControlToOffscreen(); post({ t: 'pic', id: sid, canvas: off }, [off]); }
+      if (!c) c = newPic(sid);
       const st = c.style; st.left = x - gx + 'px'; st.top = y - gy + 'px'; st.zIndex = i;
       // left alone, a canvas changes its size together with its picture
       if (src.length || w !== bw || h !== bh) { st.width = w + 'px'; st.height = h + 'px'; } else st.width = st.height = '';
@@ -107,7 +109,7 @@ const fromDusk = {
     const nl = b.indexOf(10), [hx, hy, w, h] = dec.decode(b.subarray(0, nl)).split(' ').map(Number);
     space.style.setProperty('--gc', `url(${picture(b.subarray(nl + 1), w, h)}) ${clamp(hx, 0, w - 1)} ${clamp(hy, 0, h - 1)}, default`);
   },
-  i(b) { const nl = b.indexOf(10), [id, w, h] = dec.decode(b.subarray(0, nl)).split(' ').map(Number), v = dusk.views.get(id); if (v && v.win) { v.pic = true; v.win.setIcon(`<img alt="" src="${picture(b.subarray(nl + 1), w, h)}">`); } },
+  i(b) { const nl = b.indexOf(10), [id, w, h] = dec.decode(b.subarray(0, nl)).split(' ').map(Number), v = dusk.views.get(id); if (v && v.win) { v.icon = b.slice(); v.pic = true; v.win.setIcon(`<img alt="" src="${picture(b.subarray(nl + 1), w, h)}">`); } },
   s(b) { (dusk.copy = dusk.copy || []).push(b.slice()); },
   S(b) { const t = dec.decode(cat(...(dusk.copy || []), b)); dusk.copy = null; if (t !== dusk.text) { dusk.text = t; copied(t, true); } },
   g(s) {
@@ -123,7 +125,7 @@ const fromDusk = {
 };
 const cat = (...a) => { const r = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let o = 0; for (const x of a) { r.set(x, o); o += x.length; } return r; };
 const BINARY = 'CisS';
-const duskMessage = b => { const op = String.fromCharCode(b[0]), f = fromDusk[op]; if (f) f(BINARY.includes(op) ? b.subarray(1) : dec.decode(b.subarray(1))); };
+const duskMessage = b => { const op = String.fromCharCode(b[0]), f = fromDusk[op]; if (op === 'c' || op === 'C') dusk.cursor = b.slice(); if (f) f(BINARY.includes(op) ? b.subarray(1) : dec.decode(b.subarray(1))); };
 const picture = (d, w, h) => { const c = el('canvas', { width: w, height: h }); c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(d), w, h), 0, 0); return c.toDataURL(); };
 const pops = w => { let p = $('.pops', w.root); if (!p) w.root.append(p = el('div', { class: 'pops' })); return p; };
 const forceQuit = async v => { const r = await ask({ title: 'Force quit', text: `End “${v.p.title || v.p.app || 'this program'}” now? What it has not saved is lost.`, buttons: ['Cancel', 'Force quit'], danger: true, parent: v.win }); if (r) dusk.say('X' + v.id); else v.closing = 0; };

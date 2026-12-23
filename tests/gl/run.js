@@ -1,0 +1,11 @@
+// node tests/gl/run.js FILE.html or URL [NAME]: gltest.c on Vesper's graphics card, compared with expected.txt, the output of Mesa's
+// llvmpipe on a real processor.  Needs build/mesa (tools/mkmesa.sh).  NAME: only cases with that in their name
+const { chromium } = require('playwright'), { execFileSync } = require('child_process'), path = require('path'), fs = require('fs'), os = require('os'), R = path.join(__dirname, '../..');
+(async () => {
+  const bin = path.join(R, 'build/gltest'), page = process.argv[2] || path.join(R, 'vesper.html'), L = path.join(R, 'build/mesa/usr/lib'); setTimeout(() => { console.log('TIME LIMIT'); process.exit(3); }, (+process.env.T || 90) * 1000);
+  execFileSync(path.join(R, 'tools/mcc'), ['-std=gnu2x', '-O1', '-I' + path.join(R, 'build/dl/mesa/mesa-26.3.2/include'), path.join(__dirname, 'gltest.c'), L + '/libEGL.so.1', L + '/libGL.so.1', '-lm', '-o', bin]);
+  const b = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] }), p = await b.newPage(); await p.goto(/^https?:/.test(page) ? page : 'file://' + path.resolve(page));
+  await p.waitForFunction(() => document.querySelector('#cover .btn.main') || document.body.dataset.ready, null, { timeout: 40000 }); if (!await p.evaluate(() => document.body.dataset.ready)) await p.locator('#cover .btn.main').click(); await p.waitForFunction(() => document.body.dataset.ready, null, { timeout: 60000 });
+  const out = await p.evaluate(async ([b64, name]) => { const run = async c => new TextDecoder().decode((await vesper.fs.call('exec', '/tmp', c)).data); for (let i = 0; i < b64.length; i += 30000) await run(`echo ${b64.slice(i, i + 30000)} >> gl.b64`); return run(`base64 -d gl.b64 > gltest; chmod +x gltest; ./gltest ${name ? `'${name}'` : ''} 2>/dev/null`); }, [fs.readFileSync(bin).toString('base64'), process.argv[3] || '']); await b.close();
+  const f = path.join(os.tmpdir(), `gltest-${process.pid}.txt`); fs.writeFileSync(f, out); let bad = 0; try { console.log(execFileSync('python3', [path.join(__dirname, 'compare.py'), path.join(__dirname, 'expected.txt'), f]).toString()); } catch (e) { console.log(String(e.stdout)); bad = 1; } fs.unlinkSync(f); process.exit(bad);
+})().catch(e => { console.log('FAILED', e.stack.slice(0, 600)); process.exit(1); });

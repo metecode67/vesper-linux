@@ -4,12 +4,13 @@ A Linux distribution in one HTML file. Open `vesper.html` and a real Linux 6.18 
 WebAssembly. It runs ordinary x86_64 programs, for the terminal, Wayland, X11, Windows and Java, and puts their windows on a
 desktop made of HTML. No server, no installation, works from `file://`.
 
-**Try it: <https://metecode67.github.io/vesper-linux/>.** The first visit loads about 190 MB, which then stay in the browser.
+**Try it: <https://metecode67.github.io/vesper-linux/>.** It starts after about 15 MB; the rest of its
+215 MB loads in the background and stays in the browser.
 
-The single file is not in this repository, because GitHub takes no files of its size (226 MB). *Settings > Disk > Save as HTML* on that
-site makes one, or `./build.sh`, the first time in about a quarter of an hour, see [Building](#building).
+The single file is not in this repository, because GitHub takes no files of its size (253 MB). *Settings > Save and load > Save as HTML* on that
+site makes one, or `./build.sh`, the first time in about 25 minutes, see [Building](#building).
 
-**Needs** Chrome, Edge or another Chromium browser from version 137 on (or any browser with WebAssembly JSPI).
+**Needs** Chrome, Edge or another Chromium browser from version 137 on, or a Firefox with WebAssembly JSPI (162 has it).
 
 ## What is in it
 
@@ -17,18 +18,22 @@ site makes one, or `./build.sh`, the first time in about a quarter of an hour, s
   picture viewer, a preview for web servers that run inside, light and dark.
 - **Wayland and X11 programs** open as windows of that desktop, with popups, clipboard, drag and drop, pointer lock and the
   keyboard layout of your computer. There is no screen in a window: each surface of a program is an element of the page.
+- **3D graphics** on the graphics card of your computer: OpenGL 3.3 and OpenGL ES 3 for Linux programs, Direct3D 9 to 11 for Windows programs.
+- **The running machine can be saved**, not only its disk: as a file that goes on in another browser, or asleep in this one, with all programs and
+  windows where they were. *Settings > Save and load*, or *Sleep* in the menu.
 - **A file manager** like Thunar: icons or a detailed list, places at the side, tabs, copy, move and link by drag and drop, trash, bulk rename,
   properties and permissions, archives, search, "open with", folders that update themselves. Drop files on it to bring them in.
 - **Java**: OpenJDK 25 with `javac`, `jshell` and Swing. `java -jar program.jar`, or a double-click.
 - **Windows programs**, 32 and 64-bit, through Wine: `wine setup.exe`, `./program.exe`, or a double-click.
 - A shell with the usual tools, vim, nano, mc, tmux, htop, git, curl, strace, Python 3.14 with pip, Lua, QuickJS, SQLite,
   a C compiler (tcc), nasm, binutils.
-- `vpkg`, a package manager for about 20,000 programs from the Nix binary cache, with checked signatures:
-  `vpkg search`, `vpkg install nodejs`, `vpkg run cowsay hello`. Graphical ones appear in the menu.
-- musl and glibc, so most x86_64 Linux binaries run as they are: `chmod +x` and go.
-- DOOM with sound, and a framebuffer demo.
+- **Software**: a window to look through about 20,000 programs from the Nix binary cache, install, open and remove them; on the command line
+  `vpkg search`, `vpkg install nodejs`, `vpkg run cowsay hello`. All signatures are checked, and graphical programs appear in the menu.
+- musl and glibc, with the X11, Wayland, sound and OpenGL libraries that programs from elsewhere expect, so most x86_64 Linux binaries run
+  as they are: `chmod +x` and go.
+- **A system monitor** with graphs of processor, memory and network, to end programs that went wrong. DOOM with sound, and a framebuffer demo.
 - Your changes are kept in the browser: about two seconds after a program wrote them, at once with `sync`, and when you leave
-  the tab. *Save as HTML* writes a copy of the page with your machine inside.
+  the tab. *Save as HTML* writes a copy of the page with your machine inside, with the programs that are open if you want.
 
 Type `tour` for a walk through it.
 
@@ -41,8 +46,13 @@ Type `tour` for a walk through it.
           user   x86_64 processor: interpreter, and a translator to wasm       kernel/arch/wasm/emu
             dusk, filesd, vesperd      speak for the machine with the page     distro/src
 
+**It starts before it has arrived.** The page's code comes first in the file, then the kernel, then the image with all programs in pieces of
+450 KB: first the end, with its table of contents, and the files that every start reads (`distro/start.list`). The machine runs as soon as
+those are there, and waits only for a piece that is still to come. On the website it fetches what it needs at once, while the rest is loading
+(`web/system.js`). So the desktop is there after a second or two.
+
 **The kernel is not emulated.** `arch/wasm` is a port of Linux like the ones for x86 or arm64: the scheduler, memory
-management, file systems, network stack and drivers are native WebAssembly. Five small changes outside `arch/`
+management, file systems, network stack and drivers are native WebAssembly. Seven small changes outside `arch/`
 are in `kernel/generic.patch`. Every task has its own WebAssembly stack (JSPI), so the kernel can switch between them.
 No tool chain links wasm kernels, so `tools/wlink.cc` does.
 
@@ -57,15 +67,29 @@ hands the pixels of every surface to the page through `/dev/hostwin`, where the 
 pointer back. X11 programs come through Xwayland, which starts with the first of them. The file manager is HTML, too, and
 asks `filesd` in the machine through `/dev/hostfiles`. Their protocols are described at the top of `distro/src/dusk.c` and `filesd.c`.
 
+**3D graphics** need no driver of ours in the machine: the kernel sees a virtio graphics card (its own `virtio-gpu` driver, with
+`arch/wasm/drivers/gpu.c` as the bus), and Mesa speaks to it with its driver for virtual machines, virgl. The card is `web/gpu.js`: it carries
+out Mesa's command stream with WebGL 2 and translates its shaders from TGSI to GLSL (`web/tgsi.js`). Pictures go from there to the windows
+without a copy. Direct3D is Wine's translation to OpenGL. `tests/gl` draws some 300 small pictures and compares them with those
+of Mesa on a real processor.
+
+**Saving the running machine** means copying its memory, but the WebAssembly stacks of its tasks cannot be copied. So the kernel's own freezer
+first brings every program to the way back to user mode, and its threads into their main loops, where they can start again on an
+empty stack (`arch/wasm/kernel/state.c`). In a loaded machine all of them do that once, and go on. The graphics card, the
+certificate of the gateway and the windows of the page are saved as well (`web/gpu.js`, `worker.js`, `state.js`).
+
 **The network** ends in the page. TCP from the guest is answered by a small stack in JavaScript, HTTP and HTTPS go out
 through `fetch`. For HTTPS the page is a gateway with a certificate authority of its own, made new at every boot, that only
-this machine trusts.
+this machine trusts. It prefers ChaCha20-Poly1305 (`web/chacha.c`), which costs the emulated processor a fraction of AES.
 
 **Wine** is Alpine's package without debug symbols and without DLLs that have no use here (`distro/wine/drop`).
 The work was underneath it: a 32-bit mode for the processor with segments, signals and `set_thread_area()`; caches
 that survive the switch between Wine and its server; the kernel's `ntsync`; TLS 1.2 in the gateway, because Windows' own HTTPS
 functions do not offer 1.3. Its C: drive is made when the image is built, so there is nothing to set up. `tests/win` compares
 what Windows programs print here with what they print on a real processor.
+
+**Work that the kernel does for programs** runs at the speed of WebAssembly instead of that of the emulated processor. `vpkg` uses that: it unpacks
+and checks what it installs through `/dev/unpack` (`arch/wasm/drivers/unpack.c`), about four times as fast.
 
 **Java** is Alpine's OpenJDK, cut down with `jlink` when the image is built, with archives of loaded classes that make it start
 sooner (`distro/java`). It uses only the first of its two compilers, because the second takes longer here than it saves;
@@ -79,13 +103,17 @@ sooner (`distro/java`). It uses only the first of its two compilers, because the
 - **Speed:** hot loops run at 400 to 700 million x86 instructions per second on a current desktop, roughly 3 to 20 times slower than
   the processor itself. Programs with windows take one to five seconds to appear, Swing about ten, and big programs a while:
   `pip install numpy` about half a minute, the first `go build` about four.
-- **No 3D graphics** (OpenGL, Vulkan, Direct3D), so no programs that insist on it.
+- **3D graphics:** no Vulkan and no Direct3D 12, because WebGL has no compute shaders; no OpenGL beyond 3.3, no geometry shaders and no
+  transform feedback. A program that computes a lot for every picture is slowed down by the processor, not by the graphics card.
+  Where the browser draws without a graphics card, *Settings > Machine* says so, and 3D is slow.
+- **Saved states** go on only in the very same build of Vesper, because kernel and programs are in the middle of their work; the disk inside can
+  be used in any version. Connections to the outside are cut. Stencil buffers of programs start empty.
 - **Large programs:** Firefox with everything it wants from Nixpkgs takes 10.6 GB on the disk. It has not been tried.
 - **Windows programs:** no .NET, no video codecs. What does not run under Wine elsewhere does not run here either.
   Wine writes its registry to disk every 30 seconds; `wineserver -k` ends it and saves at once.
 - One processor, no AVX, no 32-bit *Linux* programs, no kernel modules, no KVM.
 - Memory: 1 GB by default, up to 3 GB; disk: 8 GB by default, up to 64 GB. Both have a slider in *Settings > Machine*. The browser may
-  allow the page less than that: Firefox gives a site a tenth of the disk, or half of it if you agree when it asks. *Settings > Disk > Wipe all storage* removes everything Vesper keeps in the browser.
+  allow the page less than that: Firefox gives a site a tenth of the disk, or half of it if you agree when it asks. *Settings > Save and load > Wipe all storage* removes everything Vesper keeps in the browser.
 
 ## A real network
 
@@ -102,7 +130,7 @@ from `https://` needs a `wss://` address, so put a TLS proxy in front; from `fil
     cd vesper-linux
     ./build.sh
 
-(`--single-branch` leaves out the 190 MB of the website.) This downloads what is not written here, builds and writes `vesper.html`. It needs Linux on x86_64, about 8 GB of disk and:
+(`--single-branch` leaves out the 215 MB of the website.) This downloads what is not written here, builds and writes `vesper.html`. It needs Linux on x86_64, about 9 GB of disk and:
 clang, lld and llvm 18, g++, make, flex, bison, bc, cmake, ninja, python3, perl, dpkg, ar, curl, xz, patch, openssl and Node.js 24. Wine makes its
 C: drive and Java its image in a chroot, so run it as root or where user namespaces are allowed. `WINE=0` leaves Wine out,
 `JAVA=0` leaves Java out: `WINE=0 JAVA=0 ./build.sh`.
@@ -116,15 +144,18 @@ checksums in their lists, Alpine's list by its signature; so two builds some wee
 | `distro/build.sh` | rebuild the file system (`ZL=3` for a quick one) |
 | `node tools/mkhtml.js OUT.html` | pack the page (`FAST=1` for a quick one) |
 | `SITE=1 node tools/mkhtml.js DIR` | the page for a web server, with the system in files next to it; the branch `gh-pages` holds this |
-| `ARTIFACT=1 node tools/mkhtml.js OUT.html` | the page without the system, 1 MB, to be hosted as a Claude artifact; it asks for a `vesper.html` once |
 | `./run.sh -m 1024 -i build/initrd.cpio -d build/root.sqfs -a vesper.ram --net 1 --in 'uname -a\npoweroff -f'` | boot in Node |
 | `node tests/desktop.js vesper.html` or a URL | the desktop, the file manager, and Wayland, X11, Windows and Java programs in Chromium |
 | `node tests/browser.js vesper.html STEP...` | drive the page in Chromium |
+| `node tests/statepage.js vesper.html` or a URL | programs of all kinds, saved with the machine, loaded in another browser, put to sleep and woken |
+| `node tests/state.js` | the same without a browser, three times in a row: timers, signals, pipes, stopped jobs, a server |
+| `node tests/gl/run.js vesper.html` | OpenGL on the page's graphics card, compared with Mesa on a real processor |
 | `node tests/disk.js SEED` | the kept disk against a plain array, with a store that fails now and then |
 | `node tests/http.js vesper.html` | check the network gateway against a local web server |
 | `tests/win/run.sh`, `tests/java/run.sh` | Windows and Java programs, compared with a real processor |
 | `node tests/tls.js` | the gateway's TLS against OpenSSL |
-| `tests/guest/*.c` | memory mappings, processes and changing code, to be run inside |
+| `tests/kernel/run.sh` | thousands of programs that end while others look at them, which once made the kernel hang |
+| `tests/guest/*.c` | memory mappings, processes and changing code, and which files a start reads, to be run inside |
 | `cd tests/emu; make; ../../build/emutest/diff 1`, `./r.sh 1 3000 all` | test the processor; `32all` instead of `all` for 32-bit code |
 
 The tests in Chromium need Playwright.
@@ -135,12 +166,12 @@ The tests in Chromium need Playwright.
 ## Where the rest comes from
 
 Written for this: `arch/wasm` with the emulator, the linker, the page with its desktop and file manager, the network gateway, init and
-services, `vpkg`, the compositor `dusk`, the mouse pointers, DOOM's video and sound drivers, the build.
+services, `vpkg`, the compositor `dusk`, the graphics card, the mouse pointers, DOOM's video and sound drivers, the build.
 
 Taken from others: the programs in the image are packages of **Alpine Linux** 3.25, **Wine** 11 (LGPL-2.1), **Xwayland** (MIT) and
-**OpenJDK** 25 (GPL-2.0 with the Classpath Exception) among them; glibc and libstdc++ are
+**OpenJDK** 25 (GPL-2.0 with the Classpath Exception) among them; glibc, libstdc++ and the libraries for programs that need them are
 from **Debian** 13; what `vpkg` installs comes from **Nixpkgs** 25.11 (cache.nixos.org). `dusk` is built with
-**wlroots** 0.20 (MIT). DOOM is built from
+**wlroots** 0.20 (MIT), OpenGL is **Mesa** 26.3 (MIT). DOOM is built from
 **doomgeneric** (GPL-2.0) and plays the unmodified **shareware episode** of id Software. The terminal is **xterm.js** (MIT).
 Licences are in `/usr/share/licenses` in the image, with a list of all packages, and the source of this project is
 in `/usr/src/vesper`. Vesper's own code is GPL-2.0.

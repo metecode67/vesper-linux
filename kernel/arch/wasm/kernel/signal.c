@@ -2,6 +2,7 @@
 /* x86_64 signal frames: struct rt_sigframe with an FXSAVE image. */
 #include <linux/sched.h>
 #include <linux/sched/signal.h>
+#include <linux/freezer.h>
 #include <linux/sched/task_stack.h>
 #include <linux/signal.h>
 #include <linux/syscalls.h>
@@ -118,14 +119,21 @@ static void handle_signal(struct ksignal *ksig, struct pt_regs *regs)
 
 void arch_do_signal_or_restart(struct pt_regs *regs)
 {
+	/* On the way out of the refrigerator nobody was sent a signal, so no system call may tell of one. */
+	bool frozen = pm_freezing || current->thread.again;
 	struct ksignal ksig;
 
+	current->thread.again = 0;
 	if (get_signal(&ksig)) {
 		handle_signal(&ksig, regs);
 		return;
 	}
 	if (syscall_get_nr(current, regs) != -1) {
 		switch (syscall_get_error(current, regs)) {
+		case -EINTR:
+			if (!frozen)
+				break;
+			fallthrough;
 		case -ERESTARTNOHAND:
 		case -ERESTARTSYS:
 		case -ERESTARTNOINTR:

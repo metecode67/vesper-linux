@@ -1,6 +1,7 @@
 // node tests/tls.js: the gateway's TLS server against OpenSSL (the one in Node.js)
 'use strict';
-const tls = require('tls'), net = require('net'), crypto = require('crypto'), { makeCA, TlsServer } = require('../web/tls.js');
+const tls = require('tls'), net = require('net'), crypto = require('crypto'), { makeCA, TlsServer, useChaCha } = require('../web/tls.js');
+useChaCha(require('fs').readFileSync(require('path').join(__dirname, '../build/chacha.wasm')));
 (async () => {
   const ca = await makeCA(), cache = new Map(), data = crypto.randomBytes(300000); let bad = 0;
   const srv = net.createServer(sock => {
@@ -14,7 +15,7 @@ const tls = require('tls'), net = require('net'), crypto = require('crypto'), { 
       c.on('secureConnect', () => { proto = c.getProtocol() + ' ' + c.getCipher().name + (c.alpnProtocol ? ' ' + c.alpnProtocol : ''); }); c.on('data', d => got.push(d)); c.on('end', () => end()); c.on('error', e => end(e));
     });
     const E = 'ECDHE-ECDSA-AES128-GCM-SHA256';
-    await go('default', {}, 'TLSv1.3 TLS_AES_128_GCM_SHA256'.replace('TLS_AES_128', 'TLS_AES_128')); await go('1.3, P-256, ALPN', { ecdhCurve: 'P-256', ALPNProtocols: ['h2', 'http/1.1'] }, 'TLSv1.3 TLS_AES_128_GCM_SHA256 http/1.1'); await go('1.3, P-384 first (retry)', { ecdhCurve: 'P-384:X25519' }, 'TLSv1.3 TLS_AES_128_GCM_SHA256');
+    await go('default', {}, 'TLSv1.3 TLS_CHACHA20_POLY1305_SHA256'); await go('only AES', { ciphers: 'TLS_AES_128_GCM_SHA256' }, 'TLSv1.3 TLS_AES_128_GCM_SHA256'); await go('only AES-256 is refused', { ciphers: 'TLS_AES_256_GCM_SHA384', minVersion: 'TLSv1.3' }, 'error'); await go('1.3, P-256, ALPN', { ecdhCurve: 'P-256', ALPNProtocols: ['h2', 'http/1.1'] }, 'TLSv1.3 TLS_CHACHA20_POLY1305_SHA256 http/1.1'); await go('1.3, P-384 first (retry)', { ecdhCurve: 'P-384:X25519' }, 'TLSv1.3 TLS_CHACHA20_POLY1305_SHA256');
     await go('1.2', { maxVersion: 'TLSv1.2' }, 'TLSv1.2 ' + E); await go('1.2, P-256, ALPN', { maxVersion: 'TLSv1.2', ecdhCurve: 'P-256', ALPNProtocols: ['http/1.1'] }, `TLSv1.2 ${E} http/1.1`);
     await go('1.2, no extended master secret', { maxVersion: 'TLSv1.2', secureOptions: 1 }, 'TLSv1.2 ' + E); await go('1.1 is refused', { maxVersion: 'TLSv1.1', minVersion: 'TLSv1.1', ciphers: 'ALL@SECLEVEL=0' }, 'error'); await go('an unknown authority is refused', { ca: undefined }, 'error');
     console.log(bad ? bad + ' failed' : 'all good'); process.exit(bad ? 1 : 0);
