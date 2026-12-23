@@ -1,4 +1,5 @@
 // node tools/mkhtml.js OUT.html: pack everything into one file
+// ARTIFACT=1 node tools/mkhtml.js OUT.html: the page without the system, to be hosted as a Claude artifact; it asks for a vesper.html
 //   build/vmlinux.wasm, build/root.sqfs, build/initrd.cpio, build/disk.img
 'use strict';
 const fs = require('fs'), path = require('path'), zlib = require('zlib');
@@ -32,6 +33,12 @@ const ui = strip("(() => {\n'use strict';\n" + ['base', 'icons', 'desk', 'apps',
 const js = [...['xterm', 'fit', 'web-links', 'webgl', 'unicode11'].map(lib), `const VERSION=${JSON.stringify(version)},KERNEL=${JSON.stringify(kver)};`, ui].join('\n;\n');
 const data = { kernel: gz(rd('build/vmlinux.wasm')), root: rd(env('ROOT') || 'build/root.sqfs'), initrd: gz(rd('build/initrd.cpio')), disk: gz(sparse('build/disk.img')) };
 const [before, after] = txt('web/index.html').replace('/*@css*/', () => txt(`${npm}xterm/css/xterm.css`) + txt('web/style.css')).replace('/*@js*/', () => js).split('<!--@payload-->');
+if (env('ARTIFACT')) {
+  const about = 'A Linux computer in a web page: a real Linux kernel compiled to WebAssembly with a desktop, terminals, a file manager, and programs for Linux (x86_64, Wayland, X11), Windows (through Wine) and Java. It asks once for the file vesper.html, which holds the system. Dark, with a dusk landscape as wallpaper. Similar to a virtual machine or JSLinux in the browser.';
+  const tags = Object.keys(data).map(k => `<script type="text/plain" id="p-${k}" data-src="pick"></script>\n`).join('');
+  fs.writeFileSync(out, before.replace('</title>', () => `</title>\n<meta name="claude:search" content="${about}">`) + `<script type="text/plain" id="p-worker">${worker}</script>\n` + tags + after);
+  console.log(out, (fs.statSync(out).size / 1e6).toFixed(1), 'MB, without the system'); process.exit(0);
+}
 const fd = fs.openSync(out, 'w'); let size = 0; const put = b => { size += b.length; fs.writeFileSync(fd, b); };
 put(Buffer.from(before + `<script type="text/plain" id="p-worker">${worker}</script>\n`));
 for (const [k, b] of Object.entries(data)) { put(Buffer.from(`<script type="text/plain" id="p-${k}" data-n="${b.length}">`)); put(text7(b)); put(Buffer.from('</script>\n')); }

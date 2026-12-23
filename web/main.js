@@ -5,11 +5,12 @@ const guest = {
     guestReady = true; const tz = Intl.DateTimeFormat().resolvedOptions().timeZone; if (tz) ctl('T', tz);
     fs.call('exec', '/', 'mkdir -p ' + TRASH + '; for p in java wine; do command -v $p; done').then(r => { has = {}; for (const l of dec.decode(r.data).split('\n')) if (l) has[l.split('/').pop()] = true; loadApps(); }).catch(() => {});
     deskIcons(); document.body.dataset.ready = '1';
+    if (HOSTED && !cfg.told) { cfg.told = true; saveCfg(); toast(NONET); }
   },
   x(b) { closeShell(b[0], true); },
   f(b) { const d = downloads.get(b[0]) || { parts: [], n: 0 }, s = dec.decode(b.subarray(1)).split('\0'); d.size = +s[0]; d.name = s[1].split('/').pop(); downloads.set(b[0], d); },
   d(b) { const d = downloads.get(b[0]); if (d) { d.parts.push(b.slice(1)); d.n += b.length - 1; } },
-  z(b) { const d = downloads.get(b[0]); if (d) { downloads.delete(b[0]); save(d.name, d.parts); toast(`Saved ${d.name} (${mb(d.n)})`); } },
+  z(b) { const d = downloads.get(b[0]); if (d) { downloads.delete(b[0]); save(d.name, d.parts).then(ok => ok && toast(`Saved ${d.name} (${mb(d.n)})`)); } },
   e(b) { downloads.delete(b[0]); toast(dec.decode(b.subarray(1)), true); },
   u(b) { const f = uploads.get(b[0]); if (f) f(dec.decode(b.subarray(1))); },
   o(b) {
@@ -90,11 +91,33 @@ const lockDisk = () => new Promise(ok => {
   if (!navigator.locks) return ok(true);
   navigator.locks.request(diskName, { ifAvailable: true }, l => { ok(!!l); return l && new Promise(r => { release = r; }); }).catch(() => ok(true));
 });
+// the system, for a page that comes without it
+let system = null;
+async function takeSystem(file) {
+  if (!file) return;
+  cover('Reading the system', 'This takes a few seconds.', []);
+  try { system = await readSystem(file); } catch (e) { askSystem(`${file.name} cannot be used: ${e.message}. `); return; }
+  try { await systemDB(o => o.put(system, 'system')); } catch { toast('This browser does not keep the system file. You will be asked for it again next time.', true); }
+  cover(); start();
+}
+const askSystem = (why = '') => cover('Choose your vesper.html', why + 'An artifact cannot hold the Linux system with its programs, about 190 MB. They are in vesper.html, the file with the same machine for your own computer. It is read here in your browser and not uploaded, and kept, so this is needed only once.',
+  [['Choose vesper.html', () => { const i = el('input', { type: 'file', accept: '.html,text/html', onchange: () => takeSystem(i.files[0]) }); i.click(); }, true], ['Where to get it', () => visit('https://github.com/metecode67/vesper-linux')]]);
+if (HOSTED) {
+  addEventListener('drop', e => { if (!system && e.dataTransfer.files.length) { e.preventDefault(); e.stopPropagation(); takeSystem(e.dataTransfer.files[0]); } }, true);
+  addEventListener('dragover', e => { if (!system) e.preventDefault(); }, true);
+}
+async function haveSystem() {
+  if (!system) try { const s = await systemDB(o => o.get('system')); if (s && s.version === VERSION) system = s; } catch {}
+  if (!system) askSystem();
+  return !!system;
+}
+const forgetSystem = async () => { try { await systemDB(o => o.delete('system')); } catch {} system = null; stop(); start(); };
 async function start() {
   if (typeof WebAssembly !== 'object' || !WebAssembly.Suspending) {
     cover('This browser is missing a piece', 'Vesper runs every Linux process on its own WebAssembly stack, which needs JavaScript Promise Integration (JSPI). Chrome, Edge and other Chromium browsers have it from version 137 on; other browsers may have it, or a setting for it, by now.', [['Try again', () => location.reload(), true]]);
     return;
   }
+  if (HOSTED && !await haveSystem()) return;
   const blob = URL.createObjectURL(new Blob([$('#p-worker').textContent], { type: 'text/javascript' }));
   worker = new Worker(blob);
   worker.onmessage = e => { const f = onworker[e.data.t]; if (f) f(e.data); };
@@ -102,8 +125,9 @@ async function start() {
   const t0 = makeTerm(0, 'Terminal');
   t0.term.write('\x1b[38;5;242m');     // the kernel's log, until the first prompt
   keeping = cfg.keep;
-  let disk = null; const root = payloadParts('p-root');
-  const shipped = unpackDisk(await inflate(payload('p-disk')));
+  let disk = null, root;
+  if (HOSTED) { root = [await bytesOf(system.root)]; } else root = payloadParts('p-root');
+  const part = async k => HOSTED ? bytesOf(system[k]) : payload('p-' + k), shipped = unpackDisk(await inflate(await part('disk')));
   if (keeping) {
     if (!await lockDisk()) { keeping = false; toast('Vesper is open in another tab, which owns the disk. Changes made here are not kept.', true); }
     try {
@@ -111,7 +135,7 @@ async function start() {
     } catch (e) { keeping = false; toast('This browser does not let the page store anything, so changes are not kept. ' + (e.message || ''), true); }
   }
   if (!disk || !disk.size) { disk = shipped.blocks; if (keeping) await store.put([...disk].map(([i, b]) => [i, b.slice()])).catch(() => { keeping = false; }); }
-  const m = { t: 'boot', kernel: payload('p-kernel'), root: await root, initrd: payload('p-initrd'), disk: [...disk], diskSize: shipped.size, keep: keeping, memory: memoryMB(), relay: cfg.relay, corsProxy: cfg.corsProxy,
+  const m = { t: 'boot', kernel: await part('kernel'), root: await root, initrd: await part('initrd'), disk: [...disk], diskSize: shipped.size, keep: keeping, memory: memoryMB(), relay: HOSTED ? '' : cfg.relay, corsProxy: HOSTED ? '' : cfg.corsProxy, nonet: HOSTED && NONET,
     cmdline: `fb=${cfg.fb} ${/*@cmdline*/''} ${keeping ? '' : 'vesper.volatile '}${cfg.cmdline}`, sizes: [[t0.term.cols, t0.term.rows]] };
   running = true;
   post(m, [m.kernel.buffer, ...m.root.map(p => p.buffer), ...(m.initrd ? [m.initrd.buffer] : []), ...m.disk.map(d => d[1].buffer)]);

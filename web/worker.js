@@ -168,7 +168,7 @@ const handlers = {
       });
     } catch (e) { send({ t: 'crash', s: `${d.memory} MB of memory could not be allocated: ${e.message}` }); return; }
     d.sizes.forEach((s, i) => { if (s) m.sizes[i] = s; });
-    net = m.o.net = new Network({ toGuest: (f, raw) => m.netInput(f, raw), relay: d.relay, corsProxy: d.corsProxy, log: s => send({ t: 'netlog', s }) });
+    net = m.o.net = new Network({ toGuest: (f, raw) => m.netInput(f, raw), relay: d.relay, corsProxy: d.corsProxy, nonet: d.nonet, log: s => send({ t: 'netlog', s }) });
     const mod = await WebAssembly.compile(await gunzip(d.kernel));
     send({ t: 'compiled' });
     await m.boot(mod, d.cmdline, d.initrd && await gunzip(d.initrd));

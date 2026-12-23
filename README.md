@@ -110,6 +110,7 @@ checksums in their lists, Alpine's list by its signature; so two builds some wee
 | `tools/kernel.sh`, `tools/kernel.sh emu` | rebuild the kernel, or only the emulator |
 | `distro/build.sh` | rebuild the file system (`ZL=3` for a quick one) |
 | `node tools/mkhtml.js OUT.html` | pack the page (`FAST=1` for a quick one) |
+| `ARTIFACT=1 node tools/mkhtml.js OUT.html` | the page without the system, 1 MB, to be hosted as a Claude artifact; it asks for a `vesper.html` once |
 | `./run.sh -m 1024 -i build/initrd.cpio -d build/root.sqfs -a vesper.ram --net 1 --in 'uname -a\npoweroff -f'` | boot in Node |
 | `node tests/desktop.js vesper.html` | the desktop, the file manager, and Wayland, X11, Windows and Java programs in Chromium |
 | `node tests/browser.js vesper.html STEP...` | drive the page in Chromium |

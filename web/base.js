@@ -17,7 +17,7 @@ const HOME = '/root', DESKTOP = HOME + '/Desktop', TRASH = HOME + '/.local/share
 const pristineHead = document.head.innerHTML;
 
 // ------------------------------------------------------------- settings
-const defaults = { memory: 0, keep: true, relay: '', corsProxy: '', font: 14, fb: '1024x768', cmdline: '', crisp: false, wall: 'dusk', theme: 'dark', keys: 'auto', sharp: false, volume: 100, view: 'icons', hidden: false, sort: 'name', down: false, zoom: 2, tree: true };
+const defaults = { memory: 0, keep: true, relay: '', corsProxy: '', font: 14, fb: '1024x768', cmdline: '', crisp: false, wall: 'dusk', theme: 'dark', told: false, keys: 'auto', sharp: false, volume: 100, view: 'icons', hidden: false, sort: 'name', down: false, zoom: 2, tree: true };
 let cfg = { ...defaults };
 try { cfg = { ...defaults, ...JSON.parse(localStorage.getItem('vesper') || '{}') }; } catch {}
 const saveCfg = () => { try { localStorage.setItem('vesper', JSON.stringify(cfg)); } catch {} };
@@ -44,10 +44,37 @@ function unpack(t, n) {
   }
   return r;
 }
+// A Claude artifact may not hold a disk image, so the page for one (ARTIFACT=1, tools/mkhtml.js) comes without the system and takes
+// it out of a vesper.html that the user picks.  The frame around it reaches no other site and saves files only in its own way.
+const HOSTED = document.getElementById('p-root').dataset.src === 'pick';
+const systemDB = f => new Promise((ok, no) => {
+  const r = indexedDB.open('vesper-system', 1); r.onupgradeneeded = () => r.result.createObjectStore('system'); r.onerror = () => no(r.error);
+  r.onsuccess = () => { const t = r.result.transaction('system', 'readwrite', { durability: 'relaxed' }), q = f(t.objectStore('system')); t.oncomplete = () => { r.result.close(); ok(q.result); }; t.onerror = t.onabort = () => { r.result.close(); no(t.error); }; };
+});
+// a vesper.html -> { version, kernel, root, initrd, disk }, each a Blob
+async function readSystem(file, tell = () => {}) {
+  const C = 1 << 23, latin = new TextDecoder('latin1'), find = async (what, from, max = file.size) => {
+    for (let at = from; at < max; at += C) { const i = latin.decode(await file.slice(at, at + C + what.length).arrayBuffer()).indexOf(what); if (i >= 0) return at + i; }
+    return -1;
+  };
+  const out = {}; let at = 0;
+  for (const k of ['kernel', 'root', 'initrd', 'disk']) {
+    tell(k); const from = await find(`<script type="text/plain" id="p-${k}"`, at); if (from < 0) throw new Error('this is not a vesper.html');
+    const head = (await file.slice(from, from + 200).text()).split('>')[0], n = /data-n="(\d+)"/.exec(head), start = from + head.length + 1, end = await find('</script>', start); if (end < 0) throw new Error('the file is cut off');
+    const text = await file.slice(start, end).text(); at = end;
+    out[k] = new Blob(n ? await unpackAll(text, +n[1]) : [fromBase64(text.trim())]);
+  }
+  const v = await find('const VERSION="', at); out.version = v < 0 ? '?' : (await file.slice(v + 15, v + 40).text()).split('"')[0];
+  if (out.version !== VERSION) throw new Error(`it is version ${out.version}, and this page needs ${VERSION}`);
+  return out;
+}
+const bytesOf = async b => new Uint8Array(await b.arrayBuffer());
 // the big one, in several pieces at the same time -> [Uint8Array...], all but the last equally long
 async function payloadParts(id) {
-  const s = document.getElementById(id); if (!s.dataset.n) return [payload(id)];
-  const t = s.textContent, n = +s.dataset.n, k = clamp((navigator.hardwareConcurrency || 2), 1, 4), chars = Math.ceil(t.length / k / 8) * 8, bytes = chars / 8 * 7;
+  const s = document.getElementById(id); return s.dataset.n ? unpackAll(s.textContent, +s.dataset.n) : [payload(id)];
+}
+async function unpackAll(t, n) {
+  const k = clamp((navigator.hardwareConcurrency || 2), 1, 4), chars = Math.ceil(t.length / k / 8) * 8, bytes = chars / 8 * 7;
   const src = URL.createObjectURL(new Blob([unpack.toString(), ';onmessage=e=>{const r=unpack(e.data.t,e.data.n);postMessage(r,[r.buffer])}'], { type: 'text/javascript' }));
   const part = i => [t.slice(i * chars, (i + 1) * chars), Math.min(bytes, n - i * bytes)];
   const jobs = Array.from({ length: k - 1 }, (_, i) => new Promise((ok, no) => { const w = new Worker(src), [a, l] = part(i + 1); w.onmessage = e => { ok(e.data); w.terminate(); }; w.onerror = no; w.postMessage({ t: a, n: l }); }));
@@ -59,6 +86,9 @@ const payload = id => {
   if (s.dataset.n) return unpack(s.textContent, +s.dataset.n);
   const t = s.textContent.trim();
   if (!t) return null;
+  return fromBase64(t);
+};
+const fromBase64 = t => {
   if (Uint8Array.fromBase64) return Uint8Array.fromBase64(t);
   const b = atob(t), r = new Uint8Array(b.length);
   for (let i = 0; i < b.length; i++) r[i] = b.charCodeAt(i);
@@ -66,7 +96,16 @@ const payload = id => {
 };
 const inflate = async b => new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
 const deflate = async b => new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
-const save = (name, parts, type = 'application/octet-stream') => { const a = el('a', { href: URL.createObjectURL(new Blob(parts, { type })), download: name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); };
+// -> whether it was saved, as far as one can know
+const save = async (name, parts, type = 'application/octet-stream') => { if (HOSTED) return offer(name, new Blob(parts, { type })); const a = el('a', { href: URL.createObjectURL(new Blob(parts, { type })), download: name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); return true; };
+async function offer(filename, data) {
+  let code = 'unavailable';
+  try { const d = window.claude && await claude.use('downloads'); if (d) { await d.save({ filename, data }); return true; } } catch (e) { code = e && e.code || code; }
+  if (code !== 'declined') toast(code === 'rejected_extension' ? `This kind of file cannot be saved from here: ${filename}. Text, pictures, sound, documents and .zip can; “Compress” in the file manager makes a .zip.` : code === 'too_large' ? `${filename} is too large to be saved from here.` : code === 'rate_limited' ? 'One file at a time, please. Try again in a moment.' : 'Files cannot be saved from this view.', true);
+  return false;
+}
+// a page in a frame may not open windows, but links work
+const visit = u => el('a', { href: u, target: '_blank', rel: 'noopener' }).click();
 
 // ------------------------------------------------------------- the stored disk
 const BLOCK = 65536;

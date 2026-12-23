@@ -115,8 +115,8 @@ async function download(paths) {        // to the computer in front of the user
     const st = await fs.stat(...paths);
     if (st.length === 1 && st[0].type === '-') { const parts = []; await fs.call('read', paths[0], 0, 1e15, { onpart: d => parts.push(d.slice()) }); save(baseOf(paths[0]), parts); return; }
     const parts = [], dir = dirOf(paths[0]); toast('Packing…');
-    const r = await fs.call('exec', dir, `tar cz ${paths.map(p => sh('./' + baseOf(p))).join(' ')} 2>/dev/null`, { onpart: d => parts.push(d.slice()) }); if (+r.text) throw new Error('Packing failed');
-    save((paths.length === 1 ? baseOf(paths[0]) : baseOf(dir) === '/' ? 'files' : baseOf(dir)) + '.tar.gz', parts);
+    const r = await fs.call('exec', dir, HOSTED ? `t=$(mktemp -d) && python3 -m zipfile -c $t/z.zip ${paths.map(p => sh(baseOf(p))).join(' ')} && cat $t/z.zip; r=$?; rm -r "$t"; exit $r` : `tar cz ${paths.map(p => sh('./' + baseOf(p))).join(' ')} 2>/dev/null`, { onpart: d => parts.push(d.slice()) }); if (+r.text) throw new Error('Packing failed');
+    save((paths.length === 1 ? baseOf(paths[0]) : baseOf(dir) === '/' ? 'files' : baseOf(dir)) + (HOSTED ? '.zip' : '.tar.gz'), parts);
   })());
 }
 const extractCmd = f => /\.(zip|whl|war|ear)$/i.test(f) ? `unzip -o -q ${sh(f)}` : /\.(tar(\.\w+)?|tgz|txz|tbz|tzst|apk)$/i.test(f) ? `tar xf ${sh(f)}` : { gz: `gunzip -k -f ${sh(f)}`, xz: `unxz -k -f ${sh(f)}`, bz2: `bunzip2 -k -f ${sh(f)}`, zst: `unzstd -q -f ${sh(f)}` }[extOf(f)];

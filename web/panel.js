@@ -93,6 +93,7 @@ tray.append(
   pbtn('t-kbd', 'Keyboard', 'keyboard', () => { sink.focus(); if (navigator.virtualKeyboard) navigator.virtualKeyboard.show(); }),
   pbtn('t-snd', 'Volume', 'sound', e => volume(e)),
   el('button', { class: 'pb', id: 'clock', onclick: e => calendar(e) }));
+if (HOSTED) tray.prepend(el('claude-comment'), el('claude-share'));       // drawn by the viewer, where it offers them
 const load = []; let meterText = '';
 function meter(d) {
   load.push(d.load); if (load.length > 36) load.shift();

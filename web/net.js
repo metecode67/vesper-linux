@@ -338,7 +338,7 @@ class Network {
     }
     if (!res) {
       this.log(`${r.method} ${urls[0]}: ${err && err.message}`);
-      return say(502, 'Bad Gateway', `Vesper: the browser could not fetch ${urls[0]}\n(${err && err.message})\n\nEither the site is down or it does not let web pages read it (no CORS header).\nA relay or a CORS proxy, see Machine > Network in the page, gets around that.\n`);
+      return say(502, 'Bad Gateway', this.o.nonet ? `Vesper: ${this.o.nonet}\n` : `Vesper: the browser could not fetch ${urls[0]}\n(${err && err.message})\n\nEither the site is down or it does not let web pages read it (no CORS header).\nA relay or a CORS proxy, see Settings > Network in the page, gets around that.\n`);
     }
     // The body arrives unpacked, but Content-Length counts the packed bytes, and
     // for other origins Content-Encoding, which would tell, is hidden.  So that

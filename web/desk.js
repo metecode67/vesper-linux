@@ -1,6 +1,6 @@
 // The desktop: windows, panel, menus, dialogs.  Knows nothing about what is in the windows.
 const app = $('#app');
-document.documentElement.dataset.theme = cfg.theme;
+document.documentElement.dataset.look = cfg.theme;
 app.replaceChildren(
   el('div', { id: 'space', tabIndex: -1 }, el('div', { id: 'wall' }), el('div', { id: 'icons' }), el('div', { id: 'windows' }), el('div', { id: 'free' }), el('div', { id: 'snap', hidden: true }), el('div', { id: 'toasts', 'aria-live': 'polite' })),
   el('nav', { id: 'panel', 'aria-label': 'Panel' },

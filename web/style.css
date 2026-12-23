@@ -5,7 +5,7 @@
   --mono: ui-monospace, "JetBrains Mono", "Cascadia Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
   color-scheme: dark;
 }
-:root[data-theme=light] {
+:root[data-look=light] {
   --ink: #e9ebef; --deep: #fff; --win: #f6f7f9; --head: #e6e9ee; --edge: #cfd5dd; --text: #20262f; --dim: #5f6a79; --field: #fff; --hover: #00000010; --press: #0000001c;
   --amber: #b8691a; --rose: #b34a50; --sea: #2f8172; --sel: #d98f3e33; --selline: #b8691a88; --shade: #0005; --glass: #f0f2f5ea; color-scheme: light;
 }
@@ -194,3 +194,4 @@ code { font: 12.5px var(--mono); color: var(--amber); }
 @media (prefers-reduced-motion: no-preference) {
   #menu, .menu, .toast, .win:not(.guestwin) { animation: rise .13s ease-out; } @keyframes rise { from { opacity: 0; translate: 0 6px; } }
 }
+claude-share, claude-comment { --claude-color: var(--dim); --claude-background: transparent; --claude-height: 30px; align-self: center; }
