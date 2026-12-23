@@ -23,41 +23,56 @@ const guest = {
   v() { openScreen(true).used = true; },
   V() { if (screenWin && screenWin.used) { screenWin.used = false; const w = screenWin; w.ondestroy = () => { screenWin = null; post({ t: 'show', on: false }); }; w.destroy(); } },
 };
-let exporting = null, synced = null;
-function snapshot(kind) {              // the guest writes everything out first
-  if (exporting) return;
-  exporting = kind;
-  const go = synced = () => { if (synced === go) { synced = null; post({ t: 'export' }); } };
-  if (guestReady && running) { ctl('S'); setTimeout(go, 5000); } else go();
+let exporting = false, synced = null, frozen = null;
+// The disk the way it is now, as a Blob.  The guest writes everything out first, and what is stored then does not change until it is read.
+async function diskCopy() {
+  if (!worker) return packDisk(MAXDISK * GIB, store.all());
+  if (guestReady && running) await Promise.race([new Promise(r => { synced = r; ctl('S'); }), wait(8000)]); synced = null;
+  const blocks = await new Promise(r => { frozen = r; post({ t: 'freeze' }); });
+  try { return await packDisk(MAXDISK * GIB, blocks ? (async function* () { yield* blocks.map(b => [b]); })() : store.all()); } finally { post({ t: 'settled' }); }
 }
-async function exported(d) {
-  const data = await deflate(packDisk(d.blocks, d.size)), what = exporting; exporting = null;
-  if (what === 'disk') return save('vesper-disk.vdisk', [data]);
-  let s = ''; for (let i = 0; i < data.length; i += 32766) s += btoa(String.fromCharCode(...data.subarray(i, i + 32766)));
-  const parts = ['<!DOCTYPE html>\n<html lang="en">\n<head>', pristineHead, '</head>\n<body>\n<div id="app"><p class="wait">Vesper Linux is unpacking itself&hellip;</p></div>\n'];
-  for (const x of document.querySelectorAll('script')) {
-    const k = x.id.slice(2);
-    if (REMOTE && ['kernel', 'root', 'initrd'].includes(k)) {
-      const b = await bytesOf(system[k]); parts.push(`<script type="text/plain" id="p-${k}" data-n="${b.length}">`); for (let i = 0; i < b.length; i += 7 << 20) { parts.push(pack(b.subarray(i, i + (7 << 20)))); await wait(0); } parts.push('</scr' + 'ipt>\n');
-    } else if (x.id === 'p-disk') parts.push(`<script type="text/plain" id="p-disk" data-id="${Date.now()}">`, s, '</scr' + 'ipt>\n'); else if (x.id || !x.src) parts.push(x.outerHTML, '\n');
-  }
-  parts.push('</body>\n</html>\n');
-  save('vesper.html', parts, 'text/html');
+async function snapshot(kind) {
+  if (exporting) return; if (running && !guestReady) return toast('The system is still starting.', true);
+  exporting = true; const t = toast('Packing the disk…'); t.classList.add('stay');
+  try {
+    const gz = await diskCopy();
+    if (kind === 'disk') return void await save('vesper-disk.vdisk', [gz]);
+    const parts = ['<!DOCTYPE html>\n<html lang="en">\n<head>', pristineHead, '</head>\n<body>\n<div id="app"><p class="wait">Vesper Linux is unpacking itself&hellip;</p></div>\n'];
+    const put = async (k, blob, more = '') => { parts.push(`<script type="text/plain" id="p-${k}" data-n="${blob.size}"${more}>`); for (let i = 0; i < blob.size; i += 7 << 20) parts.push(pack(await bytesOf(blob.slice(i, i + (7 << 20))))); parts.push('</scr' + 'ipt>\n'); };
+    for (const x of document.querySelectorAll('script')) {
+      const k = x.id.slice(2);
+      if (REMOTE && ['kernel', 'root', 'initrd'].includes(k)) await put(k, system[k]);
+      else if (x.id === 'p-disk') await put(k, gz, ` data-id="${Date.now()}"`); else if (x.id || !x.src) parts.push(x.outerHTML, '\n');
+    }
+    parts.push('</body>\n</html>\n');
+    await save('vesper.html', parts, 'text/html');
+  } catch (e) { toast('The disk could not be saved: ' + (e.message || e), true); } finally { t.remove(); exporting = false; }
 }
-function loadDisk() {
-  const i = el('input', { type: 'file', accept: '.vdisk', onchange: async () => {
-    try { const d = unpackDisk(await inflate(new Uint8Array(await i.files[0].arrayBuffer()))); stop(); await store.clear(); await store.put([...d.blocks]); cfg.keep = true; saveCfg(); start(); } catch (e) { toast('That file could not be loaded: ' + e.message, true); }
+function loadDisk(then = () => { cover(); start(); }) {
+  const i = el('input', { type: 'file', accept: '.vdisk,application/gzip', onchange: async () => {
+    const file = i.files[0]; if (!file) return; const back = $('#cover').hidden ? null : [...$('#cover').childNodes];
+    const no = m => { $('#cover').hidden = !back; if (back) $('#cover').replaceChildren(...back); toast(m, true); };
+    try {
+      cover('Reading the disk', file.name, []); const much = el('p', { class: 'note' }, ' '); $('#cover .card').append(much);
+      const d = await unpackDisk(file), need = d.count * BLOCK, had = await store.count().catch(() => 0) * BLOCK;       // the whole file is good, before anything is deleted
+      if ((await browserRoom()).left + had < need) { await askRoom(); const q = await browserRoom(); if (q.left + had < need) return no(`${file.name} holds ${mb(need)}, but this browser lets the page store only ${mb(q.left + had)} more.`); }
+      if (running) stop(true); if (!await lockDisk()) return no('Vesper is open in another tab, which uses the disk.');
+      let n = 0; await store.clear(); await unpackDisk(file, async l => { await store.put(l); n += l.length; much.textContent = `${mb(n * BLOCK)} of ${mb(need)}`; });
+      cfg.keep = true; cfg.disk = 0; saveCfg(); toast(`${file.name} is loaded.`); then();
+    } catch (e) { if (!worker && !back) { cover(); start(); } no(`${file.name} could not be loaded: ${e.message || e}`); }
   } });
   i.click();
 }
-const eraseDisk = () => cover('Erase the disk?', 'Everything you changed or installed is deleted from this browser. The system itself stays.', [['Cancel', () => cover()], ['Erase and restart', async () => { cover(); stop(); try { await store.clear(); } catch {} start(); }, true]]);
+const eraseDisk = () => cover('Erase the disk?', 'Everything you changed or installed is deleted from this browser. The system itself stays.', [['Cancel', () => cover()], ['Erase and restart', async () => { cover(); stop(true); try { await store.clear(); } catch {} start(); }, true]]);
 const hardReset = () => { stop(); start(); };
 const restart = () => guestReady && running ? ctl('B') : hardReset();
 const wipeAll = () => cover('Wipe all storage?', `Everything that Vesper stored in this browser is deleted for good: your files, installed programs and settings${location.protocol === 'file:' ? ', also those of copies made with “Save as HTML” and opened here' : ''}${REMOTE ? '. The system will be loaded again' : HOSTED ? '. You will be asked for vesper.html again' : ''}.`, [['Cancel', () => cover()], ['Wipe everything', async () => {
-  cover('Wiping…', 'This takes a moment.', []); stop(); if (store.db) { store.db.close(); store.db = null; }
+  let done = false;
+  cover('Wiping…', 'This takes a moment.', []); stop(); store.close(); await wait(100);
   try {
     const names = indexedDB.databases ? (await indexedDB.databases()).map(d => d.name).filter(n => /^vesper(-|$)/.test(n)) : [diskName, 'vesper-system'];
-    await Promise.all(names.map(n => new Promise((ok, no) => { const r = indexedDB.deleteDatabase(n); r.onsuccess = ok; r.onerror = () => no(r.error); r.onblocked = () => cover('Close the other tab', 'Vesper is open in another tab. Its storage is wiped as soon as that tab is closed.', []); })));
+    await Promise.all(names.map(n => new Promise((ok, no) => { const r = indexedDB.deleteDatabase(n); r.onsuccess = ok; r.onerror = () => no(r.error); r.onblocked = () => setTimeout(() => done || cover('Close the other tab', 'Vesper is open in another tab. Its storage is wiped as soon as that tab is closed.', []), 1500); })));
+    done = true;
     try { localStorage.removeItem('vesper'); } catch {}
     location.reload();
   } catch (e) { cover('Not everything could be wiped', String(e && e.message || e), [['Start again', () => location.reload(), true]]); }
@@ -66,7 +81,6 @@ const wipeAll = () => cover('Wipe all storage?', `Everything that Vesper stored 
 
 // ------------------------------------------------------------- the machine
 let keeping = false, release = null, asked = 0;
-let storeBad = false;
 const onworker = {
   out(d) { const t = terms.get(d.port); if (t) { t.term.write(d.b); if (Win.active !== t.win) t.win.task.classList.add('news'); } },
   compiled() {}, log(d) { console.log('machine:', d.s); }, netlog(d) { console.info('net:', d.s); },
@@ -76,24 +90,25 @@ const onworker = {
   picgone(d) { const c = dusk.pics.get(d.id); if (c) { c.remove(); dusk.pics.delete(d.id); } },
   more() { const f = more; more = null; f && f(); },
   stats(d) { meter(d); },
-  async disk(d) {
-    let failed = false;
-    try { await store.put(d.blocks); if (storeBad) toast('The browser stores the disk again.'); }
-    catch (e) { failed = true; if (!storeBad) toast(`The browser could not store the disk (${e.message}). Changes stay in this tab only until there is room: free some, or use Save.`, true); }
-    storeBad = failed; post({ t: 'saved', failed }); if (finish) finish();
-  },
-  saved() { if (finish) finish(); },
-  halt(d) { running = false; finish = () => { finish = null; if (d.why === 1) { stop(); start(); } else cover('Vesper is off', keeping ? 'Your files are safe in this browser.' : 'Nothing was kept, the next start is a fresh one.', [['Start again', () => { cover(); stop(); start(); }, true]]); }; setTimeout(() => finish && finish(), 3000); },
+  frozen(d) { const f = frozen; frozen = null; if (f) f(d.blocks); },
+  storing(d) { if (d.ok) toast('Everything is stored again.'); else if (d.first) notStored(d); },
+  gone() { cover('The browser has deleted the disk', 'Its data for this site was cleared, in the settings of the browser or because the computer ran out of space. What is in this tab now can still be saved, as far as it is there.', [['Start afresh', () => { cover(); stop(); start(); }, true]]); },
+  halt(d) { running = false; if (d.why === 1) { stop(); start(); } else powerOff(); },
   panic(d) { cover('The kernel panicked', 'The machine has stopped. Starting again usually helps; if it does not, erase the disk.', [['Start again', () => { cover(); stop(); start(); }, true], ['Look at the console', () => { cover(); newShell(); }], ['Erase the disk…', () => eraseDisk()]], d.s); },
   crash(d) { cover('The machine crashed', 'Something in the emulated hardware went wrong. This is a bug in Vesper, not in your program.', [['Start again', () => { cover(); stop(); start(); }, true]], d.s); },
-  export(d) { exported(d); },
   got(d) { const p = pendingGets.get(d.id); pendingGets.delete(d.id); if (p) d.err ? p[1](new Error(d.err)) : p[0](d.r); },
 };
-let finish = null;
-function stop() {
+async function notStored(d) {
+  const q = await browserRoom().catch(() => ({ quota: 0, usage: 0 })), full = d.name === 'QuotaExceededError' || q.left < 1e8;
+  const r = await ask({ title: 'Changes are not stored', icon: tile('db', 'rose'), text: full && q.left > q.quota / 10 ? [`The browser has stored ${mb(q.usage)} for this page and refuses more. Private windows are limited like that, whatever they promise; in a normal window there is more room. Or the disk of your computer is full.`, 'What you change from now on is only in this tab. Save the disk to go on with it elsewhere.'] : full ? [`This browser lets the page store ${mb(q.quota)}, and that is used up, whatever else is free on your computer. What you change from now on is only in this tab.`, q.more ? 'You can allow it more; the browser may ask you. Or delete something here.' : 'Delete something here, or free space on your computer. It is tried again every few seconds.'] : [`The browser could not write: ${d.message || d.name}`, 'What you change from now on is only in this tab. It is tried again every few seconds.'],
+    buttons: ['Close', 'Save the disk', ...(q.more ? ['Allow more'] : [])], parent: null });
+  if (r && r.button === 'Save the disk') snapshot('disk');
+  if (r && r.button === 'Allow more') { const ok = await askRoom(), n = await browserRoom(); toast(ok ? `This page may store ${mb(n.quota)} now.` : 'The browser did not allow more.', !ok); post({ t: 'save' }); }
+}
+function stop(keepLock) {
   if (worker) worker.terminate();
-  worker = exporting = synced = null; running = guestReady = false; delete document.body.dataset.ready;
-  if (release) { release(); release = null; }
+  worker = synced = frozen = null; running = guestReady = false; delete document.body.dataset.ready;
+  if (release && keepLock !== true) { release(); release = null; }
   fs.reset(); dusk.reset(); if (screenWin) { screenWin.used = false; screenWin.destroy(); }
   if (deskView) { deskView.close(); deskView = null; $('#icons').replaceChildren(); }
   for (const w of [...Win.all]) if (w.root.classList.contains('filewin')) w.destroy();
@@ -102,6 +117,7 @@ function stop() {
 }
 // two machines must not write the same disk
 const lockDisk = () => new Promise(ok => {
+  if (release) return ok(true);
   if (!navigator.locks) return ok(true);
   navigator.locks.request(diskName, { ifAvailable: true }, l => { ok(!!l); return l && new Promise(r => { release = r; }); }).catch(() => ok(true));
 });
@@ -120,13 +136,20 @@ if (HOSTED) {
   addEventListener('drop', e => { if (!system && e.dataTransfer.files.length) { e.preventDefault(); e.stopPropagation(); takeSystem(e.dataTransfer.files[0]); } }, true);
   addEventListener('dragover', e => { if (!system) e.preventDefault(); }, true);
 }
+// what is there before the machine runs: how large it is, and its disk
+async function startCard(title, text, go) {
+  let n = 0, gbs = 8; try { n = await store.count(); if (n) gbs = fsGB((await store.range(0, 0))[0][1]) || 8; } catch {}
+  const room = await browserRoom().catch(() => null), hint = el('small', {}), show = v => { hint.textContent = room && room.left < v * GIB ? `This browser lets the page store ${mb(room.quota)} for now. ${room.more ? 'It may ask you to allow more when you start.' : 'That is the limit, whatever is chosen here.'}` : 'Only what is really used takes up space.'; };
+  cover(title, text, [['Start', () => { askRoom(); go(); }, true], ['Load a disk…', () => loadDisk(() => startCard(title, text, go))], ['Save the disk', () => snapshot('disk')]]);
+  const s = slider('Storage', 1, MAXDISK, 1, cfg.disk || gbs, v => v + ' GB', v => { cfg.disk = v === gbs && n ? 0 : v; saveCfg(); show(v); }); s.append(hint); show(cfg.disk || gbs);
+  $('#cover .btns').before(slider('Memory', 256, 3072, 128, memoryMB(), gb, v => { cfg.memory = v === autoMB ? 0 : v; saveCfg(); }), s);
+  const last = $('#cover .btns').lastChild; last.disabled = !n; last.title = n ? `${mb(n * BLOCK)} are stored in this browser` : 'Nothing is stored in this browser yet';
+}
+const powerOff = () => { const kept = keeping; stop(); startCard('Vesper is off', kept ? 'Your files are safe in this browser.' : 'Nothing was kept, the next start is a fresh one.', () => { cover(); start(); }); };
 async function haveSystem() {
   if (!system) try { const s = await systemDB(o => o.get('system')); if (s && s.version === systemId) system = s; } catch {}
   if (!system && REMOTE) {
-    await new Promise(go => {
-      cover('Vesper Linux', `A real Linux with a desktop, in this page. Its ${Math.round(remoteSize() / 1e6)} MB are loaded once and then kept in this browser.`, [['Start', go, true]]);
-      $('#cover .btns').before(slider('Memory', 256, 3072, 128, memoryMB(), gb, v => { cfg.memory = v === autoMB ? 0 : v; saveCfg(); }), slider('Storage', 1, MAXDISK, 1, cfg.disk || 8, v => v + ' GB', v => { cfg.disk = v; saveCfg(); }, 'Only what is really used takes up space. Both can be changed later, in Settings.'));
-    });
+    await new Promise(go => startCard('Vesper Linux', `A real Linux with a desktop, in this page. Its ${Math.round(remoteSize() / 1e6)} MB are loaded once and then kept in this browser.`, go));
     const bar = el('progress', { max: 1, value: 0 }), much = el('p', { class: 'note' }, ' ');
     cover('Loading Linux', 'The system with its programs is loaded once and then kept in this browser.', []); $('#cover .card').append(bar, much);
     try { system = await loadSystem((n, all) => { bar.value = n / all; much.textContent = `${Math.round(n / 1e6)} of ${Math.round(all / 1e6)} MB`; }); } catch (e) { cover('The system could not be loaded', e.message, [['Try again', () => { cover(); start(); }, true]]); return false; }
@@ -148,22 +171,21 @@ async function start() {
   worker.onerror = e => { onworker.crash({ s: `${e.message} (${e.lineno}:${e.colno})` }); };
   const t0 = makeTerm(0, 'Terminal');
   t0.term.write('\x1b[38;5;242m');     // the kernel's log, until the first prompt
-  keeping = cfg.keep;
-  let disk = null, root;
+  keeping = false;
+  let root, blocks = null;
   if (system) { root = [await bytesOf(system.root)]; } else root = payloadParts('p-root');
-  const part = async k => system ? bytesOf(system[k]) : payload('p-' + k), shipped = unpackDisk(await inflate(await part('disk')));
-  if (keeping) {
-    if (!await lockDisk()) { keeping = false; toast('Vesper is open in another tab, which owns the disk. Changes made here are not kept.', true); }
-    try {
-      disk = await store.load();
-    } catch (e) { keeping = false; toast('This browser does not let the page store anything, so changes are not kept. ' + (e.message || ''), true); }
-  }
-  if (!disk || !disk.size) { disk = shipped.blocks; if (keeping) await store.put([...disk].map(([i, b]) => [i, b.slice()])).catch(() => { keeping = false; }); }
+  const part = async k => system ? bytesOf(system[k]) : payload('p-' + k), shipped = async f => unpackDisk(new Blob([await part('disk')]), f);
+  if (cfg.keep) try {
+    if (!await lockDisk()) toast('Vesper is open in another tab, which owns the disk. Changes made here are not kept.', true);
+    else { if (!await store.count()) try { await shipped(l => store.put(l)); } catch (e) { await store.clear().catch(() => {}); throw e; } keeping = true; }
+  } catch (e) { keeping = false; toast('This browser does not let the page store anything, so changes are not kept. ' + (e.message || ''), true); }
+  const other = cfg.keep && !keeping && await store.count().then(n => n > 0 && n < 8192, () => false);      // small enough for a copy in memory
+  if (!keeping && !other) { blocks = []; await shipped(l => { blocks.push(...l); }); }
   const size = cfg.disk; cfg.disk = 0; saveCfg(); asked = size;        // asked for once: if that start fails, the disk is as before
-  const m = { t: 'boot', hold: !!size, kernel: await part('kernel'), root: await root, initrd: await part('initrd'), disk: [...disk], diskSize: Math.max(shipped.size, MAXDISK * GIB), keep: keeping, memory: memoryMB(), relay: HOSTED ? '' : cfg.relay, corsProxy: HOSTED ? '' : cfg.corsProxy, nonet: HOSTED && NONET,
+  const m = { t: 'boot', hold: !!size, kernel: await part('kernel'), root: await root, initrd: await part('initrd'), blocks, store: keeping || other ? diskName : null, diskSize: MAXDISK * GIB, keep: keeping, memory: memoryMB(), relay: HOSTED ? '' : cfg.relay, corsProxy: HOSTED ? '' : cfg.corsProxy, nonet: HOSTED && NONET,
     cmdline: `fb=${cfg.fb} ${size ? `vesper.disk=${size * 1024} ` : ''}${/*@cmdline*/''} ${keeping ? '' : 'vesper.volatile '}${cfg.cmdline}`, sizes: [[t0.term.cols, t0.term.rows]] };
   running = true;
-  post(m, [m.kernel.buffer, ...m.root.map(p => p.buffer), ...(m.initrd ? [m.initrd.buffer] : []), ...m.disk.map(d => d[1].buffer)]);
+  post(m, [m.kernel.buffer, ...m.root.map(p => p.buffer), ...(m.initrd ? [m.initrd.buffer] : [])]);
 }
 document.addEventListener('visibilitychange', () => { if (document.hidden) { if (guestReady) ctl('S'); post({ t: 'save' }); } });
 addEventListener('beforeunload', e => { post({ t: 'save' }); if (feeding) e.preventDefault(); });

@@ -1,7 +1,7 @@
 // Everything that is not user interface lives in this worker: the machine,
 // its network, its disks and the drawing of its screen.
 'use strict';
-let m, net, screen = null, ctx = null, dirtyTimer = 0, visible = false;
+let m, net, screen = null, ctx = null, visible = false;
 const send = (msg, tr) => postMessage(msg, tr || []);
 
 // ---- consoles: gather output until the guest pauses
@@ -17,65 +17,7 @@ function flushOut() {
   outq.clear(); outSize = 0;
 }
 
-// ---- disks
-const BLOCK = 65536;
-class RomDisk {
-  constructor(data) { this.parts = Array.isArray(data) ? data : [data]; this.each = this.parts[0].length; this.size = this.parts.reduce((n, p) => n + p.length, 0) & ~511; this.readonly = true; }
-  rw(wr, off, b) {
-    if (wr) return false;
-    for (let p = 0; p < b.length;) { const i = Math.floor((off + p) / this.each), o = off + p - i * this.each, s = this.parts[i].subarray(o, o + b.length - p); b.set(s, p); p += s.length; }
-    return true;
-  }
-}
-const isZero = (b, i, e) => { while (i < e && !b[i]) i++; return i >= e; };
-class SparseDisk {                     // kept by the page in IndexedDB, or not at all
-  constructor(size, blocks, keep) { this.size = size; this.map = blocks; this.keep = keep; this.dirty = new Set(); this.sent = []; this.ticket = this.stored = 0; }
-  flush() {                            // -> 0, or the number that `stored` has to reach
-    if (!this.keep || this.bad || this.hold || !this.dirty.size && !this.sent.length) return 0;
-    this.ticket++; saveDisk(); return this.ticket;
-  }
-  rw(wr, off, b) {
-    for (let p = 0; p < b.length;) {
-      const i = Math.floor((off + p) / BLOCK), o = (off + p) % BLOCK, n = Math.min(BLOCK - o, b.length - p);
-      let d = this.map.get(i);
-      if (wr) {
-        if (!d && isZero(b, p, p + n)) { p += n; continue; }
-        if (!d) this.map.set(i, d = new Uint8Array(BLOCK));
-        d.set(b.subarray(p, p + n), o);
-        if (this.keep) this.dirty.add(i);
-      } else if (d) b.set(d.subarray(o, o + n), p); else b.fill(0, p, p + n);
-      p += n;
-    }
-    if (wr && this.keep && !dirtyTimer) dirtyTimer = setTimeout(saveDisk, 1200);
-    return true;
-  }
-  discard(off, len) {                  // zeroes, and whole blocks are given back
-    for (const end = off + len; off < end;) {
-      const i = Math.floor(off / BLOCK), o = off % BLOCK, n = Math.min(BLOCK - o, end - off), d = this.map.get(i);
-      if (d) {
-        d.fill(0, o, o + n);
-        if (n === BLOCK || !d.some(x => x)) this.map.delete(i);
-        if (this.keep) this.dirty.add(i);
-      }
-      off += n;
-    }
-    if (this.keep && this.dirty.size && !dirtyTimer) dirtyTimer = setTimeout(saveDisk, 1200);
-  }
-}
-let disk = null;
-// All blocks changed so far go into one transaction: what is stored is always
-// a state the disk really was in, and the journal can deal with that.
-function saveDisk(now) {
-  clearTimeout(dirtyTimer); dirtyTimer = 0;
-  if (!disk || !disk.keep) return;
-  if (disk.hold) { if (now) send({ t: 'saved' }); return; }     // a disk that gets another size is stored when it has it, all at once
-  if (disk.sent.length && !now) return;                       // stored() goes on
-  if (!disk.dirty.size) { if (now) send({ t: 'saved' }); return; }
-  const blocks = [];
-  for (const i of disk.dirty) { const d = disk.map.get(i); blocks.push([i, d ? d.slice() : null]); }
-  disk.sent.push({ ticket: disk.ticket, blocks: disk.dirty }); disk.dirty = new Set();
-  send({ t: 'disk', blocks }, blocks.filter(b => b[1]).map(b => b[1].buffer));
-}
+let disk = null;                       // the one that is kept, see disk.js
 
 // ---- messages to and from the daemon in the guest
 // Channel 0 is the daemon, 1 the compositor, 2 the file service.
@@ -155,13 +97,16 @@ async function gunzip(b) { return new Uint8Array(await new Response(new Blob([b]
 const handlers = {
   async boot(d) {
     const disks = [new RomDisk(d.root)];
-    disk = new SparseDisk(d.diskSize, new Map(d.disk), d.keep); disk.hold = d.hold;
+    const store = d.store && new BlockStore(d.store);
+    disk = new KeptDisk({ size: d.diskSize, store: d.keep ? store : null, blocks: d.blocks && new Map(d.blocks), hold: d.hold ? 'size' : null, tell: send, stored: () => { m && m.diskStored(); } });
+    if (store && !d.keep) { for await (const l of store.all()) for (const [i, b] of l) disk.cache.set(i, b); disk.have = new Set(disk.cache.keys()); store.close(); }      // a copy of the disk that another tab has
+    await disk.open();
     disks.push(disk);
     for (const x of d.extra || []) disks.push(new RomDisk(x));
     try {
       m = new Machine({
         memoryMB: d.memory, disks, console: consoleOut, sound, fb: setupFb, pause: () => { if (outSize) flushOut(); },
-        halt: why => { flushOut(); saveDisk(true); send({ t: 'halt', why }); },
+        halt: async why => { flushOut(); await disk.finish(); send({ t: 'halt', why }); },
         panic: s => { flushOut(); send({ t: 'panic', s }); },
         crash: e => { flushOut(); send({ t: 'crash', s: String(e && e.stack || e) }); },
         log: s => send({ t: 'log', s }),
@@ -193,16 +138,8 @@ const handlers = {
     p.c.width = old.c.width; p.c.height = old.c.height; p.x.drawImage(old.c, 0, 0); pics.set(d.id, p);
   },
   ctl(d) { ctl(d.b, d.ch); if (d.ask) { if (ctlq[0].length < 8) send({ t: 'more' }); else wantMore = true; } },
-  saved(d) {
-    const x = disk && disk.sent.shift();
-    if (!x) return;
-    if (d.failed) for (const i of x.blocks) disk.dirty.add(i);  // or later saves would lack them.  The machine goes on; the page has said so.
-    disk.bad = d.failed; disk.stored = !d.failed && (disk.dirty.size || disk.sent.length) ? x.ticket : disk.ticket;
-    m && m.diskStored();
-    if (disk.dirty.size && !disk.sent.length) { if (disk.ticket > disk.stored) saveDisk(); else if (!dirtyTimer) dirtyTimer = setTimeout(saveDisk, d.failed ? 10000 : 300); }
-  },
-  save() { saveDisk(true); }, settled() { if (disk && disk.hold) { disk.hold = false; saveDisk(); } },
-  export() { const b = []; for (const [i, d] of disk.map) if (d.some(x => x)) b.push([i, d.slice()]); send({ t: 'export', blocks: b, size: disk.size }, b.map(x => x[1].buffer)); },
+  save() { if (disk) disk.save(); }, settled() { if (disk) disk.settle(); },
+  async freeze() { await disk.freeze(); send({ t: 'frozen', blocks: disk.store ? null : [...disk.cache].map(([i, b]) => [i, b.slice()]) }); },
   async get(d) { try { const r = await net.get(d.port, d.path); send({ t: 'got', id: d.id, r }, [r.body.buffer]); } catch (e) { send({ t: 'got', id: d.id, err: e.message }); } },
 };
 onmessage = e => { const f = handlers[e.data.t]; if (f) f(e.data); };

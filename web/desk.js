@@ -15,11 +15,11 @@ const toast = (msg, bad) => {
   const t = el('div', { class: 'toast' + (bad ? ' bad' : ''), role: 'status' });
   t.append(...[].concat(msg)); $('#toasts').append(t);
   const n = $('#toasts').childElementCount; if (n > 4) $('#toasts').firstElementChild.remove();
-  setTimeout(() => t.remove(), bad ? 9000 : 5000);
+  setTimeout(() => t.classList.contains('stay') || t.remove(), bad ? 9000 : 5000);
   return t;
 };
 const slider = (label, min, max, step, value, show, set, note) => {
-  const out = el('output', {}, show(value)), i = el('input', { type: 'range', min, max, step, value, 'aria-label': label, oninput: () => { out.textContent = show(+i.value); set(+i.value); } });
+  const out = el('output', {}, show(value)), i = el('input', { type: 'range', min, max, step, value, 'aria-label': label, oninput: () => { out.textContent = show(+i.value); set(+i.value); fill(); } }), fill = () => i.style.setProperty('--at', `${(i.value - min) / (max - min) * 100}%`); fill();
   return el('label', { class: 'slide' }, el('span', {}, label), out, i, note ? el('small', {}, note) : null);
 };
 const cover = (title, text, actions, pre) => {

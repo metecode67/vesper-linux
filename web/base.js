@@ -123,8 +123,6 @@ const fromBase64 = t => {
   for (let i = 0; i < b.length; i++) r[i] = b.charCodeAt(i);
   return r;
 };
-const inflate = async b => new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
-const deflate = async b => new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
 // -> whether it was saved, as far as one can know
 const save = async (name, parts, type = 'application/octet-stream') => { if (HOSTED) return offer(name, new Blob(parts, { type })); const a = el('a', { href: URL.createObjectURL(new Blob(parts, { type })), download: name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); return true; };
 async function offer(filename, data) {
@@ -137,47 +135,44 @@ async function offer(filename, data) {
 const visit = u => el('a', { href: u, target: '_blank', rel: 'noopener' }).click();
 
 // ------------------------------------------------------------- the stored disk
-const BLOCK = 65536;
 // All pages opened from files share one storage area: a page that was saved with a machine inside has a disk of its own there.
-const diskName = 'vesper' + ($('#p-disk').dataset.id ? '-' + $('#p-disk').dataset.id : '');
-const store = {
-  db: null,
-  async open() {
-    if (this.db) return this.db;
-    return this.db = await new Promise((ok, no) => {
-      const r = indexedDB.open(diskName, 1);
-      r.onupgradeneeded = () => r.result.createObjectStore('disk');
-      r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); r.onblocked = () => no(new Error('blocked'));
-    });
-  },
-  async load() {
-    const db = await this.open();
-    return new Promise((ok, no) => {
-      const out = new Map(), t = db.transaction('disk'), c = t.objectStore('disk').openCursor();
-      c.onsuccess = () => { const x = c.result; if (x) { out.set(x.key, new Uint8Array(x.value)); x.continue(); } else ok(out); };
-      c.onerror = () => no(c.error);
-    });
-  },
-  async put(blocks) {
-    const db = await this.open();
-    return new Promise((ok, no) => {
-      const t = db.transaction('disk', 'readwrite', { durability: 'relaxed' }), s = t.objectStore('disk');
-      for (const [i, b] of blocks) if (b) s.put(b.buffer, i); else s.delete(i);
-      t.oncomplete = ok; t.onerror = t.onabort = () => no(t.error || new Error('aborted'));
-    });
-  },
-  async clear() { const db = await this.open(); return new Promise((ok, no) => { const t = db.transaction('disk', 'readwrite'); t.objectStore('disk').clear(); t.oncomplete = ok; t.onerror = () => no(t.error); }); },
-};
-// Block list <-> bytes: u32 "VSPR", u32 disk size in MiB, then { u32 index, 64 KiB }...
-function packDisk(blocks, size) {
-  const r = new Uint8Array(8 + blocks.length * (4 + BLOCK)), v = new DataView(r.buffer);
-  v.setUint32(0, 0x56535052); v.setUint32(4, size / 1048576);
-  blocks.forEach(([i, b], k) => { v.setUint32(8 + k * (4 + BLOCK), i); r.set(b, 12 + k * (4 + BLOCK)); });
-  return r;
+const diskName = 'vesper' + ($('#p-disk').dataset.id ? '-' + $('#p-disk').dataset.id : ''), store = new BlockStore(diskName);
+// how much this site may store: a tenth of the disk in Firefox, or half of it once the user has agreed to that
+async function browserRoom() {
+  const s = navigator.storage; if (!s || !s.estimate) return { quota: Infinity, usage: 0, left: Infinity, more: false };
+  const { quota = Infinity, usage = 0 } = await s.estimate(); return { quota, usage, left: quota - usage, more: !!s.persist && !await s.persisted() };
 }
-function unpackDisk(r) {
-  const v = new DataView(r.buffer, r.byteOffset, r.length), out = new Map();
-  if (v.getUint32(0) !== 0x56535052) throw new Error('not a Vesper disk');
-  for (let p = 8; p + 4 + BLOCK <= r.length; p += 4 + BLOCK) out.set(v.getUint32(p), r.slice(p + 4, p + 4 + BLOCK));
-  return { size: v.getUint32(4) * 1048576, blocks: out };
+const askRoom = async () => { try { return !!navigator.storage && !!navigator.storage.persist && await navigator.storage.persist(); } catch { return false; } };
+// A disk as a file: gzip of u32 "VSPR", u32 its size in MiB, then { u32 index, 64 KiB }...  It may be larger than what fits into memory.
+function packDisk(size, batches) {     // batches: async iterator of [[index, bytes]...] -> Blob
+  const it = batches[Symbol.asyncIterator](), head = new DataView(new ArrayBuffer(8)); head.setUint32(0, 0x56535052); head.setUint32(4, size / 1048576);
+  const s = new ReadableStream({ start(c) { c.enqueue(new Uint8Array(head.buffer)); }, async pull(c) {
+    for (;;) {
+      const { done, value } = await it.next(); if (done) return c.close();
+      const l = value.filter(([, b]) => b.some(x => x)); if (!l.length) continue;
+      const r = new Uint8Array(l.length * (4 + BLOCK)), v = new DataView(r.buffer); l.forEach(([i, b], k) => { v.setUint32(k * (4 + BLOCK), i); r.set(b, k * (4 + BLOCK) + 4); });
+      return c.enqueue(r);
+    }
+  } });
+  return new Response(s.pipeThrough(new CompressionStream('gzip'))).blob();
 }
+// each([[index, bytes]...]) for up to 256 blocks at a time -> { size, count, first: block 0 }
+async function unpackDisk(blob, each = () => {}) {
+  const from = blob.stream().pipeThrough(new DecompressionStream('gzip')).getReader(), head = new Uint8Array(8), num = new Uint8Array(4);
+  let to = head, at = 0, size = 0, count = 0, first = null, l = [];
+  for (;;) {
+    const { done, value } = await from.read(); if (done) break;
+    for (let p = 0; p < value.length;) {
+      const n = Math.min(value.length - p, to.length - at); to.set(value.subarray(p, p + n), at); p += n; at += n; if (at < to.length) continue;
+      at = 0;
+      if (to === head) { const v = new DataView(head.buffer); if (v.getUint32(0) !== 0x56535052) throw new Error('it is not a disk of Vesper'); size = v.getUint32(4) * 1048576; to = num; }
+      else if (to === num) to = new Uint8Array(BLOCK);
+      else { const i = new DataView(num.buffer).getUint32(0); if (!i) first = to; l.push([i, to]); count++; to = num; if (l.length === 256) { await each(l); l = []; } }
+    }
+  }
+  if (!size || at || to !== num) throw new Error('the file is cut off');
+  if (l.length) await each(l);
+  return { size, count, first };
+}
+// GB of the ext4 file system that starts in this block
+const fsGB = b => { if (!b) return 0; const v = new DataView(b.buffer, b.byteOffset + 1024), hi = v.getUint32(0x60, true) & 0x80 ? v.getUint32(0x150, true) : 0; return v.getUint16(0x38, true) === 0xef53 ? Math.ceil((v.getUint32(4, true) + hi * 2 ** 32) * (1024 << v.getUint32(24, true)) / GIB) : 0; };

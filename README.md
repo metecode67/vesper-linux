@@ -36,7 +36,7 @@ Type `tour` for a walk through it.
 
     vesper.html
       page       desktop, windows, files, terminals (xterm.js), sound          web/desk.js, files.js, guest.js, ...
-      worker     the machine's hardware: clock, disks, network, windows        web/machine.js, net.js, tls.js
+      worker     the machine's hardware: clock, disks, network, windows        web/machine.js, disk.js, net.js, ...
         Linux    compiled for wasm64, lowered to 32-bit addressing             kernel/arch/wasm
           user   x86_64 processor: interpreter, and a translator to wasm       kernel/arch/wasm/emu
             dusk, filesd, vesperd      speak for the machine with the page     distro/src
@@ -85,7 +85,7 @@ sooner (`distro/java`). It uses only the first of its two compilers, because the
   Wine writes its registry to disk every 30 seconds; `wineserver -k` ends it and saves at once.
 - One processor, no AVX, no 32-bit *Linux* programs, no kernel modules, no KVM.
 - Memory: 1 GB by default, up to 3 GB; disk: 8 GB by default, up to 64 GB. Both have a slider in *Settings > Machine*. The browser may
-  allow the page less than that. *Settings > Disk > Wipe all storage* removes everything Vesper keeps in the browser.
+  allow the page less than that: Firefox gives a site a tenth of the disk, or half of it if you agree when it asks. *Settings > Disk > Wipe all storage* removes everything Vesper keeps in the browser.
 
 ## A real network
 
@@ -120,6 +120,7 @@ checksums in their lists, Alpine's list by its signature; so two builds some wee
 | `./run.sh -m 1024 -i build/initrd.cpio -d build/root.sqfs -a vesper.ram --net 1 --in 'uname -a\npoweroff -f'` | boot in Node |
 | `node tests/desktop.js vesper.html` or a URL | the desktop, the file manager, and Wayland, X11, Windows and Java programs in Chromium |
 | `node tests/browser.js vesper.html STEP...` | drive the page in Chromium |
+| `node tests/disk.js SEED` | the kept disk against a plain array, with a store that fails now and then |
 | `node tests/http.js vesper.html` | check the network gateway against a local web server |
 | `tests/win/run.sh`, `tests/java/run.sh` | Windows and Java programs, compared with a real processor |
 | `node tests/tls.js` | the gateway's TLS against OpenSSL |

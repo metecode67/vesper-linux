@@ -29,8 +29,8 @@ function text7(b) {
 const kver = /UTS_RELEASE "([^"]+)"/.exec(txt('build/linux/include/generated/utsrelease.h'))[1];
 const version = txt('distro/VERSION').trim();
 const lib = n => strip(txt(`${npm}${n === 'xterm' ? 'xterm/lib/xterm' : `addon-${n}/lib/addon-${n}`}.js`));
-const worker = strip(['tls', 'net', 'machine', 'worker'].map(f => txt(`web/${f}.js`)).join('\n'));
-const ui = strip("(() => {\n'use strict';\n" + ['base', 'icons', 'desk', 'apps', 'files', 'guest', 'panel', 'main'].map(f => txt(`web/${f}.js`)).join('\n') + '\n})();').replace('/*@apps*/[]', () => JSON.stringify(JSON.parse(txt('distro/apps.json'))));
+const worker = strip(['tls', 'net', 'machine', 'blocks', 'disk', 'worker'].map(f => txt(`web/${f}.js`)).join('\n'));
+const ui = strip("(() => {\n'use strict';\n" + ['blocks', 'base', 'icons', 'desk', 'apps', 'files', 'guest', 'panel', 'main'].map(f => txt(`web/${f}.js`)).join('\n') + '\n})();').replace('/*@apps*/[]', () => JSON.stringify(JSON.parse(txt('distro/apps.json'))));
 const js = [...['xterm', 'fit', 'web-links', 'webgl', 'unicode11'].map(lib), `const VERSION=${JSON.stringify(version)},KERNEL=${JSON.stringify(kver)};`, ui].join('\n;\n');
 const data = { kernel: gz(rd('build/vmlinux.wasm')), root: rd(env('ROOT') || 'build/root.sqfs'), initrd: gz(rd('build/initrd.cpio')), disk: gz(sparse('build/disk.img')) };
 const [before, after] = txt('web/index.html').replace('/*@css*/', () => txt(`${npm}xterm/css/xterm.css`) + txt('web/style.css')).replace('/*@js*/', () => js).split('<!--@payload-->');

@@ -128,7 +128,16 @@ async function pushFeed() {            // one file after the other, in pieces, w
   }
   if (t) t.remove(); feeding = false;
 }
-const upload = list => { if (!guestReady) return toast('The system is still starting.', true); feed.push(...list); pushFeed(); };
+const upload = async list => {
+  if (!guestReady) return toast('The system is still starting.', true);
+  const n = list.reduce((n, f) => n + (f.file ? f.file.size : 0), 0);
+  if (n > 5e7 && keeping) {            // rather now than in the middle of it
+    let q = await browserRoom().catch(() => null);
+    if (q && q.left < n * 1.02 && q.more && await ask({ title: 'More room is needed', text: `This is ${mb(n)}, but the browser lets this page store only ${mb(Math.max(0, q.left))} more. Allow more? The browser may ask you, too.`, buttons: ['Cancel', 'Allow more'], parent: null })) { await askRoom(); q = await browserRoom(); }
+    if (q && q.left < n * 1.02) { toast(`Not enough room: this is ${mb(n)}, and the browser lets this page store only ${mb(Math.max(0, q.left))} more.`, true); for (const f of list) if (f.done) f.done('no room'); return; }
+  }
+  feed.push(...list); pushFeed();
+};
 const writeFile = (path, data) => new Promise((ok, no) => upload([{ file: new Blob([data]), path, quiet: true, done: e => e ? no(new Error(e)) : ok() }]));
 let dragDepth = 0; const dropped = () => { dragDepth = 0; $('#drop').hidden = true; };
 addEventListener('dragenter', e => { if (e.dataTransfer.types.includes('Files')) { dragDepth++; if (!(e.target.closest && e.target.closest('.fileview, .places, .pathbar'))) $('#drop').hidden = false; e.preventDefault(); } });
