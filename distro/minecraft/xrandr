@@ -1,0 +1,6 @@
+#!/bin/sh
+# LWJGL asks this program for the sizes of the screen, and stops if it is not there.  Windows can have any size here; full screen is for the page to do.
+[ "$1" = -q ] || [ $# = 0 ] || exit 0
+echo "Screen 0: minimum 16 x 16, current 1280 x 800, maximum 32767 x 32767
+default connected primary 1280x800+0+0 0mm x 0mm
+   1280x800      60.00*+"

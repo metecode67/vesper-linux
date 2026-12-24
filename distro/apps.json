@@ -26,6 +26,7 @@
   {"n":"Wine Settings","d":"winecfg","g":"wine winecfg","i":["glass","wine"],"if":"wine"}]],
  ["Play", [
   {"n":"DOOM","d":"The shareware episode","s":"doom","i":["flame","rose"]},
+  {"n":"Minecraft 1.8.9","d":"Singleplayer; the first start gets it from Mojang","g":"minecraft","i":["cube","moss"],"if":"minecraft"},
   {"n":"Gears","d":"3D graphics","g":"glxgears","i":["cube","blue"]},
   {"n":"NetHack","d":"Find the amulet","t":"nethack","i":["@","plum"]},
   {"n":"Eyes","d":"They follow you","g":"xeyes","i":["eyes","sea"]},

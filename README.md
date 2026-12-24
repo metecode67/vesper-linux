@@ -25,6 +25,8 @@ site makes one, or `./build.sh`, the first time in about 25 minutes, see [Buildi
 - **A file manager** like Thunar: icons or a detailed list, places at the side, tabs, copy, move and link by drag and drop, trash, bulk rename,
   properties and permissions, archives, search, "open with", folders that update themselves. Drop files on it to bring them in.
 - **Java**: OpenJDK 25 with `javac`, `jshell` and Swing. `java -jar program.jar`, or a double-click.
+- **Minecraft 1.8.9**, singleplayer without signing in: `minecraft`, or *Play* in the menu. The game is Mojang's and not in here. The first
+  start gets it from Mojang's servers, which web pages may read, and you need to have bought it. See [How it works](#how-it-works).
 - **Windows programs**, 32 and 64-bit, through Wine: `wine setup.exe`, `./program.exe`, or a double-click.
 - A shell with the usual tools, vim, nano, mc, tmux, htop, git, curl, strace, Python 3.14 with pip, Lua, QuickJS, SQLite,
   a C compiler (tcc), nasm, binutils.
@@ -100,6 +102,15 @@ is to write files. Without the page, the kernel unpacks, which is still four tim
 sooner (`distro/java`). It uses only the first of its two compilers, because the second takes longer here than it saves;
 `-XX:TieredStopAtLevel=4` turns it on for programs that compute for minutes.
 
+**Minecraft** 1.8.9 runs on this Java. Of what it consists of, web pages may read only the game and its server from Mojang, not the libraries.
+But the server has nearly all of these inside, and the others are free software and in the image: LWJGL, a sound library, ICU, JOpt. The launcher
+(`distro/minecraft/minecraft`) takes the signature off its local copy, which Java would check for each class, and changes a few numbers in it, as
+mods do: 49 chunks around the starting point instead of 625, animals up to 4 chunks away instead of 8, saving every five minutes. `minecraft
+--original` leaves them as they are. On a server's processor with 2.1 GHz it is in the menu after a minute, makes a world in half a minute, and draws
+5 to 10 pictures per second at a view distance of 3 chunks, once it has warmed up; a fast desktop should manage twice that. *Sleep* in the menu of Vesper
+keeps the running game: it is back two seconds after waking.
+Sounds may not be read by web pages: they come from the `assets` folder of your own `.minecraft`, or through the relay.
+
 ## Limits
 
 - **Network:** a page may only read from sites that allow it (CORS). PyPI, npm, the Nix cache, jsDelivr and raw GitHub files
@@ -139,7 +150,7 @@ from `https://` needs a `wss://` address, so put a TLS proxy in front; from `fil
 (`--single-branch` leaves out the 215 MB of the website.) This downloads what is not written here, builds and writes `vesper.html`. It needs Linux on x86_64, about 9 GB of disk and:
 clang, lld and llvm 18, g++, make, flex, bison, bc, cmake, ninja, python3, perl, dpkg, ar, curl, xz, patch, openssl and Node.js 24. Wine makes its
 C: drive and Java its image in a chroot, so run it as root or where user namespaces are allowed. `WINE=0` leaves Wine out,
-`JAVA=0` leaves Java out: `WINE=0 JAVA=0 ./build.sh`.
+`JAVA=0` leaves Java out: `WINE=0 JAVA=0 ./build.sh`. `MINECRAFT=0` leaves out the libraries for it.
 
 Sources have fixed versions and checksums. The packages of Alpine and Debian are the newest of their releases, checked against the
 checksums in their lists, Alpine's list by its signature; so two builds some weeks apart differ a little.
@@ -158,6 +169,7 @@ checksums in their lists, Alpine's list by its signature; so two builds some wee
 | `node tests/gl/run.js vesper.html` | OpenGL on the page's graphics card, compared with Mesa on a real processor |
 | `node tests/disk.js SEED` | the kept disk against a plain array, with a store that fails now and then |
 | `node tests/http.js vesper.html` | check the network gateway against a local web server |
+| `node tests/minecraft.js vesper.html` | gets Minecraft as its launcher does, makes a world, looks around, walks, saves |
 | `tests/win/run.sh`, `tests/java/run.sh` | Windows and Java programs, compared with a real processor |
 | `tests/win/3d.js` | Direct3D and OpenGL under Wine with a new disk, with one from an old version, and without WebGL |
 | `node tests/tls.js` | the gateway's TLS against OpenSSL |

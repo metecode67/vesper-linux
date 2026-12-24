@@ -1,0 +1,9 @@
+Minecraft itself is not here. It belongs to Mojang; /usr/bin/minecraft gets it from Mojang's servers when somebody starts it.
+
+These free libraries, which it uses, are, as Mojang's https://libraries.minecraft.net has them, unchanged:
+  LWJGL 2.9.4 (lwjgl, lwjgl_util, liblwjgl64.so)    BSD, (c) Lightweight Java Game Library Project, https://github.com/LWJGL/lwjgl
+  JOpt Simple 4.6                                   MIT, (c) Paul R. Holser, Jr., https://github.com/jopt-simple/jopt-simple
+  ICU4J 51.2, a part of it                          ICU licence, (c) International Business Machines Corporation and others, https://icu.unicode.org
+  SoundSystem, CodecWav, CodecJOrbis, LibraryJavaSound, LibraryLWJGLOpenAL
+                                                    (c) Paul Lamb, http://www.paulscode.com: free to use, change and pass on for any purpose, if the
+                                                    author is named; CodecJOrbis has JOrbis in it: LGPL 2, (c) JCraft, http://www.jcraft.com/jorbis

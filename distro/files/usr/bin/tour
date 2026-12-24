@@ -40,6 +40,7 @@ next
 page "Java" <<'T'
 `java`, `javac`, `jshell` and the rest of OpenJDK 25, with Swing.
 `java -jar program.jar`, or a double-click in the file manager.
+`minecraft` plays 1.8.9, if you have bought it. It comes from Mojang.
 
 This compiles for a while and then opens a window:
 `cd /tmp; javac -d . /usr/share/vesper/examples/Clock.java; java Clock`

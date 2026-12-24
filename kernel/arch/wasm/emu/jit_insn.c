@@ -218,7 +218,8 @@ static void ea_noseg(void)
 static void ea(void)			/* address of the r/m operand -> L_VA */
 {
 	ea_noseg();
-	J.stack = !J.i->seg && J.i->index < 0 && (J.i->base == RSP || (J.i->base == RBP && J.frame));
+	/* not Java's look at whether there is room for more, 80 KB further down, at the start of each method */
+	J.stack = !J.i->seg && J.i->index < 0 && (J.i->base == RSP || (J.i->base == RBP && J.frame)) && J.i->disp > -4096 && J.i->disp < 8192;
 	if (J.i->seg) {
 		ldx64(J.i->seg == 1 ? offsetof(struct x86_cpu, fs_base) : offsetof(struct x86_cpu, gs_base));
 		O(I64_ADD);

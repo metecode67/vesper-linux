@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- What Minecraft says goes to the terminal.  The filter is Mojang's, against CVE-2021-44228. -->
+<Configuration status="ERROR">
+  <Appenders><Console name="SysOut" target="SYSTEM_OUT"><PatternLayout pattern="[%d{HH:mm:ss}] %msg%n" /></Console></Appenders>
+  <Loggers><Root level="info">
+    <filters>
+      <MarkerFilter marker="NETWORK_PACKETS" onMatch="DENY" onMismatch="NEUTRAL" />
+      <RegexFilter regex="(?s).*\$\{[^}]*\}.*" onMatch="DENY" onMismatch="NEUTRAL" />
+    </filters>
+    <AppenderRef ref="SysOut" />
+  </Root></Loggers>
+</Configuration>

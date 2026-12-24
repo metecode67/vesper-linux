@@ -176,7 +176,7 @@ function guestEl(id) {
     if (e.target.closest('.guest') !== g) return;
     dusk.last = e; e.preventDefault(); sink.focus({ preventScroll: true });
     if (dusk.lock === g && !locked()) g.requestPointerLock();
-    if (!locked()) g.setPointerCapture(e.pointerId);
+    else if (!locked()) g.setPointerCapture(e.pointerId);
     if (e.pointerType === 'touch') { dusk.say(at(e)); touch = { x: e.clientX, y: e.clientY, mode: 'tap', timer: setTimeout(() => { touch.mode = 'held'; if (navigator.vibrate) navigator.vibrate(15); }, 480) }; return; }
     if (!locked()) dusk.say(at(e));
     press(BUTTONS[e.button] || BUTTONS[0], 1);
@@ -202,7 +202,11 @@ function guestEl(id) {
 addEventListener('pointerup', e => { if (dusk.drag) { dusk.last = e; dusk.say(`b ${BUTTONS[0]} 0`); } }, true);
 addEventListener('pointermove', e => { if (dusk.drag) { dusk.last = e; moveDrag(); if (!e.target.closest || !e.target.closest('.guest')) dusk.say('l'); } }, true);
 addEventListener('pointerdown', e => { if (dusk.up && !(e.target.closest && e.target.closest('.guest'))) dusk.say('d'); }, true);
-document.addEventListener('pointerlockchange', () => dusk.say(document.pointerLockElement ? 'Y1' : 'Y0'));
+document.addEventListener('pointerlockchange', () => {
+  const on = document.pointerLockElement; dusk.say(on ? 'Y1' : 'Y0');
+  // The browser keeps the Esc with which one gets the mouse back.  The game has to know: it is what opens its menu.
+  if (!on && dusk.lock) { dusk.say(`k ${KEYS.Escape} 1`); dusk.say(`k ${KEYS.Escape} 0`); }
+});
 
 // ------------------------------------------------------------- keyboard
 // It all goes through one field that nobody sees: this is where browsers hand out what was pasted, or put together by an input method.

@@ -1,7 +1,7 @@
 #!/bin/sh
 # fetch.sh: everything that is not written here, into build/dl (checked), and unpack it
 set -eu
-cd "$(dirname "$0")/.."; T=$PWD/tools; mkdir -p build/dl/npm build/dl/doom build/dl/nix build/dl/wl build/dl/apk build/dl/idx build/dl/mesa; cd build/dl
+cd "$(dirname "$0")/.."; T=$PWD/tools; mkdir -p build/dl/npm build/dl/doom build/dl/nix build/dl/wl build/dl/apk build/dl/idx build/dl/mesa build/dl/minecraft; cd build/dl
 get() { # SHA256 FILE URL
   [ -f "$2" ] || { echo "  $2"; curl -fsSL --retry 3 -o "$2.part" "$3"; mv "$2.part" "$2"; }
   echo "$1  $2" | sha256sum -c --quiet
@@ -29,6 +29,19 @@ for f in doomgeneric/Makefile LICENSE; do [ -f "doom/${f##*/}" ] || curl -fsS -o
 [ -d doom/src ] || python3 -I "$T/getdoom.py" doom/src
 get 5802f176c0303e228095b5312def53de602781cf4c53e79842257484a0d9e938 doom/wad.deb $DEB/non-free/d/doom-wad-shareware/doom-wad-shareware_1.9.fixed-5_all.deb
 [ -d doom/wad ] || { mkdir doom/wad; ( cd doom/wad; ar x ../wad.deb; tar xf data.tar.*; ); }
+
+# free libraries that Minecraft uses.  The game itself is not fetched here, but by the one who plays it: distro/minecraft/minecraft
+mc() { get "$1" "minecraft/${2##*/}" "https://libraries.minecraft.net/$2"; }
+mc 3fcfbe3203c2ea521bf7640484fd35d6303186ea2e08e72f032d640ca067ffda net/sf/jopt-simple/jopt-simple/4.6/jopt-simple-4.6.jar
+mc 147592c5eb8e11fc8394125954f877acf25918bae13aa210c2825aefc3030ed8 com/ibm/icu/icu4j-core-mojang/51.2/icu4j-core-mojang-51.2.jar
+mc 6c4b4e50e608763564afa1bde2d25ece9dd715e7c9129540faa1faded4896506 com/paulscode/codecjorbis/20101023/codecjorbis-20101023.jar
+mc bb7d17b340afe6abdfbfdaa03683bce4aef39a64887dbab0636eaff3cf2d59ba com/paulscode/codecwav/20101023/codecwav-20101023.jar
+mc 333bbefeff5eb1722dc9b8d2e26c38bc69c1efa07d0ca870480f29d8858aa336 com/paulscode/libraryjavasound/20101123/libraryjavasound-20101123.jar
+mc 107d11509f6af59b8c2ba23df828bc5d3c4e067b58f3d858c7deb90ca5308f84 com/paulscode/librarylwjglopenal/20100824/librarylwjglopenal-20100824.jar
+mc 2882d64550240dd0c026724da664d9f97ef205c91d6a85273d10790d88608f34 com/paulscode/soundsystem/20120107/soundsystem-20120107.jar
+mc 833e721817f70d1445eec13d8ce5a86e12af70efac5014356302e2bbc68b3fe2 org/lwjgl/lwjgl/lwjgl/2.9.4-nightly-20150209/lwjgl-2.9.4-nightly-20150209.jar
+mc 034456b132a336b72757325bb7aaf99e075681ee5650d2bea21717bd485de42f org/lwjgl/lwjgl/lwjgl_util/2.9.4-nightly-20150209/lwjgl_util-2.9.4-nightly-20150209.jar
+mc d312147c3999b868fd649887f45203a4195bc10fc563cee4c4f8d22761421f94 org/lwjgl/lwjgl/lwjgl-platform/2.9.4-nightly-20150209/lwjgl-platform-2.9.4-nightly-20150209-natives-linux.jar
 
 # the list of packages that vpkg knows (moves with the channel, so no checksum)
 C=https://channels.nixos.org/nixos-25.11

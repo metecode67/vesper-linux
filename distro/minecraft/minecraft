@@ -1,0 +1,155 @@
+#!/usr/bin/python3 -I
+"""minecraft [--name NAME] [--memory MB] [--size WxH] [--original] [--setup]: Minecraft 1.8.9, singleplayer, without signing in.
+
+The game belongs to Mojang and is not part of Vesper.  The first start gets it from Mojang's own servers (17 MB), and you
+need to have bought it.  Everything is in ~/.minecraft; put the folder "assets" of your own .minecraft there for sounds.
+"""
+import hashlib, json, os, re, shutil, struct, subprocess, sys, urllib.request, zipfile
+
+VERSION = '1.8.9'
+MANIFEST = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'
+LIB = '/usr/lib/vesper/minecraft'
+HOME = os.path.expanduser('~/.minecraft')
+DIR = f'{HOME}/versions/{VERSION}'
+SOUNDS = 'https://resources.download.minecraft.net'
+
+def say(s, end='\n'): print(s, end=end, flush=True)
+def sha1(p):
+    h = hashlib.sha1()
+    with open(p, 'rb') as f:
+        while b := f.read(1 << 20): h.update(b)
+    return h.hexdigest()
+
+def get(url, path, sha, size=0, what=''):
+    """a file that is there and complete, from Mojang if need be"""
+    if os.path.exists(path) and sha1(path) == sha: return
+    os.makedirs(os.path.dirname(path), exist_ok=True); part = path + '.part'; got = 0
+    with urllib.request.urlopen(url, timeout=60) as r, open(part, 'wb') as f:
+        while b := r.read(1 << 17):
+            f.write(b); got += len(b)
+            if what and sys.stdout.isatty(): say(f'\r  {what}: {got / 1e6:.1f} of {size / 1e6:.1f} MB ', end='')
+    if what and sys.stdout.isatty(): say('')
+    if sha1(part) != sha: os.unlink(part); raise OSError(f'{url} is not what it should be')
+    os.replace(part, path)
+
+# ---- the local copy of the game is changed in a few places, as mods do it: it was made for a processor many times as fast
+def swap(b, *changes):
+    for old, new, n in changes:
+        old, new = bytes.fromhex(old), bytes.fromhex(new)
+        if b.count(old) != n: raise ValueError('this is another Minecraft')
+        b = b.replace(old, new)
+    return b
+CHANGES = {
+    # 49 chunks around the place where one starts, not 625; saving every five minutes, not every 45 seconds
+    'net/minecraft/server/MinecraftServer.class': (('11ff40', '11ffd0', 2), ('1100c0a3', '110030a3', 2), ('1102716c', '1100316c', 1), ('11038470', '11177070', 1)),
+    'adm.class': (('11008036', '11003036', 1),),
+    # animals and monsters appear up to 4 chunks away, not 8: those further away are not even loaded, and would be made again and again
+    'adt.class': (('1008360a', '1004360a', 1),),
+    # each tick a look at 100 blocks nearby that may smoke or drip, not at 1000
+    'bdb.class': (('1103e8a2', '110064a2', 1),),
+    # at most 4 ticks to catch up before the next picture, not 10: else a slow picture makes the next one even slower
+    'avl.class': (('100aa4', '1004a4', 1), ('100ab5', '1004b5', 1)),
+}
+def make_game(src, dst, changes):
+    """the client without its signature, which Java would check for each class again.  Only the list at the end of the file is written anew."""
+    shutil.copyfile(src, dst + '.part')
+    with zipfile.ZipFile(dst + '.part', 'a') as z:
+        new = {n: swap(z.read(n), *c) for n, c in changes.items()}
+        for i in [i for i in z.filelist if i.filename in new or re.match(r'META-INF/([^/]*\.(SF|RSA|DSA)|MANIFEST\.MF)$', i.filename)]:
+            z.filelist.remove(i); del z.NameToInfo[i.filename]
+        z._didModify = True
+        for n, b in new.items(): z.writestr(zipfile.ZipInfo(n, (1980, 1, 1, 0, 0, 0)), b)
+    os.replace(dst + '.part', dst)
+
+# ---- start
+JARS = f'{DIR}/{VERSION}-vesper.jar', f'{DIR}/libraries.jar'
+def mark(): return hashlib.sha1(repr(CHANGES).encode()).hexdigest()      # other changes: make it again
+def ready():
+    try: return open(f'{DIR}/.vesper').read() == mark() and all(map(os.path.exists, JARS))
+    except OSError: return False
+
+def setup():
+    """-> the class path"""
+    game, libs = JARS
+    if not ready():
+        say(f'Minecraft {VERSION} belongs to Mojang; you need to have bought it: https://www.minecraft.net\nGetting it from Mojang, this one time:')
+        meta = json.load(urllib.request.urlopen(MANIFEST, timeout=60)); v = next(x for x in meta['versions'] if x['id'] == VERSION)
+        get(v['url'], f'{DIR}/{VERSION}.json', v['sha1']); d = json.load(open(f'{DIR}/{VERSION}.json'))['downloads']
+        get(d['client']['url'], f'{DIR}/{VERSION}.jar', d['client']['sha1'], d['client']['size'], 'the game')
+        # its server has nearly all libraries in it, and unlike them web pages may read it
+        get(d['server']['url'], libs, d['server']['sha1'], d['server']['size'], 'its libraries')
+        make_game(f'{DIR}/{VERSION}.jar', game, CHANGES)
+        with open(f'{DIR}/.vesper', 'w') as f: f.write(mark())
+    return game, libs
+
+def sounds():
+    """1.8's list of sounds, and the sounds but for music, if this machine may get them: web pages may not read Mojang's server for these"""
+    index = f'{HOME}/assets/indexes/1.8.json'
+    if not os.path.exists(index):
+        a = json.load(open(f'{DIR}/{VERSION}.json'))['assetIndex']; get(a['url'], index, a['sha1'])
+    l = [o for n, o in json.load(open(index))['objects'].items() if n.startswith('minecraft/sounds') and not n.startswith(('minecraft/sounds/music', 'minecraft/sounds/records'))]
+    path = lambda o: f"{HOME}/assets/objects/{o['hash'][:2]}/{o['hash']}"
+    todo = [o for o in l if not os.path.exists(path(o))]
+    if not todo: return True
+    try: get(f"{SOUNDS}/{todo[0]['hash'][:2]}/{todo[0]['hash']}", path(todo[0]), todo[0]['hash'])
+    except OSError: return len(todo) < len(l) // 2
+    say(f'Getting {len(todo)} sounds:'); from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(12) as e:
+        for n, _ in enumerate(e.map(lambda o: get(f"{SOUNDS}/{o['hash'][:2]}/{o['hash']}", path(o), o['hash']), todo)):
+            if sys.stdout.isatty() and n % 10 == 0: say(f'\r  {n} ', end='')
+    say(''); return True
+
+def silence():
+    """a sound engine that refuses to start, which the game bears; the real one keeps the processor busy even without a single sound.  -> its place"""
+    u = lambda s: b'\1' + struct.pack('>H', len(s)) + s.encode(); r = lambda tag, *x: bytes([tag]) + b''.join(struct.pack('>H', i) for i in x)
+    pool = [u('paulscode/sound/SoundSystem'), r(7, 1), u('java/lang/Object'), r(7, 3), u('<init>'), u('()V'), u('Code'), r(12, 5, 6), r(10, 4, 8), u('java/lang/RuntimeException'), r(7, 10),
+            u('(Ljava/lang/String;)V'), r(12, 5, 12), r(10, 11, 13), u('There are no sounds'), r(8, 15)]
+    code = bytes([0x2a, 0xb7, 0, 9, 0xbb, 0, 11, 0x59, 0x12, 16, 0xb7, 0, 14, 0xbf]); body = struct.pack('>HHI', 3, 1, len(code)) + code + bytes(4)
+    p = f'{DIR}/silence/paulscode/sound/SoundSystem.class'; os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, 'wb') as f: f.write(struct.pack('>IHHH', 0xcafebabe, 0, 50, len(pool) + 1) + b''.join(pool) + struct.pack('>9H', 0x21, 2, 4, 0, 0, 1, 1, 5, 6) + struct.pack('>HHI', 1, 7, len(body)) + body + bytes(2))
+    return f'{DIR}/silence'
+
+def options(loud):
+    """what a slow processor can bear, once; all of it can be changed in the game"""
+    p = f'{HOME}/options.txt'; old = open(p).read() if os.path.exists(p) else ''
+    if not old:
+        with open(p, 'w') as f:
+            f.write('\n'.join('renderDistance:3 fancyGraphics:false ao:0 particles:2 mipmapLevels:0 enableVsync:false useVbo:true maxFps:60 guiScale:2 renderClouds:false bobView:false '
+                              'entityShadows:false snooperEnabled:false'.split()) + f'\nsoundCategory_master:{1.0 if loud else 0.0}\n')
+    elif loud and 'soundCategory_master:0.0' in old and not os.path.exists(f'{HOME}/.vesper-sound'):
+        with open(p, 'w') as f: f.write(old.replace('soundCategory_master:0.0', 'soundCategory_master:1.0'))
+    if loud: open(f'{HOME}/.vesper-sound', 'w').close()
+
+def main():
+    a = sys.argv[1:]; name, mb, size, only = 'Player', 0, '', False
+    while a:
+        x = a.pop(0)
+        if x == '--name': name = a.pop(0)
+        elif x == '--memory': mb = int(a.pop(0))
+        elif x == '--size': size = a.pop(0)
+        elif x == '--original': CHANGES.clear()
+        elif x == '--setup': only = True
+        else: say(__doc__.strip()); return 0 if x in ('-h', '--help') else 1
+    if not re.fullmatch(r'\w{1,16}', name): say('A name has up to 16 letters, digits and _.'); return 1
+    if not only and not sys.stdout.isatty() and not ready():     # from the menu: show what happens in a window
+        subprocess.run(['foot', '-T', 'Minecraft', '-W', '92x14', sys.argv[0], '--setup', *(['--original'] if not CHANGES else [])])
+        if not ready(): return 1
+    try: jars = setup(); loud = sounds()
+    except (OSError, ValueError, StopIteration) as e: say(f'Minecraft cannot be set up: {e}'); return 1
+    options(loud)
+    if not loud: say('Without sounds: web pages may not get them from Mojang. Put the folder "assets" of your own\n.minecraft into ~/.minecraft here, or set up the relay (Settings, Network).')
+    if only: return 0
+    total = int(re.search(r'MemTotal:\s+(\d+)', open('/proc/meminfo').read())[1]) // 1024; mb = mb or max(256, min(1024, total // 2))
+    slow = '' if os.path.exists('/dev/dri/renderD128') else ' This browser offers no graphics card (WebGL 2), so the game will be far too slow to play: Settings, Machine, 3D graphics says more.'
+    if slow or not sys.stdout.isatty():         # from the menu: nothing is to be seen until its window comes
+        subprocess.Popen(['notify-send', '-t', '45000', '-a', 'Minecraft', 'Minecraft is starting', 'Its window comes in about a minute.' + slow], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if total < 1500: say('It is happier with 2 GB of memory: Settings, Machine.')
+    say(f'Starting Minecraft {VERSION}. That takes about a minute.{slow}')
+    env = {**os.environ, 'LD_PRELOAD': f'{LIB}/libglibc-chk.so', 'PATH': f"{LIB}/bin:{os.environ.get('PATH', '')}", 'DISPLAY': os.environ.get('DISPLAY') or ':0', 'ALSOFT_CONF': f'{LIB}/alsoft.conf'}
+    cmd = ['java', '-XX:+UseSerialGC', '-XX:+DisableExplicitGC', f'-Xmx{mb}m', '-Dlog4j2.disable.jmx=true', f'-Dlog4j.configurationFile={LIB}/log4j2.xml', f'-Djava.library.path={LIB}/natives', '--enable-native-access=ALL-UNNAMED',
+           '-cp', ':'.join([*([] if loud else [silence()]), *jars, *sorted(f'{LIB}/{f}' for f in os.listdir(LIB) if f.endswith('.jar'))]), 'net.minecraft.client.main.Main',
+           '--username', name, '--version', VERSION, '--gameDir', HOME, '--assetsDir', f'{HOME}/assets', '--assetIndex', '1.8', '--uuid', hashlib.md5(('OfflinePlayer:' + name).encode()).hexdigest(),
+           '--accessToken', '0', '--userProperties', '{}', '--userType', 'legacy', *(['--width', size.split('x')[0], '--height', size.split('x')[1]] if size else [])]
+    os.chdir(HOME); os.execvpe('java', cmd, env)
+
+sys.exit(main())
