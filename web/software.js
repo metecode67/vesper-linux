@@ -2,7 +2,7 @@
 const SHELF = [
   ['Games', 'flame', 'superTuxKart neverball openarena teeworlds armagetronad extremetuxracer xmoto superTux wesnoth openttd warzone2100 freeciv hedgewars pingus chromium-bsu crawlTiles gnome-chess gnome-mines aisleriot'],
   ['Retro', 'grid', 'dosbox scummvm gzdoom ironwail mgba fceux mednafen retroarch'],
-  ['Pictures', 'image', 'gimp inkscape krita darktable rawtherapee blender feh gthumb'],
+  ['Pictures', 'image', 'gimp inkscape krita darktable rawtherapee feh gthumb'],
   ['Sound and video', 'play', 'mpv vlc audacity lmms ardour musescore'],
   ['Office', 'page', 'libreoffice gnumeric abiword evince mupdf zathura xournalpp'],
   ['Internet', 'globe', 'netsurf-browser chromium thunderbird hexchat pidgin filezilla transmission_4-gtk qbittorrent wireshark'],

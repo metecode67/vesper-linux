@@ -22,6 +22,8 @@ page "Get more software" <<'T'
 `vpkg install nodejs`       get one, with everything it needs
 `vpkg run cowsay hello`     use one without installing it
 
+"Software" in the menu does the same with the mouse.
+
 `pip install` and npm work, too. Programs can fetch from every site that
 lets web pages read it. A relay (Settings, Network) removes that limit.
 T
@@ -61,6 +63,7 @@ Programs for Wayland and X11 just open their windows on this desktop:
 `doom`        arrow keys, Ctrl to fire, Space to open doors
 `plasma`      a framebuffer demo; Ctrl+C ends it
 `vfetch`      shows off the machine
+`notify-send "Tea is ready"`    a message on the desktop
 
 `cd /usr/share/vesper/www && python3 -m http.server` starts a web server:
 `open 8000` shows it.

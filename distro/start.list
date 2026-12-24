@@ -143,7 +143,6 @@ usr/share/X11/xkb/types/pc
 etc/bash/bash_completion.sh
 etc/bash/bashrc
 etc/fonts/conf.avail/45-dejavu.conf
-etc/fonts/conf.avail/75-yes-terminus.conf
 etc/fonts/conf.avail/90-tt-dejavu.conf
 etc/fonts/fonts.conf
 etc/group

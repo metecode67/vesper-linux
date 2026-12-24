@@ -7,7 +7,6 @@ case $n in wine|wine64) ;; *) set -- "$n" "$@";; esac
 case $1 in --warm) ;; -*) exec $W "$@";; *.[mM][sS][iI]) set -- msiexec /i "$@";; esac
 [ -e /dev/dri/renderD128 ] || export WINE_D3D_CONFIG=${WINE_D3D_CONFIG-renderer=no3d}
 export WINEDEBUG=${WINEDEBUG--all} WINEDLLOVERRIDES=${WINEDLLOVERRIDES-winemenubuilder.exe=d} DISPLAY=${DISPLAY-:0}
-export FONTCONFIG_FILE=${FONTCONFIG_FILE-/etc/fonts/wine.conf}
 P=${WINEPREFIX:-$HOME/.wine} R=/run/vesper/wine
 # What Wine runs in the background is started here, away from the pipes that this program may be part of: they would not
 # close.  keep.exe does nothing but use the desktop, which would otherwise be started anew for each program with windows.

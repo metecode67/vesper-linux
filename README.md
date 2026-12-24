@@ -31,7 +31,8 @@ site makes one, or `./build.sh`, the first time in about 25 minutes, see [Buildi
   `vpkg search`, `vpkg install nodejs`, `vpkg run cowsay hello`. All signatures are checked, and graphical programs appear in the menu.
 - musl and glibc, with the X11, Wayland, sound and OpenGL libraries that programs from elsewhere expect, so most x86_64 Linux binaries run
   as they are: `chmod +x` and go.
-- **A system monitor** with graphs of processor, memory and network, to end programs that went wrong. DOOM with sound, and a framebuffer demo.
+- **A system monitor** with graphs of processor, memory and network, to end programs that went wrong. Notifications of programs
+  (D-Bus, `notify-send`). DOOM with sound, and a framebuffer demo.
 - Your changes are kept in the browser: about two seconds after a program wrote them, at once with `sync`, and when you leave
   the tab. *Save as HTML* writes a copy of the page with your machine inside, with the programs that are open if you want.
 
@@ -85,7 +86,8 @@ this machine trusts. It prefers ChaCha20-Poly1305 (`web/chacha.c`), which costs 
 **Wine** is Alpine's package without debug symbols and without DLLs that have no use here (`distro/wine/drop`).
 The work was underneath it: a 32-bit mode for the processor with segments, signals and `set_thread_area()`; caches
 that survive the switch between Wine and its server; the kernel's `ntsync`; TLS 1.2 in the gateway, because Windows' own HTTPS
-functions do not offer 1.3. Its C: drive is made when the image is built, so there is nothing to set up. `tests/win` compares
+functions do not offer 1.3. Its C: drive is made when the image is built, so there is nothing to set up. A tiny program, `distro/wine/keep.c`,
+keeps Wine's desktop alive between programs, which makes the next one open in under a second. `tests/win` compares
 what Windows programs print here with what they print on a real processor.
 
 **Installing** uses what the browser has and the machine has not: more processors. `vpkg` asks `/dev/unpack` (`arch/wasm/drivers/unpack.c`)

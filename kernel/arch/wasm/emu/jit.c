@@ -30,6 +30,7 @@
 #define ENTRY_MASK ((1 << ENTRY_BITS) - 1)
 #define CODE_MAX (768 * 1024)
 
+struct x86_way;
 struct x86_region {
 	u32 slot, n_insns;
 	u32 owned;			/* blocks that enter here */
@@ -41,6 +42,8 @@ struct x86_region {
 	 * spare: x86_defer_free() writes to it while others may be in use.
 	 */
 	struct x86_insn *insns;
+	struct x86_way *ways;		/* the same goes for this */
+	u32 n_ways;
 	u32 n_pages;
 	u32 bytes;			/* size of the module */
 	u32 pfn[NPAGES];
@@ -82,7 +85,7 @@ static u32 page_pfn[NPAGES];
 static s32 page_no[NPAGES];
 static u32 n_pages, last_page;
 static struct { u8 type; s16 id; } labels[MAX_BLOCKS * 2 + 64];
-enum { LB_OTHER, LB_BLOCK, LB_LOOP, LB_DISPATCH, LB_FAULT, LB_EXIT, LB_LEAVE, LB_INDIRECT, LB_NOTE, LB_RETURN };
+enum { LB_OTHER, LB_BLOCK, LB_LOOP, LB_DISPATCH, LB_FAULT, LB_EXIT, LB_LEAVE, LB_INDIRECT, LB_RETURN };
 u8 j_local[N_LOCALS], j_local_used[N_LOCALS], j_fn[F_NR], j_fn_used[F_NR];
 
 /* ------------------------------------------------------------- flags */
@@ -717,43 +720,88 @@ static void home_of(u32 rip)
 }
 
 /*
+ * Where indirect jumps and returns can go on within the region: a hash table
+ * of its entries, by their distance from the home page.  Interpreters jump
+ * like that for each of their instructions, so it has to be quick.  Entries
+ * that find their place taken are left out: they are entered from outside.
+ */
+struct x86_way { s32 off; u32 dispatch; };
+static u32 ways_mul, ways_shift;
+#define WAY(off) ((u32)(off) * ways_mul >> ways_shift)
+
+static void make_ways(struct x86_region *r)
+{
+	static const u32 muls[] = { 0x9e3779b1, 0x85ebca77, 0xc2b2ae3d, 0x27d4eb2f, 0x165667b1, 0xd3a2646d, 0xfd7046c5, 0xb55a4f09 };
+	static u32 used[8192 / 32];
+	u32 n = 0, b, k, lost, least = ~0u, bits;
+
+	for (b = 0; b < n_blk; b++)
+		n += blk[b].dispatch >= 0;
+	for (bits = 4; 1u << bits < n * 4 && bits < 13; bits++)
+		;
+	ways_shift = 32 - bits;
+	for (k = 0; k < sizeof(muls) / sizeof(*muls) && least; k++) {
+		u32 keep = ways_mul;
+
+		ways_mul = muls[k];
+		__builtin_memset(used, 0, sizeof(used));
+		for (lost = b = 0; b < n_blk; b++)
+			if (blk[b].dispatch >= 0) {
+				u32 w = WAY(blk[b].off);
+
+				lost += used[w / 32] >> w % 32 & 1;
+				used[w / 32] |= 1u << w % 32;
+			}
+		if (lost < least)
+			least = lost;
+		else
+			ways_mul = keep;
+	}
+	r->n_ways = 1u << bits;
+	r->ways = x86_alloc((r->n_ways + 2) * sizeof(struct x86_way));
+	if (!r->ways)
+		return;
+	/* the first two are spare, see insns */
+	for (k = 0; k < r->n_ways + 2; k++)
+		r->ways[k] = (struct x86_way){ 1 << 30, 0 };	/* no code is that far away */
+	for (b = 0; b < n_blk; b++)
+		if (blk[b].dispatch >= 0) {
+			struct x86_way *w = &r->ways[2 + WAY(blk[b].off)];
+
+			if (w->off == 1 << 30)
+				*w = (struct x86_way){ blk[b].off, blk[b].dispatch };
+		}
+}
+
+/*
  * What happens at many places is there once per function, at the end of the
  * loop around everything (see emit_function()): less code for the engine, and
  * the time it takes to compile is what matters most here.
  */
+#define NO_NOTE 0x40000000
 void j_indirect(bool note)
 {
-	if (note) {
-		c32(J.off); lset(L_FO);
-	} else {
-		c32(0); lset(L_NEXT);
-	}
-	O(0x0c); ULEB(find_label(note ? LB_NOTE : LB_INDIRECT, 0));
+	c32(note ? J.off : NO_NOTE); lset(L_FO);
+	O(0x0c); ULEB(find_label(LB_INDIRECT, 0));
 }
-static void shared_note(void)			/* x86_note_target() */
+static void shared_indirect(void)
 {
+	lget(L_RIP); lget(L_PC0); O(I64_SUB); ltee(L_T); O(I32_WRAP); c32(ways_mul); O(I32_MUL); c32(ways_shift); O(I32_SHR_U); c32(3); O(I32_SHL);
+	O(I64_LOAD); O(3); ULEB((u32)(unsigned long)(region->ways + 2)); ltee(L_A); O(I64_EXT32_S); lget(L_T); O(I64_EQ);
+	budget_sub(8); c32(0); O(I32_GT_S); O(I32_AND);
+	j_hint(1); IF();
+	count_event(5);
+	lget(L_A); c64(32); O(I64_SHR_U); O(I32_WRAP); lset(L_NEXT);
+	O(0x0c); ULEB(find_label(LB_DISPATCH, 0));
+	END();
+	c32(0); lset(L_NEXT);
+	lget(L_FO); c32(NO_NOTE); O(I32_NE);
+	IF();					/* x86_note_target() */
 	lget(L_PC0); lget(L_FO); O(I64_EXT_S); O(I64_ADD); ltee(L_T); c64(13); O(I64_SHR_U); lget(L_T); O(I64_XOR); O(I32_WRAP);
 	c32(8191); O(I32_AND); c32(4); O(I32_SHL); ltee(L_TI);
 	lget(L_T); O(I64_STORE); O(3); ULEB((u32)(unsigned long)x86_itargets);
 	lget(L_TI); lget(L_RIP); O(I64_STORE); O(3); ULEB((u32)(unsigned long)x86_itargets + 8);
 	c32(COUNT_IT); lset(L_NEXT);
-}
-static void shared_indirect(void)
-{
-	jc_lookup();
-	lget(L_TI); O(I32_LOAD); O(2); ULEB(JCF(fn)); lget(L_SELF); O(I32_EQ); O(I32_AND);
-	j_hint(1); IF();
-	lget(L_NEXT); lset(L_HA);
-	lget(L_TI); O(I32_LOAD16_U); O(1); ULEB(JCF(entry)); lset(L_NEXT);
-	/* the region could also be mapped somewhere else */
-	home_of(L_RIP); lget(L_PC0); O(I64_EQ);
-	budget_sub(8); c32(0); O(I32_GT_S); O(I32_AND);
-	j_hint(1); IF();
-	count_event(5);
-	lget(L_NEXT); c32(ENTRY_MASK); O(I32_AND); lset(L_NEXT);
-	O(0x0c); ULEB(find_label(LB_DISPATCH, 0));
-	END();
-	lget(L_HA); lset(L_NEXT);
 	END();
 	j_br_exit();
 }
@@ -1031,14 +1079,11 @@ static void emit_function(void)
 	BLOCK(0x02, LB_LEAVE);
 	BLOCK(0x03, LB_DISPATCH);
 	BLOCK(0x02, LB_INDIRECT);
-	BLOCK(0x02, LB_NOTE);
 	BLOCK(0x02, LB_RETURN);
 	emit_level(0, n_blk - 1, false, true);
 	O(0x00);
 	j_end();
 	shared_return();
-	j_end();
-	shared_note();
 	j_end();
 	shared_indirect();
 	j_end();
@@ -1333,6 +1378,7 @@ static void drop_region(struct x86_region *r)
 	x86_ward(0, 0, r->slot);
 	x86_live_bytes -= r->bytes;
 	x86_defer_free(r->insns, (r->n_insns + 1) * sizeof(struct x86_insn));
+	x86_defer_free(r->ways, (r->n_ways + 2) * sizeof(struct x86_way));
 	x86_defer_free(r, sizeof(*r));
 }
 
@@ -1503,6 +1549,9 @@ again:
 		if (insns[k].op == 0xc9 || (insns[k].op == 0x89 && insns[k].modrm == 0xe5) || (insns[k].op == 0x8b && insns[k].modrm == 0xec))
 			J.frame = true;
 	J.insns = (u32)(unsigned long)(r->insns + 1);
+	make_ways(r);
+	if (!r->ways)
+		goto fail;
 	J.insn0 = insns;
 	region_page = (u32)(unsigned long)r->page;
 	region = r;
@@ -1602,6 +1651,8 @@ again:
 fail:
 	JLOG("%llx: failed %d, %u insns\n", rip, J.fail, n_insns);
 	x86_free(r->insns, (n_insns + 1) * sizeof(struct x86_insn));
+	if (r->ways)
+		x86_free(r->ways, (r->n_ways + 2) * sizeof(struct x86_way));
 	x86_free(r, sizeof(*r));
 	if (J.fail && insn_limit > 200) {
 		insn_limit = n_insns / 2;
