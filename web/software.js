@@ -8,6 +8,7 @@ const SHELF = [
   ['Internet', 'globe', 'netsurf-browser chromium thunderbird hexchat pidgin filezilla transmission_4-gtk qbittorrent wireshark'],
   ['Development', 'chip', 'geany vscodium emacs meld gitg sqlitebrowser godot nodejs go rustc gcc ruby php ghc'],
   ['Science', 'star', 'stellarium celestia gnuplot octave maxima R stockfish'],
+  ['Fonts', 'pen', 'noto-fonts-monochrome-emoji noto-fonts-color-emoji noto-fonts-cjk-sans noto-fonts liberation_ttf'],
 ];
 const soft = { list: null, by: null, have: new Map(), jobs: new Map(), queue: [], free: 0 };
 async function softIndex() {

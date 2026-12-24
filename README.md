@@ -29,6 +29,7 @@ site makes one, or `./build.sh`, the first time in about 25 minutes, see [Buildi
   a C compiler (tcc), nasm, binutils.
 - **Software**: a window to look through about 20,000 programs from the Nix binary cache, install, open and remove them; on the command line
   `vpkg search`, `vpkg install nodejs`, `vpkg run cowsay hello`. All signatures are checked, and graphical programs appear in the menu.
+  LibreOffice, GIMP, Inkscape, Emacs, SuperTuxKart and many others were tried. Fonts for emoji and for Asian writing are there, too.
 - musl and glibc, with the X11, Wayland, sound and OpenGL libraries that programs from elsewhere expect, so most x86_64 Linux binaries run
   as they are: `chmod +x` and go.
 - **A system monitor** with graphs of processor, memory and network, to end programs that went wrong. Notifications of programs
@@ -104,14 +105,14 @@ sooner (`distro/java`). It uses only the first of its two compilers, because the
   do; many others, and `git clone` from GitHub, do not. Other TCP and UDP (ssh, for example) does not get out at all.
   A relay changes both, see below.
 - **Speed:** hot loops run at 400 to 700 million x86 instructions per second on a current desktop, roughly 3 to 20 times slower than
-  the processor itself. Programs with windows take one to five seconds to appear, Swing about ten, and big programs a while:
+  the processor itself. Programs with windows take one to five seconds to appear, big ones like GIMP or LibreOffice ten to thirty, and others a while:
   `pip install numpy` about half a minute, the first `go build` about four.
 - **3D graphics:** no Vulkan and no Direct3D 12, because WebGL has no compute shaders; no OpenGL beyond 3.3, no geometry shaders and no
   transform feedback. A program that computes a lot for every picture is slowed down by the processor, not by the graphics card.
   Where the browser draws without a graphics card, *Settings > Machine* says so, and 3D is slow.
 - **Saved states** go on only in the very same build of Vesper, because kernel and programs are in the middle of their work; the disk inside can
   be used in any version. Connections to the outside are cut. Stencil buffers of programs start empty.
-- **Large programs:** Firefox with everything it wants from Nixpkgs takes 10.6 GB on the disk. It has not been tried.
+- **Large programs:** Firefox with everything it wants from Nixpkgs takes 10.6 GB on the disk. It has not been tried. Blender needs OpenGL 4.3.
 - **Windows programs:** no .NET, no video codecs. What does not run under Wine elsewhere does not run here either.
   Wine writes its registry to disk every 30 seconds; `wineserver -k` ends it and saves at once.
 - One processor, no AVX, no 32-bit *Linux* programs, no kernel modules, no KVM.
