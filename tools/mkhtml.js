@@ -42,7 +42,7 @@ const page = txt('web/index.html').replace('/*@css*/', () => txt(`${npm}xterm/cs
 const tag = (id, more = '', text = '') => `<script type="text/plain" id="${id}"${more}>${text}</script>\n`;
 // The page's code comes first, then what the machine needs to start (web/system.js): of the image first its end, from the table
 // of inodes on, and its beginning, where distro/build.sh puts the files of distro/start.list.
-const STEP = 458752, root = data.root, pieces = Math.ceil(root.length / STEP), tail = Math.floor(Number(root.readBigUInt64LE(64)) / STEP), first = Math.min(+env('FIRST') || 24, tail);
+const STEP = 458752, root = data.root, pieces = Math.ceil(root.length / STEP), tail = Math.floor(Number(root.readBigUInt64LE(64)) / STEP), first = Math.min(+env('FIRST') || 28, tail);
 const about = ` data-n="${root.length}" data-tail="${tail}" data-first="${first}"`;
 if (env('SITE')) {
   const P = 72 * STEP, build = require('crypto').createHash('sha256'); for (const b of Object.values(data)) build.update(b);

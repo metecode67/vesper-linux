@@ -1168,34 +1168,108 @@ static void prepare(void)
 	mkdirs(DB "/info");
 	mkdirs(DB "/roots");
 }
-/* The candidates differ in processor, or in options: take the smallest that fits. */
+/* Does this build contain the main program?  The cache has a list of files for each: NAME: { then its attributes; a directory has "entries" first. */
+static bool has_program(const char *files, const char *name)
+{
+	char key[128];
+	size_t n = snprintf(key, sizeof(key), "\"%s\":{", name);
+
+	for (; (files = strstr(files, key)); files += n)
+		if (strncmp(files + n, "\"entries\"", 9))
+			return true;
+	return false;
+}
+static void only_with_program(struct path **l, bool *ok, int n, const char *name)
+{
+	bool has[64] = { 0 }, any = false;
+	struct xfer *x;
+	CURLcode res;
+	char u[256];
+
+	for (int i = 0; i < n; i++)
+		if (ok[i]) {
+			snprintf(u, sizeof(u), "%s/%s.ls", cache, l[i]->hash);
+			start(u, l[i]);
+		}
+	while ((x = ended(&res, true))) {
+		for (int i = 0; i < n; i++)
+			if (l[i] == x->tag && !res && x->n && x->b[0] == '{')
+				any |= has[i] = has_program(x->b, name);
+		drop(x);
+	}
+	for (int i = 0; i < n && any; i++)
+		ok[i] &= has[i];
+}
+static bool uses(struct path *root, const char *what)
+{
+	struct path **l = calloc(count_paths() + 1, sizeof(*l));
+	bool yes = false;
+	int n = 0;
+
+	collect(root, l, &n);
+	for (int i = 0; i < n && !yes; i++)
+		yes = l[i]->name && strstr(l[i]->name, what);
+	free(l);
+	return yes;
+}
+/* Is there another name for the same builds that asks for less?  Then this one means the usual, not the least. */
+static bool has_lesser(struct pkg *k)
+{
+	static const char *const less[] = { "minimal", "headless", "light", "lite", "nox", "no-x", "cli", "small" };
+
+	for (int i = 0; i < n_pkgs; i++)
+		if (&pkgs[i] != k && !strcmp(pkgs[i].hashes, k->hashes) && !strncmp(pkgs[i].attr, k->attr, strlen(k->attr)))
+			for (size_t w = 0; w < sizeof(less) / sizeof(*less); w++)
+				if (strcasestr(pkgs[i].attr + strlen(k->attr), less[w]))
+					return true;
+	return false;
+}
+/*
+ * The candidates have the same name, but differ in processor, or in options.
+ * Of those that fit, and are what the name says, take the smallest.
+ */
 static struct path *choose(struct pkg *k)
 {
+	static const struct { const char *name, *lib; } kits[] = { { "gtk", "-gtk" }, { "qt", "-qtbase-" }, { "kde", "-qtbase-" } };
 	struct path *best = NULL, *l[64];
-	double size, least = 0;
-	int n = 0;
+	bool ok[64], more;
+	double size, last = 0;
+	int n = 0, left = 0;
 	char *h;
 
 	for (h = k->hashes; strlen(h) >= HASH && n < 64; h += HASH)
 		ask(l[n++] = path_of(h));
 	settle();
+	for (int i = 0; i < n; i++)
+		left += ok[i] = l[i]->state == 2 && fits(l[i]) >= 0;
+	if (left > 1) {
+		only_with_program(l, ok, n, *k->prog ? k->prog : k->attr);
+		for (size_t t = 0; t < sizeof(kits) / sizeof(*kits); t++) {
+			bool has[64], any = false;
+
+			if (!strcasestr(k->attr, kits[t].name))
+				continue;
+			for (int i = 0; i < n; i++)
+				any |= has[i] = ok[i] && uses(l[i], kits[t].lib);
+			for (int i = 0; i < n && any; i++)
+				ok[i] = has[i];
+		}
+	}
+	more = left > 2 && has_lesser(k);
 	for (int i = 0; i < n; i++) {
 		struct path **c;
-		int m = 0, f;
+		int m = 0;
 
-		if (l[i]->state != 2)
-			continue;
-		f = fits(l[i]);
-		if (f < 0)
+		if (!ok[i])
 			continue;
 		c = calloc(count_paths() + 1, sizeof(*c));
 		collect(l[i], c, &m);
-		for (size = f ? 0 : 1e15; m--;)
+		for (size = fits(l[i]) ? 0 : 1e15; m--;)
 			size += c[m]->nar;
 		free(c);
-		if (!best || size < least) {
+		if (!best || (more && size < 1e15 && last < 1e15 ? size > last : size < last)) {
 			best = l[i];
-			least = size;
+			last = size;
 		}
 	}
 	return best;
