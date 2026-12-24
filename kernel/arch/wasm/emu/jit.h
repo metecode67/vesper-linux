@@ -9,11 +9,13 @@ enum {
 	/* i64 */
 	L_R0, L_PC0 = L_R0 + 16, L_RIP, L_CCD, L_CCS, L_FA, L_VA, L_A, L_B, L_T, L_M1, L_M2, L_M3,
 	L_STAG, L_RA,			/* page of the stack; where the last call returns to */
+	L_S0, L_S1, L_S2, L_S3, L_S4, L_S5, L_S6, L_S7,		/* halves of vectors, without SIMD */
 	/* i32 */
 	L_CCOP, L_NEXT, L_TI, L_HA, L_A32, L_B32, L_T32,
 	L_BUD, L_FO,			/* x86.budget; where to leave: an offset */
 	L_SADD, L_RN,			/* host address - guest address there; dispatch index of L_RA */
-	/* v128 */
+	L_SC,
+	/* v128; without SIMD each is two i64 */
 	L_X0, L_V = L_X0 + 16, L_W,
 	/* f64 */
 	L_FX, L_FY, L_FR,
@@ -66,6 +68,7 @@ struct jctx {
 	s32 kind, lsz;			/* what the cc locals hold, if known */
 	u32 used, written, xused, xwritten;
 	bool uses_fp, fail, ended;
+	bool novec;			/* without SIMD there is no translation for this instruction */
 	bool stack;			/* L_VA is most likely on the stack */
 	bool frame;			/* the code uses rbp as a frame pointer */
 	int depth;
@@ -112,12 +115,41 @@ static inline void local(u32 op, u32 l)
 	O(op);
 	O(j_local[l]);
 }
-static inline void lget(u32 l) { local(0x20, l); }
-static inline void lset(u32 l) { local(0x21, l); }
-static inline void ltee(u32 l) { local(0x22, l); }
+extern u32 x86_simd;			/* can the browser do it on this processor? */
+static inline bool halves(u32 l) { return l >= L_X0 && l <= L_W && !x86_simd; }
+static inline void half(u32 op, u32 l, u32 h) { j_local_used[l] = 1; O(op); O(j_local[l] + h); }
+static inline void lget(u32 l)
+{
+	if (halves(l))
+		half(0x20, l, 0), half(0x20, l, 1);
+	else
+		local(0x20, l);
+}
+static inline void lset(u32 l)
+{
+	if (halves(l))
+		half(0x21, l, 1), half(0x21, l, 0);
+	else
+		local(0x21, l);
+}
+static inline void ltee(u32 l)
+{
+	if (halves(l))
+		lset(l), lget(l);
+	else
+		local(0x22, l);
+}
 extern u8 j_fn[F_NR], j_fn_used[F_NR];		/* those that are used, too */
 static inline void call(u32 h) { j_fn_used[h] = 1; O(0x10); ULEB(j_fn[h]); }
-static inline void SIMD(u32 op) { O(0xfd); ULEB(op); }
+void j_low(u32 op);
+static inline void SIMD(u32 op)		/* those without immediates */
+{
+	if (x86_simd) {
+		O(0xfd); ULEB(op);
+	} else {
+		j_low(op);
+	}
+}
 static inline void ldx32(u32 off) { c32(0); O(I32_LOAD); O(2); ULEB(X86 + off); }
 static inline void ldx64(u32 off) { c32(0); O(I64_LOAD); O(3); ULEB(X86 + off); }
 static inline void stx64_begin(void) { c32(0); }
@@ -125,6 +157,8 @@ static inline void stx64_end(u32 off) { O(I64_STORE); O(3); ULEB(X86 + off); }
 
 void j_open(u8 op, u8 blocktype);
 void j_hint(u32 likely);
+u32 j_hints(void);
+void j_hints_back(u32 n);
 void j_end(void);
 #define IF() j_open(0x04, 0x40)
 #define IFT(t) j_open(0x04, t)

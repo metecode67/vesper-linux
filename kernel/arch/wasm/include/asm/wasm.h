@@ -61,6 +61,7 @@ u32 WASM_IMPORT(host_unpack_sha256)(s32 id, u32 to);		/* 0: not known yet */
 void WASM_IMPORT(host_unpack_close)(s32 id);
 
 /* graphics card (see drivers/gpu.c): virtio rings in guest memory; notify works a queue off, WIRQ_GPU follows */
+u32 WASM_IMPORT(host_simd)(void);		/* does WebAssembly have it on this processor? */
 u32 WASM_IMPORT(host_gpu_capsets)(void);	/* 0: there is none */
 void WASM_IMPORT(host_gpu_queue)(u32 queue, u32 size, u32 desc, u32 avail, u32 used);	/* queue ~0: reset */
 void WASM_IMPORT(host_gpu_notify)(u32 queue);

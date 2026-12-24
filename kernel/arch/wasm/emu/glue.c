@@ -16,6 +16,20 @@ u32 x86_jit_install(const u8 *code, u32 len) { return host_jit_compile(A32(code)
 void x86_jit_uninstall(u32 slot) { host_jit_free(slot); }
 void x86_jit_retire(u32 slot) { host_jit_retire(slot); }
 
+/* The machine may have been saved on another computer. */
+void x86_ask_simd(void)
+{
+	extern u32 x86_simd;
+
+	x86_simd = host_simd();
+}
+static int __init simd_setup(void)
+{
+	x86_ask_simd();
+	return 0;
+}
+early_initcall(simd_setup);
+
 /* jit=N[,M[,L]]: translate blocks after N executions, along with those that ran M times, at most L instructions together; 0: never */
 static int __init jit_setup(char *s)
 {

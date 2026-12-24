@@ -12,6 +12,8 @@
 
 const IRQ = { TIMER: 1, CONSOLE: 2, NET: 3, INPUT: 4, SOUND: 5, CTL: 6, DISK: 7, GPU: 8, UNPACK: 9 };
 
+// WebAssembly has no SIMD on processors without SSSE3 and SSE 4.1, from before 2008 or so, and in some virtual machines
+const SIMD = WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]));
 class Machine {
   constructor(opts) {
     this.o = opts;
@@ -173,6 +175,7 @@ class Machine {
       host_unpack_packed: id => m.o.unpack ? m.o.unpack.packed(id) : 0,
       host_unpack_sha256: (id, p) => { const h = m.o.unpack && m.o.unpack.sha(id); if (h) m.u8.set(h, p >>> 0); return h ? 1 : 0; },
       host_unpack_close: id => { if (m.o.unpack) m.o.unpack.close(id); },
+      host_simd: () => m.o.simd === false || !SIMD ? 0 : 1,
       host_gpu_capsets: () => m.gpu ? m.gpu.capsets() : 0,
       host_gpu_queue: (q, size, desc, avail, used) => { m.gpu && m.gpu.queue(q >>> 0, size, desc >>> 0, avail >>> 0, used >>> 0); },
       host_gpu_notify: q => { m.gpu && m.gpu.notify(q); },

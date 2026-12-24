@@ -28,11 +28,11 @@ function text7(b) {
 const kver = /UTS_RELEASE "([^"]+)"/.exec(txt('build/linux/include/generated/utsrelease.h'))[1];
 const version = txt('distro/VERSION').trim();
 const lib = n => strip(txt(`${npm}${n === 'xterm' ? 'xterm/lib/xterm' : `addon-${n}/lib/addon-${n}`}.js`));
-require('child_process').execFileSync('clang', ['--target=wasm32-unknown-unknown', '-ffreestanding', '-nostdlib', '-msimd128', '-mbulk-memory', '-O3', '-Wall', '-Wl,--no-entry', '-Wl,-z,stack-size=8192', path.join(R, 'web/chacha.c'), '-o', path.join(R, 'build/chacha.wasm')], { stdio: 'inherit' });
+for (const [o, ...f] of [['chacha', '-msimd128'], ['chacha0']]) require('child_process').execFileSync('clang', ['--target=wasm32-unknown-unknown', '-ffreestanding', '-nostdlib', ...f, '-mbulk-memory', '-O3', '-Wall', '-Wl,--no-entry', '-Wl,-z,stack-size=8192', path.join(R, 'web/chacha.c'), '-o', path.join(R, `build/${o}.wasm`)], { stdio: 'inherit' });
 require('child_process').execFileSync('clang', ['--target=wasm32-unknown-unknown', '-ffreestanding', '-nostdlib', '-mbulk-memory', '-msign-ext', '-O3', '-Wall', '-Wno-unused-function', '-Wno-macro-redefined', '-Iweb/unpack', '-Ibuild/linux/lib/xz',
   '-idirafter', 'build/linux/include/linux', '-Wl,--no-entry', '-Wl,-z,stack-size=65536', '-Wl,--export=__heap_base', 'web/unpack.c', '-o', 'build/unpack.wasm'], { stdio: 'inherit', cwd: R });
 const inline = f => `Uint8Array.from(atob('${rd(f).toString('base64')}'), c => c.charCodeAt(0))`;
-const worker = strip(['tls', 'net', 'tgsi', 'gpu', 'gpudraw', 'text7', 'flat', 'machine', 'blocks', 'disk', 'unpack', 'worker'].map(f => txt(`web/${f}.js`)).join('\n').replace('/*@chacha*/', () => `useChaCha(${inline('build/chacha.wasm')});`).replace('/*@unpack*/null', () => inline('build/unpack.wasm')));
+const worker = strip(['tls', 'net', 'tgsi', 'gpu', 'gpudraw', 'text7', 'flat', 'machine', 'blocks', 'disk', 'unpack', 'worker'].map(f => txt(`web/${f}.js`)).join('\n').replace('/*@chacha*/', () => `useChaCha(() => ${inline('build/chacha.wasm')}, () => ${inline('build/chacha0.wasm')});`).replace('/*@unpack*/null', () => inline('build/unpack.wasm')));
 const ui = strip("(() => {\n'use strict';\n" + ['blocks', 'text7', 'base', 'system', 'icons', 'desk', 'apps', 'files', 'guest', 'panel', 'software', 'monitor', 'state', 'main'].map(f => txt(`web/${f}.js`)).join('\n') + '\n})();').replace('/*@apps*/[]', () => JSON.stringify(JSON.parse(txt('distro/apps.json'))));
 const data = { kernel: gz(rd('build/vmlinux.wasm')), root: rd(env('ROOT') || 'build/root.sqfs'), initrd: gz(rd('build/initrd.cpio')), disk: gz(sparse('build/disk.img')) };
 // a running machine can only go on with the very same kernel and programs

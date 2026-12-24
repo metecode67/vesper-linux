@@ -10,7 +10,8 @@ desktop made of HTML. No server, no installation, works from `file://`.
 The single file is not in this repository, because GitHub takes no files of its size (253 MB). *Settings > Save and load > Save as HTML* on that
 site makes one, or `./build.sh`, the first time in about 25 minutes, see [Building](#building).
 
-**Needs** Chrome, Edge or another Chromium browser from version 137 on, or a Firefox with WebAssembly JSPI (162 has it).
+**Needs** Chrome, Edge or another Chromium browser from version 137 on, or a Firefox with WebAssembly JSPI (162 has it). Processors without SIMD for WebAssembly
+(before SSE 4.1) will do, too.
 
 ## What is in it
 
@@ -150,7 +151,7 @@ checksums in their lists, Alpine's list by its signature; so two builds some wee
 | `node tools/mkhtml.js OUT.html` | pack the page (`FAST=1` for a quick one) |
 | `SITE=1 node tools/mkhtml.js DIR` | the page for a web server, with the system in files next to it; the branch `gh-pages` holds this |
 | `./run.sh -m 1024 -i build/initrd.cpio -d build/root.sqfs -a vesper.ram --net 1 --in 'uname -a\npoweroff -f'` | boot in Node |
-| `node tests/desktop.js vesper.html` or a URL | the desktop, the file manager, and Wayland, X11, Windows and Java programs in Chromium |
+| `node tests/desktop.js vesper.html` or a URL | the desktop, the file manager, and Wayland, X11, Windows and Java programs in Chromium; with `OLD=1` as on a processor without SIMD |
 | `node tests/browser.js vesper.html STEP...` | drive the page in Chromium |
 | `node tests/statepage.js vesper.html` or a URL | programs of all kinds, saved with the machine, loaded in another browser, put to sleep and woken |
 | `node tests/state.js` | the same without a browser, three times in a row: timers, signals, pipes, stopped jobs, a server |
@@ -162,7 +163,7 @@ checksums in their lists, Alpine's list by its signature; so two builds some wee
 | `node tests/tls.js` | the gateway's TLS against OpenSSL |
 | `tests/kernel/run.sh` | thousands of programs that end while others look at them, which once made the kernel hang |
 | `tests/guest/*.c` | memory mappings, processes and changing code, and which files a start reads, to be run inside |
-| `cd tests/emu; make; ../../build/emutest/diff 1`, `./r.sh 1 3000 all` | test the processor; `32all` instead of `all` for 32-bit code |
+| `cd tests/emu; make; ../../build/emutest/diff 1`, `./r.sh 1 3000 all` | test the processor; `32all` instead of `all` for 32-bit code, `NOSIMD=1` for old processors |
 
 The tests in Chromium need Playwright.
 

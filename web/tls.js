@@ -46,7 +46,10 @@ async function leaf(ca, host) {
 const hmac = async (key, data) => U(await S().sign('HMAC', await S().importKey('raw', key.length ? key : new Uint8Array(32), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']), data));
 const expand = async (secret, label, ctx, len) => (await hmac(secret, join(u16(len), vec8(txt('tls13 ' + label)), vec8(ctx), [1]))).subarray(0, len);
 let chacha = null;                     // web/chacha.c
-const useChaCha = wasm => { const x = new WebAssembly.Instance(new WebAssembly.Module(wasm), {}).exports, at = i => { const p = x.at(i); return new Uint8Array(x.memory.buffer, p); }; chacha = { x, key: at(0), nonce: at(1), ad: at(2), tag: at(3), text: at(4) }; };
+// with SIMD, without, or not at all: then it is AES, which the browser has itself.  Older processors have no SIMD for WebAssembly.
+const useChaCha = (...builds) => {
+  chacha = null; for (const wasm of builds) if (!chacha) try { const x = new WebAssembly.Instance(new WebAssembly.Module(wasm()), {}).exports, at = i => { const p = x.at(i); return new Uint8Array(x.memory.buffer, p); }; chacha = { x, key: at(0), nonce: at(1), ad: at(2), tag: at(3), text: at(4) }; } catch { /* the next one */ }
+};
 class Cipher {
   static async make(secret, cha) {
     const c = new Cipher(); c.cha = cha;

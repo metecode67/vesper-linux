@@ -37,7 +37,14 @@ void j_spill(void)
 		}
 	for (k = 0; k < 16; k++)
 		if (J.xwritten >> k & 1) {
-			c32(0); lget(L_X0 + k); SIMD(11); O(4); ULEB(X86 + offsetof(struct x86_cpu, fpu.xmm[k]));
+			u32 at = X86 + offsetof(struct x86_cpu, fpu.xmm[k]);
+
+			if (x86_simd) {
+				c32(0); lget(L_X0 + k); O(0xfd); ULEB(11); O(4); ULEB(at);
+			} else {
+				c32(0); half(0x20, L_X0 + k, 0); O(I64_STORE); O(3); ULEB(at);
+				c32(0); half(0x20, L_X0 + k, 1); O(I64_STORE); O(3); ULEB(at + 8);
+			}
 		}
 	c32(0); lget(L_CCD); O(I64_STORE); O(3); ULEB(X86 + offsetof(struct x86_cpu, cc_dst));
 	c32(0); lget(L_CCS); O(I64_STORE); O(3); ULEB(X86 + offsetof(struct x86_cpu, cc_src));
@@ -54,7 +61,15 @@ void j_reload(void)
 		}
 	for (k = 0; k < 16; k++)
 		if (J.xused >> k & 1) {
-			c32(0); SIMD(0); O(4); ULEB(X86 + offsetof(struct x86_cpu, fpu.xmm[k])); lset(L_X0 + k);
+			u32 at = X86 + offsetof(struct x86_cpu, fpu.xmm[k]);
+
+			if (x86_simd) {
+				c32(0); O(0xfd); ULEB(0); O(4); ULEB(at);
+			} else {
+				c32(0); O(I64_LOAD); O(3); ULEB(at);
+				c32(0); O(I64_LOAD); O(3); ULEB(at + 8);
+			}
+			lset(L_X0 + k);
 		}
 	ldx64(offsetof(struct x86_cpu, cc_dst)); lset(L_CCD);
 	ldx64(offsetof(struct x86_cpu, cc_src)); lset(L_CCS);
@@ -968,7 +983,425 @@ void j_loop_cond(void)
 
 /* ----------------------------------------------------------------- SSE */
 
-static void lane(u32 op, u32 l) { SIMD(op); O(l); }
+/*
+ * Older processors have no SIMD for WebAssembly.  There a v128 is two i64, the
+ * lower half below the upper one on the stack, and what follows does with them
+ * what the SIMD instructions do.  The rare ones are left to the interpreter.
+ */
+static void pop1(void) { lset(L_S1); lset(L_S0); }
+static void pop2(void) { lset(L_S3); lset(L_S2); lset(L_S1); lset(L_S0); }
+static void vzero(void)
+{
+	u32 k;
+
+	if (!x86_simd) {
+		c64(0); c64(0);
+		return;
+	}
+	SIMD(12);
+	for (k = 0; k < 16; k++)
+		O(0);
+}
+/* two vectors and a condition */
+static void vselect(void)
+{
+	if (!x86_simd) {
+		lset(L_SC); pop2();
+		lget(L_S0); lget(L_S2); lget(L_SC); O(SELECT);
+		lget(L_S1); lget(L_S3); lget(L_SC); O(SELECT);
+		return;
+	}
+	O(SELECT);
+}
+static u64 lanes(u32 bits, u64 v)	/* v in each lane */
+{
+	u64 r = 0;
+	u32 k;
+
+	for (k = 0; k < 64; k += bits)
+		r |= v << k;
+	return r;
+}
+#define TOP(bits) lanes(bits, 1ULL << ((bits) - 1))
+#define ONES(bits) ((bits) == 64 ? ~0ULL : (1ULL << (bits)) - 1)
+/* lane l of bits; the types are those of extract_lane and replace_lane */
+static void low_get(u32 bits, u32 l)
+{
+	pop1();
+	lget(L_S0 + l * bits / 64);
+	if (l * bits % 64) {
+		c64(l * bits % 64); O(I64_SHR_U);
+	}
+	if (bits < 64)
+		O(I32_WRAP);
+	if (bits < 32) {
+		c32(ONES(bits)); O(I32_AND);
+	}
+}
+static void low_set(u32 bits, u32 l)
+{
+	u32 h = l * bits / 64, sh = l * bits % 64, k;
+
+	if (bits < 64)
+		O(I64_EXT_U);
+	lset(L_S2); pop1();
+	for (k = 0; k < 2; k++) {
+		if (k != h) {
+			lget(L_S0 + k);
+			continue;
+		}
+		if (bits < 64) {
+			lget(L_S0 + k); c64(~(ONES(bits) << sh)); O(I64_AND);
+		}
+		lget(L_S2);
+		if (bits < 32) {
+			c64(ONES(bits)); O(I64_AND);
+		}
+		if (sh) {
+			c64(sh); O(I64_SHL);
+		}
+		if (bits < 64)
+			O(I64_OR);
+	}
+}
+static void lane(u32 op, u32 l)
+{
+	if (x86_simd) {
+		SIMD(op); O(l);
+		return;
+	}
+	switch (op) {
+	case 22: low_get(8, l); break;
+	case 23: low_set(8, l); break;
+	case 25: low_get(16, l); break;
+	case 26: low_set(16, l); break;
+	case 27: low_get(32, l); break;
+	case 28: low_set(32, l); break;
+	case 29: low_get(64, l); break;
+	case 30: low_set(64, l); break;
+	case 31: low_get(32, l); O(F32_REINT_I32); break;
+	case 32: O(I32_REINT_F32); low_set(32, l); break;
+	case 33: low_get(64, l); O(F64_REINT_I64); break;
+	case 34: O(I64_REINT_F64); low_set(64, l); break;
+	default: J.novec = true;
+	}
+}
+static void low_shuffle(const u8 *l)
+{
+	u32 h, b, k;
+
+	pop2();
+	for (h = 0; h < 2; h++, l += 8) {
+		u32 done = 0;
+		bool first = true;
+
+		for (b = 0; b < 8; b++) {
+			s32 sh = (s32)(l[b] & 7) - (s32)b;	/* bytes to the right */
+			u64 mask = 0, there;
+
+			if (done >> b & 1)
+				continue;
+			for (k = b; k < 8; k++)
+				if (l[k] >> 3 == l[b] >> 3 && (s32)(l[k] & 7) - (s32)k == sh) {
+					done |= 1u << k;
+					mask |= 0xffULL << k * 8;
+				}
+			lget(L_S0 + (l[b] >> 3));
+			if (sh > 0) {
+				c64(sh * 8); O(I64_SHR_U);
+			} else if (sh < 0) {
+				c64(-sh * 8); O(I64_SHL);
+			}
+			there = sh > 0 ? ~0ULL >> sh * 8 : ~0ULL << -sh * 8;
+			if (mask != there) {
+				c64(mask); O(I64_AND);
+			}
+			if (!first)
+				O(I64_OR);
+			first = false;
+		}
+	}
+}
+/* x + y, x - y in lanes */
+static void low_add(u32 bits, u32 x, u32 y)
+{
+	u64 top = TOP(bits);
+
+	lget(x);
+	if (bits == 64) {
+		lget(y); O(I64_ADD);
+		return;
+	}
+	c64(~top); O(I64_AND); lget(y); c64(~top); O(I64_AND); O(I64_ADD);
+	lget(x); lget(y); O(I64_XOR); c64(top); O(I64_AND); O(I64_XOR);
+}
+static void low_sub(u32 bits, u32 x, u32 y)
+{
+	u64 top = TOP(bits);
+
+	lget(x);
+	if (bits == 64) {
+		lget(y); O(I64_SUB);
+		return;
+	}
+	c64(top); O(I64_OR); lget(y); c64(~top); O(I64_AND); O(I64_SUB);
+	lget(x); lget(y); O(I64_XOR); c64(-1); O(I64_XOR); c64(top); O(I64_AND); O(I64_XOR);
+}
+/* the top bits of the lanes on the stack -> whole lanes */
+static void low_fill(u32 bits) { c64(bits - 1); O(I64_SHR_U); c64(ONES(bits)); O(I64_MUL); }
+static void low_bool(void) { O(I64_EXT_U); lset(L_S4); c64(0); lget(L_S4); O(I64_SUB); }		/* 0 or 1 -> 0 or -1 */
+static void low_eq(u32 bits, u32 x, u32 y)
+{
+	u64 top = TOP(bits);
+
+	lget(x); lget(y);
+	if (bits == 64) {
+		O(I64_EQ); low_bool();
+		return;
+	}
+	O(I64_XOR); ltee(L_S4); c64(~top); O(I64_AND); c64(~top); O(I64_ADD); lget(L_S4); O(I64_OR); c64(~top); O(I64_OR);
+	c64(-1); O(I64_XOR); low_fill(bits);
+}
+static void low_gt(u32 bits, u32 x, u32 y)	/* signed */
+{
+	u64 top = TOP(bits);
+
+	lget(x);
+	if (bits == 64) {
+		lget(y); O(I64_GT_S); low_bool();
+		return;
+	}
+	/* is there a borrow in y - x, both moved to unsigned? */
+	c64(top); O(I64_XOR); lset(L_S5);
+	lget(y); c64(top); O(I64_XOR); lset(L_S6);
+	low_sub(bits, L_S6, L_S5); lset(L_S7);
+	lget(L_S6); c64(-1); O(I64_XOR); lget(L_S5); O(I64_AND);
+	lget(L_S6); lget(L_S5); O(I64_XOR); c64(-1); O(I64_XOR); lget(L_S7); O(I64_AND);
+	O(I64_OR); c64(top); O(I64_AND); low_fill(bits);
+}
+static void low_mul(u32 bits, u32 x, u32 y)
+{
+	u32 k;
+
+	for (k = 0; k < 64; k += bits) {
+		lget(x); c64(k); O(I64_SHR_U); lget(y); c64(k); O(I64_SHR_U); O(I64_MUL); c64(ONES(bits)); O(I64_AND); c64(k); O(I64_SHL);
+		if (k)
+			O(I64_OR);
+	}
+}
+static void low_shift(u32 bits, u32 kind)	/* vector, count; kind 0: left, 1: arithmetic, 2: logical */
+{
+	u32 h, k;
+
+	O(I64_EXT_U); lset(L_S7); pop1();
+	for (h = 0; h < 2; h++)
+		for (k = 0; k < 64; k += bits) {
+			u64 m = ONES(bits) << k;
+			u32 up = 64 - bits - k;
+
+			lget(L_S0 + h);
+			if (kind == 1) {
+				c64(up); O(I64_SHL); lget(L_S7); O(I64_SHR_S); c64(up); O(I64_SHR_U);
+			} else {
+				c64(m); O(I64_AND); lget(L_S7); O(kind ? I64_SHR_U : I64_SHL);
+			}
+			if (bits < 64) {
+				c64(m); O(I64_AND);
+			}
+			if (k)
+				O(I64_OR);
+		}
+}
+static void low_widen(u32 bits, bool sign)	/* the lower lanes, to twice their size */
+{
+	u32 h, k;
+
+	pop1();
+	for (h = 0; h < 2; h++)
+		for (k = 0; k < 64; k += bits * 2) {
+			lget(L_S0); c64(64 - bits - (h * 32 + k / 2)); O(I64_SHL); c64(64 - bits); O(sign ? I64_SHR_S : I64_SHR_U);
+			if (bits < 32) {
+				c64(ONES(bits * 2)); O(I64_AND);
+			}
+			if (k) {
+				c64(k); O(I64_SHL); O(I64_OR);
+			}
+		}
+}
+/* floats: lane k of a half, as such or as its bits */
+static void low_f(bool d, u32 x, u32 k, bool as_bits)
+{
+	lget(x);
+	if (d) {
+		if (!as_bits)
+			O(F64_REINT_I64);
+		return;
+	}
+	if (k) {
+		c64(32); O(I64_SHR_U);
+	}
+	O(I32_WRAP);
+	if (!as_bits)
+		O(F32_REINT_I32);
+}
+/* Without SSE 4.1 browsers round with a function of their own, which hands back signaling NaNs as they are: times 1 makes them quiet. */
+static void quiet(bool d)
+{
+	u32 k;
+
+	if (x86_simd)
+		return;
+	O(d ? 0x44 : 0x43);
+	for (k = 0; k < (d ? 6 : 2); k++)
+		O(0);
+	O(d ? 0xf0 : 0x80); O(0x3f); O(d ? F64_MUL : F32_MUL);
+}
+enum { LF_OP, LF_CMP, LF_MIN, LF_MAX, LF_ONE, LF_CVT };
+static void low_float(bool d, u32 what, u32 op)
+{
+	u32 h, k;
+
+	if (what >= LF_ONE)
+		pop1();
+	else
+		pop2();
+	for (h = 0; h < 2; h++)
+		for (k = 0; k < (d ? 1 : 2); k++) {
+			u32 x = L_S0 + h, y = L_S2 + h;
+
+			switch (what) {
+			case LF_ONE: low_f(d, x, k, false); O(op); quiet(d); break;
+			case LF_CVT: low_f(d, x, k, true); O(op); break;
+			case LF_MIN: case LF_MAX:	/* the second if it is smaller (larger), else the first */
+				low_f(d, y, k, true); low_f(d, x, k, true);
+				low_f(d, y, k, false); low_f(d, x, k, false); O(what == LF_MIN ? (d ? F64_LT : F32_LT) : (d ? F64_GT : F32_GT));
+				O(SELECT);
+				if (!d)
+					O(I64_EXT_U);
+				goto put;
+			case LF_CMP:
+				low_f(d, x, k, false); low_f(d, y, k, false); O(op); low_bool();
+				if (!d) {
+					c64(0xffffffffLL); O(I64_AND);
+				}
+				goto put;
+			default: low_f(d, x, k, false); low_f(d, y, k, false); O(op);
+			}
+			O(d ? I64_REINT_F64 : I32_REINT_F32);
+			if (!d)
+				O(I64_EXT_U);
+put:
+			if (k) {
+				c64(32); O(I64_SHL); O(I64_OR);
+			}
+		}
+}
+void j_low(u32 op)
+{
+	u32 h;
+
+#define EACH for (h = 0; h < 2; h++)
+#define X (L_S0 + h)
+#define Y (L_S2 + h)
+	switch (op) {
+	case 35: pop2(); EACH low_eq(8, X, Y); return;
+	case 45: pop2(); EACH low_eq(16, X, Y); return;
+	case 55: pop2(); EACH low_eq(32, X, Y); return;
+	case 214: pop2(); EACH low_eq(64, X, Y); return;
+	case 39: pop2(); EACH low_gt(8, X, Y); return;
+	case 49: pop2(); EACH low_gt(16, X, Y); return;
+	case 59: pop2(); EACH low_gt(32, X, Y); return;
+	case 217: pop2(); EACH low_gt(64, X, Y); return;
+	case 110: pop2(); EACH low_add(8, X, Y); return;
+	case 142: pop2(); EACH low_add(16, X, Y); return;
+	case 174: pop2(); EACH low_add(32, X, Y); return;
+	case 206: pop2(); EACH low_add(64, X, Y); return;
+	case 113: pop2(); EACH low_sub(8, X, Y); return;
+	case 145: pop2(); EACH low_sub(16, X, Y); return;
+	case 177: pop2(); EACH low_sub(32, X, Y); return;
+	case 209: pop2(); EACH low_sub(64, X, Y); return;
+	case 149: pop2(); EACH low_mul(16, X, Y); return;
+	case 181: pop2(); EACH low_mul(32, X, Y); return;
+	case 222:				/* extmul_low_i32x4_u */
+		pop2();
+		lget(L_S0); c64(0xffffffffLL); O(I64_AND); lget(L_S2); c64(0xffffffffLL); O(I64_AND); O(I64_MUL);
+		lget(L_S0); c64(32); O(I64_SHR_U); lget(L_S2); c64(32); O(I64_SHR_U); O(I64_MUL);
+		return;
+	case 107: case 108: case 109: low_shift(8, op - 107); return;
+	case 139: case 140: case 141: low_shift(16, op - 139); return;
+	case 171: case 172: case 173: low_shift(32, op - 171); return;
+	case 203: case 204: case 205: low_shift(64, op - 203); return;
+	case 135: case 137: low_widen(8, op == 135); return;
+	case 167: case 169: low_widen(16, op == 167); return;
+	case 199: case 201: low_widen(32, op == 199); return;
+	case 77: pop1(); EACH { lget(X); c64(-1); O(I64_XOR); } return;
+	case 78: pop2(); EACH { lget(X); lget(Y); O(I64_AND); } return;
+	case 79: pop2(); EACH { lget(X); lget(Y); c64(-1); O(I64_XOR); O(I64_AND); } return;
+	case 80: pop2(); EACH { lget(X); lget(Y); O(I64_OR); } return;
+	case 81: pop2(); EACH { lget(X); lget(Y); O(I64_XOR); } return;
+	case 82:				/* bitselect: a where the mask is set, else b */
+		lset(L_S5); lset(L_S4); pop2();
+		EACH { lget(X); lget(Y); O(I64_XOR); lget(L_S4 + h); O(I64_AND); lget(Y); O(I64_XOR); }
+		return;
+	case 83: O(I64_OR); c64(0); O(I64_NE); return;	/* any_true */
+	case 100:				/* bitmask of 8, 32, 64 bits */
+		pop1();
+		EACH { lget(X); c64(7); O(I64_SHR_U); c64(lanes(8, 1)); O(I64_AND); c64(0x0102040810204080LL); O(I64_MUL); c64(56); O(I64_SHR_U); O(I32_WRAP); }
+		c32(8); O(I32_SHL); O(I32_OR);
+		return;
+	case 164:
+		pop1();
+		EACH { lget(X); c64(31); O(I64_SHR_U); c64(1); O(I64_AND); lget(X); c64(62); O(I64_SHR_U); c64(2); O(I64_AND); O(I64_OR); O(I32_WRAP); }
+		c32(2); O(I32_SHL); O(I32_OR);
+		return;
+	case 196:
+		pop1();
+		lget(L_S0); c64(63); O(I64_SHR_U); lget(L_S1); c64(62); O(I64_SHR_U); c64(2); O(I64_AND); O(I64_OR); O(I32_WRAP);
+		return;
+	case 240: low_float(true, LF_OP, F64_ADD); return;
+	case 241: low_float(true, LF_OP, F64_SUB); return;
+	case 242: low_float(true, LF_OP, F64_MUL); return;
+	case 243: low_float(true, LF_OP, F64_DIV); return;
+	case 246: low_float(true, LF_MIN, 0); return;
+	case 247: low_float(true, LF_MAX, 0); return;
+	case 228: low_float(false, LF_OP, F32_ADD); return;
+	case 229: low_float(false, LF_OP, F32_SUB); return;
+	case 230: low_float(false, LF_OP, F32_MUL); return;
+	case 231: low_float(false, LF_OP, F32_DIV); return;
+	case 234: low_float(false, LF_MIN, 0); return;
+	case 235: low_float(false, LF_MAX, 0); return;
+	case 239: low_float(true, LF_ONE, F64_SQRT); return;
+	case 227: low_float(false, LF_ONE, F32_SQRT); return;
+	case 116: low_float(true, LF_ONE, F64_CEIL); return;
+	case 117: low_float(true, LF_ONE, F64_FLOOR); return;
+	case 122: low_float(true, LF_ONE, F64_TRUNC); return;
+	case 148: low_float(true, LF_ONE, F64_NEAREST); return;
+	case 103: low_float(false, LF_ONE, F32_CEIL); return;
+	case 104: low_float(false, LF_ONE, F32_FLOOR); return;
+	case 105: low_float(false, LF_ONE, F32_TRUNC); return;
+	case 106: low_float(false, LF_ONE, F32_NEAREST); return;
+	case 71: low_float(true, LF_CMP, F64_EQ); return;
+	case 72: low_float(true, LF_CMP, F64_NE); return;
+	case 73: low_float(true, LF_CMP, F64_LT); return;
+	case 75: low_float(true, LF_CMP, F64_LE); return;
+	case 65: low_float(false, LF_CMP, F32_EQ); return;
+	case 66: low_float(false, LF_CMP, F32_NE); return;
+	case 67: low_float(false, LF_CMP, F32_LT); return;
+	case 69: low_float(false, LF_CMP, F32_LE); return;
+	case 250: low_float(false, LF_CVT, F32_CVT_I32_S); return;
+	case 254: pop1(); EACH { low_f(false, L_S0, h, true); O(F64_CVT_I32_S); O(I64_REINT_F64); } return;
+	case 95: pop1(); EACH { low_f(false, L_S0, h, false); O(F64_PROMOTE); O(I64_REINT_F64); } return;
+	case 94:
+		pop1();
+		EACH { lget(X); O(F64_REINT_I64); O(F32_DEMOTE); O(I32_REINT_F32); O(I64_EXT_U); }
+		c64(32); O(I64_SHL); O(I64_OR); c64(0);
+		return;
+	}
+	J.novec = true;
+#undef EACH
+#undef X
+#undef Y
+}
 #define X64_GET(l) lane(29, l)		/* i64x2.extract_lane */
 #define X32_GET(l) lane(27, l)
 #define F64_GET(l) lane(33, l)
@@ -982,6 +1415,22 @@ static void lane(u32 op, u32 l) { SIMD(op); O(l); }
 static void vload(u32 size)
 {
 	tlb(TLB_R, size);
+	if (!x86_simd) {
+		j_hint(1); IF();
+		host(TLB_R); lset(L_HA);
+		lget(L_HA); O(size == 4 ? I64_LOAD32_U : I64_LOAD); O(0); O(0); lset(L_S0);
+		if (size == 16) {
+			lget(L_HA); O(I64_LOAD); O(0); O(8);
+		} else {
+			c64(0);
+		}
+		lset(L_S1);
+		ELSE();
+		lget(L_VA); c32(size); call_exc(W_LDV); lset(L_S1); lset(L_S0);
+		END();
+		lget(L_S0); lget(L_S1);
+		return;
+	}
 	j_hint(1); IFT(TV128);
 	host(TLB_R);
 	SIMD(size == 16 ? 0 : size == 8 ? 93 : 92); O(0); O(0);
@@ -994,11 +1443,19 @@ static void vstore(u32 size, u32 v)
 	tlb(TLB_W, size);
 	j_hint(1); IF();
 	host(TLB_W);
-	lget(v);
-	if (size == 16) {
-		SIMD(11); O(0); O(0);
+	if (!x86_simd) {
+		lset(L_HA);
+		lget(L_HA); half(0x20, v, 0); O(size == 4 ? I64_STORE32 : I64_STORE); O(0); O(0);
+		if (size == 16) {
+			lget(L_HA); half(0x20, v, 1); O(I64_STORE); O(0); O(8);
+		}
 	} else {
-		SIMD(size == 8 ? 91 : 90); O(0); O(0); O(0);
+		lget(v);
+		if (size == 16) {
+			SIMD(11); O(0); O(0);
+		} else {
+			SIMD(size == 8 ? 91 : 90); O(0); O(0); O(0);
+		}
 	}
 	ELSE();
 	lget(L_VA); c32(size); lget(v); call_exc(W_STV);
@@ -1049,6 +1506,10 @@ static void shuffle(const u8 *l)
 {
 	u32 k;
 
+	if (!x86_simd) {
+		low_shuffle(l);
+		return;
+	}
 	SIMD(13);
 	for (k = 0; k < 16; k++)
 		O(l[k]);
@@ -1355,9 +1816,7 @@ static bool sse_0f(u32 op, u32 pp)
 		if (pp > 1 || (op > 0x57 && pp != 1))
 			return false;
 		if ((op == 0x57 || op == 0xef) && i->mod3 && i->rm == reg) {
-			SIMD(12);
-			for (k = 0; k < 16; k++)
-				O(0);
+			vzero();
 			xset(reg);
 			return true;
 		}
@@ -1385,7 +1844,7 @@ static bool sse_0f(u32 op, u32 pp)
 		if (pp != 2)
 			return false;
 		J.uses_fp = true;
-		xrm(8); O(0xfd); ULEB(254); xset(reg);			/* convert_low_i32x4_s */
+		xrm(8); SIMD(254); xset(reg);			/* convert_low_i32x4_s */
 		return true;
 	case 0x6e:
 		if (!pp)
@@ -1394,9 +1853,7 @@ static bool sse_0f(u32 op, u32 pp)
 			reg_get(i->rm, i->rex & 8 ? 3 : 2);
 			ext(i->rex & 8 ? 3 : 2);
 			lset(L_T);
-			SIMD(12);
-			for (k = 0; k < 16; k++)
-				O(0);
+			vzero();
 			lget(L_T); X64_SET(0);
 		} else {
 			ea(); vload(i->rex & 8 ? 8 : 4);
@@ -1409,9 +1866,7 @@ static bool sse_0f(u32 op, u32 pp)
 				ea(); vload(8); xset(reg);
 				return true;
 			}
-			SIMD(12);
-			for (k = 0; k < 16; k++)
-				O(0);
+			vzero();
 			xget(i->rm); X64_GET(0); X64_SET(0); xset(reg);
 			return true;
 		}
@@ -1433,9 +1888,7 @@ static bool sse_0f(u32 op, u32 pp)
 		if (pp != 1)
 			return false;
 		if (i->mod3) {
-			SIMD(12);
-			for (k = 0; k < 16; k++)
-				O(0);
+			vzero();
 			xget(reg); X64_GET(0); X64_SET(0); xset(i->rm);
 			return true;
 		}
@@ -1535,9 +1988,7 @@ static bool sse_0f(u32 op, u32 pp)
 				l[k] = s < 0 || s > 15 ? 16 : s;
 			}
 			xget(i->rm);
-			SIMD(12);
-			for (k = 0; k < 16; k++)
-				O(0);
+			vzero();
 			shuffle(l);
 			xset(i->rm);
 			return true;
@@ -1549,9 +2000,7 @@ static bool sse_0f(u32 op, u32 pp)
 				return false;
 			if (imm >= bits) {
 				if (n != 4) {
-					SIMD(12);
-					for (k = 0; k < 16; k++)
-						O(0);
+					vzero();
 					xset(i->rm);
 					return true;
 				}
@@ -1661,10 +2110,8 @@ static bool sse_0f(u32 op, u32 pp)
 		}
 		xget(reg); lget(L_T); O(I32_WRAP); SIMD(s + (left ? 0 : ar ? 1 : 2));
 		if (!ar) {
-			SIMD(12);
-			for (k = 0; k < 16; k++)
-				O(0);
-			lget(L_T32); O(SELECT);
+			vzero();
+			lget(L_T32); vselect();
 		}
 		xset(reg);
 		return true;
@@ -1757,7 +2204,7 @@ static bool sse_0f3a(u32 op, u32 pp)
 		u32 rc = imm & 4 ? 0 : imm & 3;		/* the prologue has checked MXCSR */
 
 		J.uses_fp = true;
-		rmf(op == 0x0b); O(op == 0x0b ? r64[rc] : r32[rc]); lset(op == 0x0b ? L_FR : L_GR);
+		rmf(op == 0x0b); O(op == 0x0b ? r64[rc] : r32[rc]); quiet(op == 0x0b); lset(op == 0x0b ? L_FR : L_GR);
 		xget(reg);
 		if (op == 0x0b)
 			lget(L_FR), F64_SET(0);
@@ -2323,8 +2770,16 @@ void j_insn(void)
 			u32 pp = i->pfx & P_F3 ? 2 : i->pfx & P_F2 ? 3 : i->pfx & P_66 ? 1 : 0;
 			u32 map = op >> 8, o = op & 0xff;
 
-			if (map == 1 ? sse_0f(o, pp) : map == 2 ? (o < 0xf0 && sse_0f38(o, pp)) : sse_0f3a(o, pp))
-				return;
+			struct jctx before = J;
+			u32 hints = j_hints();
+
+			J.novec = false;
+			if (map == 1 ? sse_0f(o, pp) : map == 2 ? (o < 0xf0 && sse_0f38(o, pp)) : sse_0f3a(o, pp)) {
+				if (!J.novec)
+					return;
+				J = before;		/* as if nothing had been there */
+				j_hints_back(hints);
+			}
 		}
 	}
 rare:

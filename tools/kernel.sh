@@ -13,6 +13,7 @@ grep -E "arch/wasm.*warning" $B/k.log || :
 cd $B/linux
 wasm-ld -mwasm64 -r -o ../vmlinux.o --whole-archive vmlinux.a init/version-timestamp.o --no-whole-archive arch/wasm/lib/lib.a lib/lib.a
 ../wlink ../vmlinux.o -o ../vmlinux64.wasm --map ../vmlinux.map
+# no --enable-simd: this kernel has to run on processors without it, too, and wasm-opt sees to that
 ../binaryen-version_133/out/bin/wasm-opt --enable-bulk-memory --enable-bulk-memory-opt --enable-sign-ext --enable-nontrapping-float-to-int \
-  --enable-mutable-globals --enable-simd --enable-memory64 ${OPT:-} -g --memory64-lowering ../vmlinux64.wasm -o ../vmlinux.wasm
+  --enable-mutable-globals --enable-memory64 ${OPT:-} -g --memory64-lowering ../vmlinux64.wasm -o ../vmlinux.wasm
 ls -la ../vmlinux.wasm

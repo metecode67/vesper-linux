@@ -1,13 +1,13 @@
 /*
  * ChaCha20-Poly1305 (RFC 8439) for the gateway's side of TLS.  Browsers do not
  * offer it to pages, but for the emulated processor of the guest it is several
- * times faster than AES.  tools/mkhtml.js compiles this to a module of its own.
+ * times faster than AES.  tools/mkhtml.js compiles this to a module of its own,
+ * and to a second one for processors on which WebAssembly has no SIMD.
  */
-#include <wasm_simd128.h>
 typedef unsigned char u8;
 typedef unsigned int u32;
 typedef unsigned long long u64;
-typedef v128_t v;
+typedef u32 v __attribute__((vector_size(16)));
 
 #define EXPORT(name) __attribute__((export_name(#name)))
 u8 key[32], nonce[12], ad[16], tag[16];
@@ -22,12 +22,19 @@ static u32 le(const u8 *p)
 	return w;
 }
 
-#define ROT(x, n) wasm_v128_or(wasm_i32x4_shl(x, n), wasm_u32x4_shr(x, 32 - (n)))
-#define ROT16(x) wasm_i8x16_shuffle(x, x, 2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13)
-#define ROT8(x) wasm_i8x16_shuffle(x, x, 3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14)
+#define ROT(x, n) ((x) << (n) | (x) >> (32 - (n)))
+#ifdef __wasm_simd128__		/* one instruction instead of three */
+typedef u8 bytes __attribute__((vector_size(16)));
+#define ROT16(x) ({ bytes b_ = (bytes)(x); (v)__builtin_shufflevector(b_, b_, 2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13); })
+#define ROT8(x) ({ bytes b_ = (bytes)(x); (v)__builtin_shufflevector(b_, b_, 3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14); })
+#else
+#define ROT16(x) ROT(x, 16)
+#define ROT8(x) ROT(x, 8)
+#endif
+#define ALL(w) ({ u32 w_ = (w); (v){ w_, w_, w_, w_ }; })
 #define QUARTER(a, b, c, d) \
-	a = wasm_i32x4_add(a, b); d = ROT16(wasm_v128_xor(d, a)); c = wasm_i32x4_add(c, d); b = ROT(wasm_v128_xor(b, c), 12); \
-	a = wasm_i32x4_add(a, b); d = ROT8(wasm_v128_xor(d, a)); c = wasm_i32x4_add(c, d); b = ROT(wasm_v128_xor(b, c), 7)
+	a += b; d ^= a; d = ROT16(d); c += d; b ^= c; b = ROT(b, 12); \
+	a += b; d ^= a; d = ROT8(d); c += d; b ^= c; b = ROT(b, 7)
 
 /* four blocks at once, each word of the state in a vector of its own */
 static void blocks(u32 counter, u8 *out, int xor)
@@ -35,12 +42,12 @@ static void blocks(u32 counter, u8 *out, int xor)
 	v s[16], x[16];
 	int i, k;
 
-	s[0] = wasm_i32x4_splat(0x61707865); s[1] = wasm_i32x4_splat(0x3320646e); s[2] = wasm_i32x4_splat(0x79622d32); s[3] = wasm_i32x4_splat(0x6b206574);
+	s[0] = ALL(0x61707865); s[1] = ALL(0x3320646e); s[2] = ALL(0x79622d32); s[3] = ALL(0x6b206574);
 	for (i = 0; i < 8; i++)
-		s[4 + i] = wasm_i32x4_splat(le(key + i * 4));
-	s[12] = wasm_i32x4_add(wasm_i32x4_splat(counter), wasm_i32x4_const(0, 1, 2, 3));
+		s[4 + i] = ALL(le(key + i * 4));
+	s[12] = ALL(counter) + (v){ 0, 1, 2, 3 };
 	for (i = 0; i < 3; i++)
-		s[13 + i] = wasm_i32x4_splat(le(nonce + i * 4));
+		s[13 + i] = ALL(le(nonce + i * 4));
 	for (i = 0; i < 16; i++)
 		x[i] = s[i];
 	for (i = 0; i < 10; i++) {
@@ -48,14 +55,18 @@ static void blocks(u32 counter, u8 *out, int xor)
 		QUARTER(x[0], x[5], x[10], x[15]); QUARTER(x[1], x[6], x[11], x[12]); QUARTER(x[2], x[7], x[8], x[13]); QUARTER(x[3], x[4], x[9], x[14]);
 	}
 	for (i = 0; i < 16; i += 4) {
-		v a = wasm_i32x4_add(x[i], s[i]), b = wasm_i32x4_add(x[i + 1], s[i + 1]), c = wasm_i32x4_add(x[i + 2], s[i + 2]), d = wasm_i32x4_add(x[i + 3], s[i + 3]);
-		v ab = wasm_i32x4_shuffle(a, b, 0, 4, 1, 5), cd = wasm_i32x4_shuffle(c, d, 0, 4, 1, 5), AB = wasm_i32x4_shuffle(a, b, 2, 6, 3, 7), CD = wasm_i32x4_shuffle(c, d, 2, 6, 3, 7);
-		v r[4] = { wasm_i64x2_shuffle(ab, cd, 0, 2), wasm_i64x2_shuffle(ab, cd, 1, 3), wasm_i64x2_shuffle(AB, CD, 0, 2), wasm_i64x2_shuffle(AB, CD, 1, 3) };
+		v a = x[i] + s[i], b = x[i + 1] + s[i + 1], c = x[i + 2] + s[i + 2], d = x[i + 3] + s[i + 3];
+		v r[4] = { { a[0], b[0], c[0], d[0] }, { a[1], b[1], c[1], d[1] }, { a[2], b[2], c[2], d[2] }, { a[3], b[3], c[3], d[3] } };
 
 		for (k = 0; k < 4; k++) {
 			u8 *p = out + k * 64 + i * 4;
+			v t;
 
-			wasm_v128_store(p, xor ? wasm_v128_xor(wasm_v128_load(p), r[k]) : r[k]);
+			if (xor) {
+				__builtin_memcpy(&t, p, 16);
+				r[k] ^= t;
+			}
+			__builtin_memcpy(p, &r[k], 16);
 		}
 	}
 }

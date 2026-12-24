@@ -1,7 +1,7 @@
-// node tests/desktop.js FILE.html or URL: the desktop, the file manager, and programs for Wayland, X11, Windows and Java in Chromium
+// [OLD=1] node tests/desktop.js FILE.html or URL: the desktop, the file manager, and programs for Wayland, X11, Windows and Java in Chromium
 const { chromium } = require('playwright'), path = require('path');
 (async () => {
-  const b = await chromium.launch(), c = await b.newContext({ viewport: { width: 1280, height: 800 }, acceptDownloads: true, permissions: ['clipboard-read', 'clipboard-write'] }), p = await c.newPage(), errors = []; let bad = 0;
+  const b = await chromium.launch({ args: process.env.OLD ? ['--js-flags=--no-enable-sse4-1'] : [] }), c = await b.newContext({ viewport: { width: 1280, height: 800 }, acceptDownloads: true, permissions: ['clipboard-read', 'clipboard-write'] }), p = await c.newPage(), errors = []; let bad = 0;
   p.on('pageerror', e => errors.push(e.message)); setTimeout(() => { console.log('TIME LIMIT'); process.exit(3); }, (+process.env.T || 170) * 1000);
   const t0 = Date.now(), check = (what, ok, more = '') => { console.log(ok ? 'ok  ' : 'FAIL', ((Date.now() - t0) / 1000).toFixed(1).padStart(5), what, ok ? '' : more); if (!ok) bad++; };
   const js = (f, a) => p.evaluate(f, a), until = async (f, a, ms = 45000) => { try { await p.waitForFunction(f, a, { timeout: ms, polling: 50 }); return true; } catch { return false; } }, wait = ms => p.waitForTimeout(ms);

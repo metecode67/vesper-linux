@@ -26,6 +26,7 @@ const env = {
 };
 x = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(file)), { env }).exports;
 table = x.__indirect_function_table;
+if (process.env.NOSIMD) x.x86_set_simd(0);      // as on older processors
 imp = { e: { m: x.memory, t: table } };
 for (const k in x) if (k.startsWith('x86_jh_')) imp.e[k.slice(7)] = x[k];
 const t0 = Date.now();

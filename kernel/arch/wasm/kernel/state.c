@@ -197,6 +197,7 @@ static noinline void __noreturn loaded(void)
 	struct timespec64 now = { .tv_sec = ms / 1000, .tv_nsec = (ms % 1000) * NSEC_PER_MSEC };
 
 	x86_forget_code(max_pfn);
+	x86_ask_simd();
 	local_irq_enable();
 	kvfree(free_map);
 	do_settimeofday64(&now);

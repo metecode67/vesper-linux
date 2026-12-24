@@ -1,7 +1,7 @@
 // node tests/tls.js: the gateway's TLS server against OpenSSL (the one in Node.js)
 'use strict';
 const tls = require('tls'), net = require('net'), crypto = require('crypto'), { makeCA, TlsServer, useChaCha } = require('../web/tls.js');
-useChaCha(require('fs').readFileSync(require('path').join(__dirname, '../build/chacha.wasm')));
+const CIPHER = process.argv[2] || 'chacha'; useChaCha(() => require('fs').readFileSync(require('path').join(__dirname, `../build/${CIPHER}.wasm`)));       // chacha, chacha0 (without SIMD), aes
 (async () => {
   const ca = await makeCA(), cache = new Map(), data = crypto.randomBytes(300000); let bad = 0;
   const srv = net.createServer(sock => {

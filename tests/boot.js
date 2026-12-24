@@ -6,7 +6,7 @@ const a = process.argv.slice(2), opt = { m: '256', t: '20', a: '' }, disks = [];
 for (let i = 0; i < a.length; i++) { const k = a[i].replace(/^-+/, ''); if (k === 'd') disks.push(a[++i]); else opt[k] = a[++i]; }
 const t0 = performance.now();
 let out = '';
-const m = new Machine({
+const m = new Machine({ simd: !process.env.NOSIMD,
   memoryMB: +opt.m,
   disks: disks.map(f => { const d = fs.readFileSync(f); return { size: d.length, readonly: true, rw(w, o, b) { if (w) return false; b.set(d.subarray(o, o + b.length)); return true; } }; }),
   console: (port, b) => { process.stdout.write(b); out += Buffer.from(b).toString('latin1'); if (opt.until && out.includes(opt.until)) done(0); },

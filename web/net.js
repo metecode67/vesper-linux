@@ -405,7 +405,7 @@ class Network {
 
 if (typeof module !== 'undefined') {
   const t = require('./tls.js');
-  try { t.useChaCha(require('fs').readFileSync(__dirname + '/../build/chacha.wasm')); } catch { /* AES, then */ }
+  t.useChaCha(...['chacha', 'chacha0'].map(f => () => require('fs').readFileSync(`${__dirname}/../build/${f}.wasm`)));
   Object.assign(globalThis, t);
   module.exports = { Network };
 }

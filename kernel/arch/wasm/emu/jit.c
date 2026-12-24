@@ -65,6 +65,10 @@ struct jblk {
 };
 
 struct jctx J;
+u32 x86_simd = 1;
+#ifndef __KERNEL__
+__attribute__((export_name("x86_set_simd"))) void x86_set_simd(u32 v) { x86_simd = v; }
+#endif
 #if defined(JIT_STATS) && defined(__KERNEL__)
 int _printk(const char *f, ...);
 #define JLOG(f, ...) _printk("jit " f, __VA_ARGS__)
@@ -666,6 +670,8 @@ void j_hint(u32 likely)
 	if (n_hints < MAX_HINTS)
 		hints[n_hints++] = (u32)(J.p - func_start) << 1 | likely;
 }
+u32 j_hints(void) { return n_hints; }
+void j_hints_back(u32 n) { n_hints = n; }
 void j_open(u8 op, u8 bt) { O(op); O(bt); push_label(LB_OTHER, 0); }
 void j_end(void) { O(0x0b); J.depth--; }
 
@@ -1177,6 +1183,32 @@ static void insert_hints(u8 *at, u32 func)
 	J.p += n;
 }
 
+static void own_type(u8 t)
+{
+	if (t == 0x7b && !x86_simd)
+		O(0x7e), O(0x7e);
+	else
+		O(t);
+}
+/* x86.scratch <-> the stack, or the parameters from 2 on */
+static void scratch(bool st)
+{
+	u32 at = X86 + offsetof(struct x86_cpu, scratch), k;
+
+	if (x86_simd) {
+		c32(0);
+		if (st)
+			O(0x20), O(2);
+		O(0xfd); ULEB(st ? 11 : 0); O(0); ULEB(at);
+		return;
+	}
+	for (k = 0; k < 2; k++) {
+		c32(0);
+		if (st)
+			O(0x20), O(2 + k);
+		O(st ? I64_STORE : I64_LOAD); O(0); ULEB(at + k * 8);
+	}
+}
 static u32 emit_module(void)
 {
 	/* types: 0 (i32); helpers follow */
@@ -1237,12 +1269,14 @@ static u32 emit_module(void)
 			if (imp[k].ret)
 				O(imp[k].ret);
 		} else {
-			ULEB(own[k - H_NR].np);
+			bool two = !x86_simd;		/* i64 for a v128 */
+
+			ULEB(own[k - H_NR].np + (two && k == W_STV));
 			for (j = 0; j < own[k - H_NR].np; j++)
-				O(own[k - H_NR].p[j]);
-			ULEB(own[k - H_NR].nr);
+				own_type(own[k - H_NR].p[j]);
+			ULEB(own[k - H_NR].nr + (two && k == W_LDV));
 			for (j = 0; j < own[k - H_NR].nr; j++)
-				O(own[k - H_NR].r[j]);
+				own_type(own[k - H_NR].r[j]);
 		}
 	}
 	O(0x60); ULEB(2); O(0x7f); O(0x7f); ULEB(0);
@@ -1287,15 +1321,13 @@ static u32 emit_module(void)
 			stack_lookup();
 		} else {
 			ULEB(0);
-			if (k == W_STV) {
-				c32(0); O(0x20); O(2); SIMD(11); O(0); ULEB(X86 + offsetof(struct x86_cpu, scratch));
-			}
+			if (k == W_STV)
+				scratch(true);
 			for (j = 0; j < (k == W_ST || k == W_STS ? 3 : 2); j++)
 				O(0x20), O(j);
 			call(of[k - H_NR]);
-			if (k == W_LDV) {
-				c32(0); SIMD(0); O(0); ULEB(X86 + offsetof(struct x86_cpu, scratch));
-			}
+			if (k == W_LDV)
+				scratch(false);
 			if (k == W_LDS || k == W_STS) {
 				O(0x20); O(0); call(W_STACK);
 			}
@@ -1320,8 +1352,8 @@ static u32 emit_module(void)
 
 			for (j = g[k].from; j < g[k].to; j++)
 				if (j_local_used[j])
-					j_local[j] = next++;
-			ULEB(next - n0); O(g[k].type);
+					j_local[j] = next, next += halves(j) ? 2 : 1;
+			ULEB(next - n0); O(g[k].type == 0x7b && !x86_simd ? 0x7e : g[k].type);
 		}
 	}
 	emit_function();
