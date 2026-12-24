@@ -16,5 +16,5 @@ if [ "${JAVA:-1}" != 0 ]; then
   ln -sf java-25 $R/usr/lib/jvm/default-jvm
   for b in $J/opt/java/bin/*; do b=${b##*/}; ln -sf ../lib/jvm/java-25/bin/$b $R/usr/bin/$b; done
   printf '#!/bin/sh\nexec java -jar "$@"\n' > $R/usr/lib/vesper/jar; chmod +x $R/usr/lib/vesper/jar
-  rm $R/usr/bin/javac; cp distro/java/javac $R/usr/bin/javac
+  for b in javac jshell; do rm $R/usr/bin/$b; install -m 755 distro/java/$b $R/usr/bin/$b; done
 fi

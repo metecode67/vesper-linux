@@ -14,14 +14,18 @@
 #include <fcntl.h>
 #include <lzma.h>
 #include <openssl/evp.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/time.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <zstd.h>
@@ -200,7 +204,7 @@ static struct xfer *start(const char *url, void *tag)
 	if (!multi) {
 		curl_global_init(CURL_GLOBAL_DEFAULT);
 		multi = curl_multi_init();
-		curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, 12L);
+		curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, 48L);
 	}
 	snprintf(x->url, sizeof(x->url), "%s", url);
 	x->tag = tag;
@@ -474,7 +478,10 @@ static int fits(struct path *root)
 
 /* -------------------------------------------------------------- unpacking */
 
-/* The kernel can unpack, too, and much faster: see drivers/unpack.c in arch/wasm. */
+/*
+ * The kernel can unpack, too, and much faster: see drivers/unpack.c in arch/wasm.  Or the page around the machine loads and
+ * unpacks an archive, several at the same time, and we only read what was in it.
+ */
 struct unpack {
 	uint64_t in, out;
 	uint32_t in_len, out_len, in_used, out_used, done, pad;
@@ -482,10 +489,13 @@ struct unpack {
 #define UNPACK_START	_IO('U', 1)
 #define UNPACK_RUN	_IOWR('U', 2, struct unpack)
 #define UNPACK_SHA256	_IOR('U', 3, unsigned char[32])
+#define UNPACK_LOAD	_IOW('U', 4, char[512])
+#define UNPACK_LOADED	_IOR('U', 5, uint64_t)
 
 struct in {
 	CURL *c;
-	int kernel;		/* /dev/unpack, or -1 */
+	int host;		/* /dev/unpack, when the page does it all, or -1 */
+	int kernel;		/* the same, when the kernel unpacks, or -1 */
 	bool begun;
 	unsigned char *buf, *out;
 	size_t in_n, in_o, in_cap, out_n, out_o;
@@ -503,6 +513,7 @@ struct in {
 #define OUT (1 << 18)
 static double all_file, all_got;
 static const char *all_what;
+static double *share;		/* set in a process that only unpacks one part: where to say how much is loaded */
 
 static void bar(bool force)
 {
@@ -512,6 +523,10 @@ static void bar(bool force)
 	static int page = -1;
 	int len, on;
 
+	if (share) {
+		*share = all_got;
+		return;
+	}
 	if (page < 0)		/* the page's Software window reads this */
 		page = !!getenv("VPKG_PAGE");
 	if (!isatty(2) && !page)
@@ -567,9 +582,61 @@ static void transfers(void)			/* what has come in the meantime, for all of them 
 			whose->res = m->data.result;
 		}
 }
+#define AHEAD 16
+static struct in *coming[AHEAD];
+static void loaded(struct in *in)		/* by the page, since we last looked */
+{
+	uint64_t n;
+
+	if (in && in->host >= 0 && !ioctl(in->host, UNPACK_LOADED, &n)) {
+		all_got += n - in->got;
+		in->got = n;
+	}
+}
+static void decoder(struct in *in)		/* the kernel's, or that of the library */
+{
+	in->kernel = in->kind == 'n' ? -1 : open("/dev/unpack", O_RDWR | O_CLOEXEC);
+	if (in->kernel >= 0 && ioctl(in->kernel, UNPACK_START, (unsigned long)in->kind)) {
+		close(in->kernel);
+		in->kernel = -1;
+	}
+	if (in->kind == 'x' && lzma_stream_decoder(&in->x, UINT64_MAX, LZMA_CONCATENATED))
+		die("xz");
+	if (in->kind == 'z')
+		in->z = ZSTD_createDStream();
+}
+static void by_ourselves(struct in *in, const char *url);
 static void more(struct in *in)		/* at least one more byte of the archive */
 {
+	static unsigned calls;
+	char url[512];
+
 	in->out_o = in->out_n = 0;
+	if (in->host >= 0) {
+		ssize_t n;
+
+		if (!(calls++ & 7)) {
+			loaded(in);
+			for (int k = 0; k < AHEAD; k++)
+				loaded(coming[k]);
+			bar(false);
+		}
+		n = read(in->host, in->out, OUT);
+		if (n > 0) {
+			in->begun = true;
+			in->out_n = n;
+			return;
+		}
+		if (!n || in->begun)
+			die(n ? "%s could not be loaded to its end, or is damaged" : "%s ends too early", in->what);
+		/* perhaps it can be reached in another way */
+		close(in->host);
+		in->host = -1;
+		all_got -= in->got;
+		snprintf(url, sizeof(url), "%s/%s", cache, in->path->url);
+		by_ourselves(in, url);
+		decoder(in);
+	}
 	if (in->paused && in->in_n - in->in_o < 2 << 20) {
 		in->paused = false;
 		curl_easy_pause(in->c, CURLPAUSE_CONT);
@@ -765,8 +832,8 @@ static void node(struct in *in, char *path, size_t at)
  * Loading takes no work here, only time, so the next few parts are already on
  * their way while one is unpacked.  Each may bring 4 MB before it has to wait.
  */
-#define AHEAD 6
-static struct in *coming[AHEAD];
+static bool not_by_page;
+static void by_ourselves(struct in *in, const char *url);
 static struct in *begin(struct path *p)
 {
 	struct in *in = calloc(1, sizeof(*in));
@@ -774,8 +841,23 @@ static struct in *begin(struct path *p)
 
 	in->path = p;
 	in->what = p->name;
-	in->c = curl_easy_init();
+	in->host = in->kernel = -1;
 	snprintf(url, sizeof(url), "%s/%s", cache, p->url);
+	if (!strcmp(p->comp, "xz") && !not_by_page) {
+		in->host = open("/dev/unpack", O_RDWR | O_CLOEXEC);
+		if (in->host >= 0 && !ioctl(in->host, UNPACK_LOAD, url))
+			return in;
+		if (in->host >= 0)
+			close(in->host);
+		in->host = -1;
+		not_by_page = true;
+	}
+	by_ourselves(in, url);
+	return in;
+}
+static void by_ourselves(struct in *in, const char *url)
+{
+	in->c = curl_easy_init();
 	curl_easy_setopt(in->c, CURLOPT_URL, url);
 	curl_easy_setopt(in->c, CURLOPT_PRIVATE, in);
 	curl_easy_setopt(in->c, CURLOPT_WRITEFUNCTION, feed);
@@ -785,12 +867,15 @@ static struct in *begin(struct path *p)
 	curl_easy_setopt(in->c, CURLOPT_USERAGENT, "vpkg");
 	curl_easy_setopt(in->c, CURLOPT_BUFFERSIZE, 262144L);
 	curl_multi_add_handle(multi, in->c);
-	return in;
 }
 static void finish(struct in *in)
 {
-	curl_multi_remove_handle(multi, in->c);
-	curl_easy_cleanup(in->c);
+	if (in->host >= 0)
+		close(in->host);
+	if (in->c) {
+		curl_multi_remove_handle(multi, in->c);
+		curl_easy_cleanup(in->c);
+	}
 	free(in->buf);
 	free(in);
 }
@@ -818,10 +903,20 @@ static void forget_ahead(void)
 			coming[j] = NULL;
 		}
 }
+static void put_in_place(struct path *p)
+{
+	char tmp[512], dst[512];
+
+	snprintf(tmp, sizeof(tmp), STORE "/.new-%s", p->hash);
+	snprintf(dst, sizeof(dst), STORE "/%s", p->name);
+	if (rename(tmp, dst))
+		die("%s: %s", dst, strerror(errno));
+	p->here = true;
+}
 static bool unpack(struct path *p)		/* false: made for another processor */
 {
 	static const char digits[] = "0123456789abcdfghijklmnpqrsvwxyz";
-	char tmp[4096], dst[512], b[64], hex[72];
+	char tmp[4096], b[64], hex[72];
 	unsigned char h[32];
 	struct in *in = NULL;
 	int n;
@@ -839,15 +934,8 @@ static bool unpack(struct path *p)		/* false: made for another processor */
 	all_what = p->name + HASH + 1;
 	bar(false);
 	in->out = grow(NULL, OUT);
-	in->kernel = in->kind == 'n' ? -1 : open("/dev/unpack", O_RDWR | O_CLOEXEC);
-	if (in->kernel >= 0 && ioctl(in->kernel, UNPACK_START, (unsigned long)in->kind)) {
-		close(in->kernel);
-		in->kernel = -1;
-	}
-	if (in->kind == 'x' && lzma_stream_decoder(&in->x, UINT64_MAX, LZMA_CONCATENATED))
-		die("xz");
-	if (in->kind == 'z')
-		in->z = ZSTD_createDStream();
+	if (in->host < 0)
+		decoder(in);
 	in->md = EVP_MD_CTX_new();
 	EVP_DigestInit(in->md, EVP_sha256());
 
@@ -857,13 +945,15 @@ static bool unpack(struct path *p)		/* false: made for another processor */
 	n = strlen(tmp);
 	node(in, tmp, n);
 	tmp[n] = 0;
-	if (in->kind == 'x')
-		lzma_end(&in->x);
+	if (in->host >= 0 && (read(in->host, h, 1) || ioctl(in->host, UNPACK_SHA256, h)))
+		die("%s is damaged", in->what);
+	lzma_end(&in->x);
 	if (in->z)
 		ZSTD_freeDStream(in->z);
 	free(in->out);
 
-	EVP_DigestFinal(in->md, h, NULL);
+	if (in->host < 0)
+		EVP_DigestFinal(in->md, h, NULL);
 	if (in->kernel >= 0) {
 		if (ioctl(in->kernel, UNPACK_SHA256, h))
 			die("%s", strerror(errno));
@@ -885,16 +975,111 @@ static bool unpack(struct path *p)		/* false: made for another processor */
 		die("%s arrived with the wrong contents (%s, not %s)", p->name, b, p->narhash);
 	}
 	n = in->elf_arm > in->elf_x86;
+	loaded(in);
+	bar(false);
 	finish(in);
 	if (n) {
 		remove_tree(tmp);
 		return false;
 	}
-	snprintf(dst, sizeof(dst), STORE "/%s", p->name);
-	if (rename(tmp, dst))
-		die("%s: %s", dst, strerror(errno));
-	p->here = true;
+	if (!share)
+		put_in_place(p);
 	return true;
+}
+
+/*
+ * When the page unpacks, all that is left to do here is to write files, and a
+ * large part must not hold up the others: several processes do it at the same
+ * time, and this one puts the parts in their places, in order.
+ */
+#define TOGETHER 8
+static void tick(int sig) { }
+static bool page_unpacks(struct path *p)
+{
+	int f = open("/dev/unpack", O_RDWR | O_CLOEXEC);
+	char url[512];
+	bool ok;
+
+	snprintf(url, sizeof(url), "%s/%s", cache, p->url);
+	ok = f >= 0 && !ioctl(f, UNPACK_LOAD, url);
+	if (f >= 0)
+		close(f);
+	return ok;
+}
+static struct path *unpack_together(struct path **l, int n)	/* -> one that is for another processor */
+{
+	struct { struct path *p; pid_t pid; bool done; } job[TOGETHER];
+	struct sigaction on = { .sa_handler = tick }, old;
+	struct itimerval often = { { 0, 100000 }, { 0, 100000 } }, never = { 0 };
+	int first = 0, count = 0, st, bad = 0;
+	struct path *other = NULL;
+	double *got, before = 0;
+	pid_t pid;
+
+	got = mmap(NULL, TOGETHER * sizeof(*got), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	if (got == MAP_FAILED)
+		die("out of memory");
+	sigaction(SIGALRM, &on, &old);
+	setitimer(ITIMER_REAL, &often, NULL);		/* waitpid() returns now and then, for the progress */
+	while (!bad && !other) {
+		for (; count < TOGETHER && n > 0; n--) {
+			int k = (first + count) % TOGETHER;
+
+			if (l[n - 1]->here)
+				continue;
+			job[k].p = l[n - 1];
+			job[k].done = false;
+			got[k] = 0;
+			job[k].pid = fork();
+			if (!job[k].pid) {
+				setitimer(ITIMER_REAL, &never, NULL);
+				share = &got[k];
+				all_got = 0;
+				multi = curl_multi_init();	/* the connections belong to the other process */
+				_exit(unpack(job[k].p) ? 0 : 3);
+			}
+			if (job[k].pid < 0)
+				die("%s", strerror(errno));
+			count++;
+		}
+		if (!count)
+			break;
+		pid = waitpid(-1, &st, 0);
+		for (int i = 0; i < count && pid > 0; i++) {
+			int k = (first + i) % TOGETHER;
+
+			if (job[k].pid != pid)
+				continue;
+			job[k].done = true;
+			if (WIFEXITED(st) && WEXITSTATUS(st) == 3)
+				other = job[k].p;
+			else if (st)
+				bad = 1;
+		}
+		while (count && job[first].done && !bad && !other) {
+			put_in_place(job[first].p);
+			before += got[first];
+			first = (first + 1) % TOGETHER;
+			count--;
+		}
+		all_got = before;
+		for (int i = 0; i < count; i++)
+			all_got += got[(first + i) % TOGETHER];
+		if (count)
+			all_what = job[first].p->name + HASH + 1;
+		bar(false);
+	}
+	setitimer(ITIMER_REAL, &never, NULL);
+	sigaction(SIGALRM, &old, NULL);
+	for (int i = 0; i < count; i++)
+		if (!job[(first + i) % TOGETHER].done)
+			kill(job[(first + i) % TOGETHER].pid, SIGTERM);
+	while (waitpid(-1, &st, 0) > 0 || errno == EINTR)
+		;
+	munmap(got, TOGETHER * sizeof(*got));
+	if (bad)
+		exit(1);		/* it has said why */
+	return other;
 }
 
 /* --------------------------------------------------------------- profile */
@@ -1051,14 +1236,20 @@ again:
 		all_file = load;
 		all_got = 0;
 		/* what others need comes first, so that an interruption leaves nothing broken */
-		for (int i = n - 1; i >= 0; i--) {
-			if (l[i]->here)
-				continue;
-			load_ahead(l, i + 1);
-			if (!unpack(l[i])) {
+		for (int i = n - 1, all = todo > 1 && page_unpacks(l[n - 1]); i >= 0; i--) {
+			struct path *bad = NULL;
+
+			if (all) {
+				bad = unpack_together(l, n);
+				i = 0;
+			} else if (!l[i]->here) {
+				load_ahead(l, i + 1);
+				bad = unpack(l[i]) ? NULL : l[i];
+			}
+			if (bad) {
 				forget_ahead();
-				if (l[i] != p || strlen(k->hashes) < 2 * HASH)
-					die("%s is not for x86_64", l[i]->name);
+				if (bad != p || strlen(k->hashes) < 2 * HASH)
+					die("%s is not for x86_64", bad->name);
 				h = strstr(k->hashes, p->hash);
 				memmove(h, h + HASH, strlen(h + HASH) + 1);
 				free(l);

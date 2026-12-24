@@ -10,7 +10,7 @@
 // whole system to run from a file:// page.
 'use strict';
 
-const IRQ = { TIMER: 1, CONSOLE: 2, NET: 3, INPUT: 4, SOUND: 5, CTL: 6, DISK: 7, GPU: 8 };
+const IRQ = { TIMER: 1, CONSOLE: 2, NET: 3, INPUT: 4, SOUND: 5, CTL: 6, DISK: 7, GPU: 8, UNPACK: 9 };
 
 class Machine {
   constructor(opts) {
@@ -168,6 +168,11 @@ class Machine {
       host_win_size: (id, w, h) => { m.o.win && m.o.win.size(id, w, h); },
       host_win_put: (id, x, y, w, h, p) => { m.o.win && m.o.win.put(id, x, y, w, h, new Uint8ClampedArray(m.memory.buffer, p >>> 0, w * h * 4)); },
       host_win_res: (id, res, opaque) => { m.o.win && m.o.win.res(id, res, !!opaque); },
+      host_unpack_open: (p, n) => m.o.unpack ? m.o.unpack.open(m.str(p, n)) : -1,
+      host_unpack_read: (id, p, n) => { p >>>= 0; return m.o.unpack ? m.o.unpack.read(id, m.u8.subarray(p, p + n)) : -2; },
+      host_unpack_packed: id => m.o.unpack ? m.o.unpack.packed(id) : 0,
+      host_unpack_sha256: (id, p) => { const h = m.o.unpack && m.o.unpack.sha(id); if (h) m.u8.set(h, p >>> 0); return h ? 1 : 0; },
+      host_unpack_close: id => { if (m.o.unpack) m.o.unpack.close(id); },
       host_gpu_capsets: () => m.gpu ? m.gpu.capsets() : 0,
       host_gpu_queue: (q, size, desc, avail, used) => { m.gpu && m.gpu.queue(q >>> 0, size, desc >>> 0, avail >>> 0, used >>> 0); },
       host_gpu_notify: q => { m.gpu && m.gpu.notify(q); },

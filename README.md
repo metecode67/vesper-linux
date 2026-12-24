@@ -88,8 +88,9 @@ that survive the switch between Wine and its server; the kernel's `ntsync`; TLS 
 functions do not offer 1.3. Its C: drive is made when the image is built, so there is nothing to set up. `tests/win` compares
 what Windows programs print here with what they print on a real processor.
 
-**Work that the kernel does for programs** runs at the speed of WebAssembly instead of that of the emulated processor. `vpkg` uses that: it unpacks
-and checks what it installs through `/dev/unpack` (`arch/wasm/drivers/unpack.c`), about four times as fast.
+**Installing** uses what the browser has and the machine has not: more processors. `vpkg` asks `/dev/unpack` (`arch/wasm/drivers/unpack.c`)
+for its packages, and workers of the page load, unpack and hash several at the same time (`web/unpack.js`), so all that is left to do inside
+is to write files. Without the page, the kernel unpacks, which is still four times as fast as a program could.
 
 **Java** is Alpine's OpenJDK, cut down with `jlink` when the image is built, with archives of loaded classes that make it start
 sooner (`distro/java`). It uses only the first of its two compilers, because the second takes longer here than it saves;

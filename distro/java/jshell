@@ -1,0 +1,4 @@
+#!/bin/bash
+# jshell normally runs what is typed in a second Java machine, which takes ten seconds more to start here
+for x; do case $x in --execution*|-h|--help*|--version) exec /usr/lib/jvm/java-25/bin/jshell "$@";; esac; done
+exec /usr/lib/jvm/java-25/bin/jshell --execution local "$@"

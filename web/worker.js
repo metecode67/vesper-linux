@@ -2,6 +2,7 @@
 // its network, its disks and the drawing of its screen.
 'use strict';
 /*@chacha*/
+const UNPACK = /*@unpack*/null;
 let m, net, screen = null, ctx = null, visible = false;
 const send = (msg, tr) => postMessage(msg, tr || []);
 
@@ -134,6 +135,7 @@ const handlers = {
     disks.push(disk);
     try {
       m = new Machine({
+        unpack: UNPACK && !d.relay ? new Unpacker({ wasm: UNPACK, irq: () => { if (m && m.x && !m.halted) m.irq(IRQ.UNPACK); }, log: s => send({ t: 'log', s }) }) : null,
         memoryMB: d.memory, disks, console: consoleOut, sound, fb: setupFb, pause: () => { if (outSize) flushOut(); },
         halt: async why => { flushOut(); await disk.finish(); send({ t: 'halt', why }); },
         panic: s => { flushOut(); send({ t: 'panic', s }); },

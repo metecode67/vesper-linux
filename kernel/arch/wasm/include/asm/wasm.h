@@ -53,6 +53,13 @@ void WASM_IMPORT(host_win_res)(u32 surface, u32 resource, u32 opaque);	/* the pi
 /* framebuffer */
 void WASM_IMPORT(host_fb_setup)(u32 base, u32 w, u32 h, u32 stride);
 
+/* archives that the host loads and unpacks (see drivers/unpack.c); WIRQ_UNPACK when there is something new */
+s32 WASM_IMPORT(host_unpack_open)(u32 url, u32 len);		/* a number, or -1: cannot do that */
+s32 WASM_IMPORT(host_unpack_read)(s32 id, u32 to, u32 len);	/* bytes, 0: that was all, -1: not yet, -2: failed */
+double WASM_IMPORT(host_unpack_packed)(s32 id);			/* bytes loaded so far */
+u32 WASM_IMPORT(host_unpack_sha256)(s32 id, u32 to);		/* 0: not known yet */
+void WASM_IMPORT(host_unpack_close)(s32 id);
+
 /* graphics card (see drivers/gpu.c): virtio rings in guest memory; notify works a queue off, WIRQ_GPU follows */
 u32 WASM_IMPORT(host_gpu_capsets)(void);	/* 0: there is none */
 void WASM_IMPORT(host_gpu_queue)(u32 queue, u32 size, u32 desc, u32 avail, u32 used);	/* queue ~0: reset */
@@ -85,6 +92,7 @@ enum wasm_irq {
 	WIRQ_CTL	= 6,
 	WIRQ_DISK	= 7,
 	WIRQ_GPU	= 8,
+	WIRQ_UNPACK	= 9,
 	WIRQ_NR		= 16,
 };
 

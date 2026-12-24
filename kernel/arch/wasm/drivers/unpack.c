@@ -4,17 +4,24 @@
  * unpack a lot.  The kernel is WebAssembly, programs run in an emulated
  * processor: here the same work takes a fraction of the time.  What comes out
  * is hashed on the way (SHA-256), because whoever unpacks wants to check it.
+ *
+ * Better still, the page can load and unpack an archive by itself, several at
+ * the same time in threads of its own (web/unpack.js): UNPACK_LOAD names the
+ * address, and read() gives what is in it.
  */
 #include <crypto/sha2.h>
 #include <linux/fs.h>
 #include <linux/init.h>
+#include <linux/interrupt.h>
 #include <linux/miscdevice.h>
 #include <linux/mm.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
+#include <linux/wait.h>
 #include <linux/xz.h>
 #include <linux/zstd.h>
+#include <asm/wasm.h>
 
 struct unpack {
 	__u64 in, out;			/* pointers */
@@ -26,6 +33,8 @@ struct unpack {
 #define UNPACK_START	_IO('U', 1)			/* 'x' or 'z' */
 #define UNPACK_RUN	_IOWR('U', 2, struct unpack)
 #define UNPACK_SHA256	_IOR('U', 3, __u8[32])
+#define UNPACK_LOAD	_IOW('U', 4, char[512])	/* http(s)://...xz */
+#define UNPACK_LOADED	_IOR('U', 5, __u64)	/* packed bytes so far */
 
 #define IN_SIZE 65536
 #define OUT_SIZE 262144
@@ -39,7 +48,14 @@ struct state {
 	struct sha256_ctx sha;
 	bool done;
 	u8 *in, *out;
+	s32 host;			/* the archive that the page unpacks, or -1 */
 };
+static DECLARE_WAIT_QUEUE_HEAD(more);
+static irqreturn_t unpack_irq(int irq, void *d)
+{
+	wake_up_interruptible(&more);
+	return IRQ_HANDLED;
+}
 
 static void stop(struct state *s)
 {
@@ -58,6 +74,7 @@ static int unpack_open(struct inode *inode, struct file *f)
 	if (!s)
 		return -ENOMEM;
 	mutex_init(&s->lock);
+	s->host = -1;
 	s->in = kvmalloc(IN_SIZE, GFP_KERNEL);
 	s->out = kvmalloc(OUT_SIZE, GFP_KERNEL);
 	f->private_data = s;
@@ -73,6 +90,8 @@ static int unpack_release(struct inode *inode, struct file *f)
 	struct state *s = f->private_data;
 
 	stop(s);
+	if (s->host >= 0)
+		host_unpack_close(s->host);
 	kvfree(s->in);
 	kvfree(s->out);
 	kfree(s);
@@ -160,6 +179,35 @@ static long run(struct state *s, struct unpack *u)
 	return 0;
 }
 
+static ssize_t unpack_read(struct file *f, char __user *to, size_t n, loff_t *pos)
+{
+	struct state *s = f->private_data;
+	s32 got = -1;
+	int err;
+
+	if (s->host < 0)
+		return -EINVAL;
+	if (mutex_lock_interruptible(&s->lock))
+		return -ERESTARTSYS;
+	err = wait_event_interruptible(more, (got = host_unpack_read(s->host, A32(s->out), min_t(size_t, n, OUT_SIZE))) != -1);
+	if (!err && got > 0 && copy_to_user(to, s->out, got))
+		err = -EFAULT;
+	mutex_unlock(&s->lock);
+	return err ? err : got < 0 ? -EIO : got;
+}
+
+static long load(struct state *s, unsigned long arg)
+{
+	long n = strncpy_from_user(s->out, (void __user *)arg, 512);
+
+	if (n < 0)
+		return n;
+	if (n == 512 || s->host >= 0)
+		return -EINVAL;
+	s->host = host_unpack_open(A32(s->out), n);
+	return s->host < 0 ? -ENODEV : 0;
+}
+
 static long unpack_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 {
 	struct state *s = f->private_data;
@@ -181,8 +229,18 @@ static long unpack_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 		if (!ret && copy_to_user((void __user *)arg, &u, sizeof(u)))
 			ret = -EFAULT;
 		break;
+	case UNPACK_LOAD:
+		ret = load(s, arg);
+		break;
+	case UNPACK_LOADED:
+		ret = s->host < 0 ? -EINVAL : put_user((u64)host_unpack_packed(s->host), (u64 __user *)arg);
+		break;
 	case UNPACK_SHA256:
-		sha256_final(&s->sha, hash);
+		ret = -EAGAIN;
+		if (s->host < 0)
+			sha256_final(&s->sha, hash);
+		else if (!host_unpack_sha256(s->host, A32(hash)))
+			break;
 		ret = copy_to_user((void __user *)arg, hash, sizeof(hash)) ? -EFAULT : 0;
 		break;
 	default:
@@ -193,8 +251,11 @@ static long unpack_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 }
 
 static const struct file_operations unpack_fops = {
-	.owner = THIS_MODULE, .open = unpack_open, .release = unpack_release, .unlocked_ioctl = unpack_ioctl,
+	.owner = THIS_MODULE, .open = unpack_open, .release = unpack_release, .read = unpack_read, .unlocked_ioctl = unpack_ioctl,
 };
 static struct miscdevice unpack_dev = { .minor = MISC_DYNAMIC_MINOR, .name = "unpack", .fops = &unpack_fops, .mode = 0666 };
-static int __init unpack_init(void) { return misc_register(&unpack_dev); }
+static int __init unpack_init(void)
+{
+	return request_irq(WIRQ_UNPACK, unpack_irq, 0, "unpack", &more) ?: misc_register(&unpack_dev);
+}
 device_initcall(unpack_init);
