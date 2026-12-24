@@ -52,6 +52,7 @@ apkget() { # DIR PACKAGE...
 apkget build/host squashfs-tools e2fsprogs zstd
 apkget build/sysroot musl-dev linux-headers alsa-lib-dev libx11-dev libxft-dev curl-dev xz-dev zstd-dev openssl-dev \
   wayland-dev wayland-protocols libxkbcommon-dev pixman-dev libdrm-dev xcb-util-wm-dev libxcb-dev
+apkget build/dbus dbus-dev
 [ -d build/dl/wl/wlroots-0.20.2 ] || tar xzf build/dl/wl/wlroots-0.20.2.tar.gz -C build/dl/wl
 [ -d build/glibc ] || python3 -I tools/getglibc.py build/glibc
 [ -f build/packages.idx ] || python3 -I tools/mkindex.py build/packages.idx

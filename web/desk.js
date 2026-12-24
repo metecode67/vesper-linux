@@ -18,6 +18,16 @@ const toast = (msg, bad) => {
   setTimeout(() => t.classList.contains('stay') || t.remove(), bad ? 9000 : 5000);
   return t;
 };
+// what a program has to say, by way of distro/src/notify.c: id, program, title, text, urgency, ms, icon, key, label, ...
+const notes = new Map();
+function notified([id, program, title, text, urgency, ms, image, ...acts]) {
+  const old = notes.get(id); if (old) { notes.delete(id); clearTimeout(old.timer); old.root.remove(); } if (title === undefined || !title && !text) return;
+  const away = say => { if (!notes.delete(id)) return; clearTimeout(n.timer); n.root.remove(); if (say) ctl('N', id); }, keys = []; for (let i = 0; i + 1 < acts.length; i += 2) keys.push([acts[i], acts[i + 1]]);
+  const press = k => { ctl('N', `${id} ${k}`); away(true); }, main = keys.find(k => k[0] === 'default'), pic = el('span', { class: 'spic' }), plain = s => s.replace(/<br\s*\/?>/gi, '\n').replace(/<\/?[a-z][^>]*>/gi, '').replace(/&(lt|gt|amp|quot|apos);/g, (_, e) => ({ lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" })[e]);
+  pic.innerHTML = iconOf(program) || tile('bell', 'amber'); if (image) fs.call('icon', image.replace(/^file:\/\//, '')).then(r => { const svg = r.data[0] === 60; pic.innerHTML = `<img alt="" src="data:image/${svg ? 'svg+xml' : 'png'};base64,${base64(r.data)}">`; }, () => {});
+  const n = { root: el('div', { class: 'toast note' + (urgency === '2' ? ' bad' : ''), role: urgency === '2' ? 'alert' : 'status', onclick: e => { if (!e.target.closest('button')) { if (main) press('default'); else away(true); } } }, pic, el('div', {}, el('b', {}, plain(title)), text ? el('p', {}, plain(text)) : null, keys.some(k => k[0] !== 'default') ? el('div', { class: 'btns' }, keys.filter(k => k[0] !== 'default').map(([k, l]) => el('button', { class: 'btn', onclick: () => press(k) }, l))) : null), el('button', { class: 'wb x', title: 'Close', 'aria-label': 'Close', html: icon('x'), onclick: () => away(true) })) };
+  notes.set(id, n); $('#toasts').append(n.root); if (urgency !== '2' && ms !== '0') n.timer = setTimeout(() => away(true), +ms > 0 ? clamp(+ms, 1500, 60000) : 7000);
+}
 const slider = (label, min, max, step, value, show, set, note) => {
   const out = el('output', {}, show(value)), i = el('input', { type: 'range', min, max, step, value, 'aria-label': label, oninput: () => { out.textContent = show(+i.value); set(+i.value); fill(); } }), fill = () => i.style.setProperty('--at', `${(i.value - min) / (max - min) * 100}%`); fill();
   return el('label', { class: 'slide' }, el('span', {}, label), out, i, note ? el('small', {}, note) : null);

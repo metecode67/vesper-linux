@@ -18,6 +18,7 @@ const guest = {
     else if (u[0] === '/') fs.stat(u).then(([e]) => { if (e) { e.name = baseOf(u); openPath(u, e); } });
   },
   c(b) { copied(dec.decode(b)); },
+  n(b) { notified(dec.decode(b).split('\0')); },
   s(b) { const [total, free] = dec.decode(b).split(' ').map(Number); $('#m-ram').textContent = Math.round((total - free) / 1024) + ' MB'; meterText = `, memory ${Math.round((total - free) / 1024)} of ${Math.round(total / 1024)} MB`; },
   v() { openScreen(true).used = true; },
   V() { if (screenWin && screenWin.used) { screenWin.used = false; const w = screenWin; w.ondestroy = () => { screenWin = null; post({ t: 'show', on: false }); }; w.destroy(); } },
@@ -89,7 +90,7 @@ const wipeAll = () => cover('Wipe all storage?', `Everything that Vesper stored 
 let keeping = false, release = null, asked = 0;
 const onworker = {
   out(d) { const t = terms.get(d.port); if (t) { t.term.write(d.b); if (Win.active !== t.win) t.win.task.classList.add('news'); } },
-  rom(d) { const w = worker; pushing.delete(d.i); piece(d.i).then(v => sendPiece(w, d.i, v), broken); },
+  rom(d) { const w = worker; if (!guestReady && !firstPieces().includes(d.i)) late.push(d.i); pushing.delete(d.i); piece(d.i).then(v => sendPiece(w, d.i, v), broken); },
   compiled() {}, log(d) { console.log('machine:', d.s); }, netlog(d) { console.info('net:', d.s); },
   fb(d) { fbSize = [d.w, d.h]; },
   snd(d) { if (d.on) { sndRate = d.rate; sndCh = d.ch; sndAt = 0; } }, pcm(d) { pcm(d.b); },
@@ -155,7 +156,7 @@ async function haveSystem() {
   show(); tray.prepend(ring);
 }
 // The first pieces of the image go to the worker without being asked for.  What the machine wants before its turn is sent at once.
-let pushing = new Set();
+let pushing = new Set(); const late = [];      // late: what a start wanted besides the first pieces (tests/desktop.js: distro/start.list is out of date then)
 const sendPiece = (w, i, v) => { if (w !== worker) return; if (typeof v === 'string') w.postMessage({ t: 'rom', i, v }); else w.postMessage({ t: 'rom', i, v }, [v.buffer]); };
 async function pushFirst(w) {
   const l = firstPieces(); pushing = new Set(l);
@@ -192,5 +193,5 @@ async function start() {
 }
 document.addEventListener('visibilitychange', () => { if (document.hidden) { if (guestReady) ctl('S'); post({ t: 'save' }); } });
 addEventListener('beforeunload', e => { post({ t: 'save' }); if (feeding) e.preventDefault(); });
-window.vesper = { unpack, cfg, terms, post, ctl, fs, dusk, Win, newShell, openFiles, openEditor, openViewer, openPreview, openSettings, openScreen, openSoftware, openMonitor, launch, saveState, loadState, sleep, get ready() { return guestReady; } };
+window.vesper = { unpack, cfg, terms, post, ctl, fs, dusk, Win, newShell, openFiles, openEditor, openViewer, openPreview, openSettings, openScreen, openSoftware, openMonitor, launch, late, saveState, loadState, sleep, get ready() { return guestReady; } };
 start();

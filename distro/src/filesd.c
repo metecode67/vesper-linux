@@ -557,7 +557,7 @@ static void delete(char **src, int n)
 static void environment(const char *cwd)
 {
 	setenv("HOME", "/root", 1); setenv("USER", "root", 1); setenv("LOGNAME", "root", 1); setenv("SHELL", "/bin/bash", 1);
-	setenv("XDG_RUNTIME_DIR", "/run/user/0", 1); setenv("WAYLAND_DISPLAY", "wayland-0", 1); setenv("DISPLAY", ":0", 1); setenv("_JAVA_AWT_WM_NONREPARENTING", "1", 1);
+	setenv("XDG_RUNTIME_DIR", "/run/user/0", 1); setenv("WAYLAND_DISPLAY", "wayland-0", 1); setenv("DISPLAY", ":0", 1); setenv("_JAVA_AWT_WM_NONREPARENTING", "1", 1); setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/0/bus", 1);
 	if (chdir(cwd) && chdir("/root"))
 		chdir("/");
 }

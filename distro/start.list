@@ -21,6 +21,13 @@ etc/profile.d/nix.sh
 etc/terminfo/l/linux
 etc/terminfo/x/xterm-256color
 etc/vesper/boot
+bin/grep
+etc/dbus-1/session.conf
+etc/vesper/services/bus
+usr/bin/dbus-daemon
+usr/lib/libdbus-1.so.*
+usr/share/dbus-1/session.conf
+usr/share/dbus-1/services/*
 etc/vesper/services/desktop
 etc/vesper/services/files
 etc/vesper/services/network

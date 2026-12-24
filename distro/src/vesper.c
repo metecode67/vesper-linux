@@ -651,6 +651,7 @@ static void environment(void)
 {
 	setenv("HOME", "/root", 1); setenv("USER", "root", 1); setenv("LOGNAME", "root", 1); setenv("SHELL", "/bin/bash", 1);
 	setenv("XDG_RUNTIME_DIR", "/run/user/0", 1); setenv("WAYLAND_DISPLAY", "wayland-0", 1); setenv("DISPLAY", ":0", 1); setenv("_JAVA_AWT_WM_NONREPARENTING", "1", 1);
+	setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/0/bus", 1); setenv("XDG_DATA_DIRS", "/usr/local/share:/usr/share:/nix/profile/share", 1);
 	if (chdir("/root"))
 		chdir("/");
 }
@@ -893,6 +894,15 @@ static void message(char *m, size_t n)
 			close(i);
 		}
 		break;
+	case 'N': {			/* a notification was closed, or one of its buttons pressed */
+		int f = open(RUN "/notify", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+
+		if (f >= 0) {
+			dprintf(f, "%s\n", m + 1);
+			close(f);
+		}
+		break;
+	}
 	case 'S':
 		if (!fork()) {
 			sync();

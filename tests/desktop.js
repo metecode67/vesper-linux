@@ -11,6 +11,7 @@ const { chromium } = require('playwright'), path = require('path');
   const closed = re => until(s => ![...vesper.Win.all].some(w => new RegExp(s, 'i').test(w.title)), re, 15000), launch = c => js(c => vesper.launch(c), c);
   const page = process.argv[2] || 'vesper.html'; await p.goto(/^https?:/.test(page) ? page : 'file://' + path.resolve(page)); if (await until(() => document.querySelector('#cover .btn.main') || document.body.dataset.ready, null, 15000)) await p.locator('#cover .btn.main', { hasText: 'Start' }).click({ timeout: 500 }).catch(() => {});
   check('starts', await until(() => document.body.dataset.ready));
+  { const l = await js(() => vesper.late); check('with the first pieces of the image', !l.length, `distro/start.list lacks something: ${l}`); }
 
   // ---- files
   const item = n => p.locator('.filewin .fileview:not([hidden]) .item', { hasText: n }).first(), names = () => js(() => [...document.querySelectorAll('.filewin .fileview:not([hidden]) .item .n')].map(x => x.textContent).join()), dialog = async (v, b) => { if (v !== null) await p.locator('.dialog input[type=text]').first().fill(v); await p.locator('.dialog .btn', { hasText: b }).click(); };

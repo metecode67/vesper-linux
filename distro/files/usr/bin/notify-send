@@ -1,0 +1,18 @@
+#!/bin/bash
+# notify-send [-u low|normal|critical] [-t MS] [-a PROGRAM] [-i ICON] TITLE [TEXT]: say something on the desktop
+u=1 t=-1 a=notify-send i=
+while [[ $1 == -* ]]; do
+	case $1 in
+	-u|--urgency) case $2 in low) u=0;; critical) u=2;; esac; shift;;
+	--urgency=*) case ${1#*=} in low) u=0;; critical) u=2;; esac;;
+	-t|--expire-time) t=$2; shift;; --expire-time=*) t=${1#*=};;
+	-a|--app-name) a=$2; shift;; --app-name=*) a=${1#*=};;
+	-i|--icon) i=$2; shift;; --icon=*) i=${1#*=};;
+	-c|--category|-h|--hint|-r|--replace-id) shift;;
+	--) shift; break;;
+	esac
+	shift
+done
+[ $# -gt 0 ] || { sed -n 's/^# //p' "$0" | head -1; exit 1; }
+exec dbus-send --session --print-reply=literal --dest=org.freedesktop.Notifications /org/freedesktop/Notifications org.freedesktop.Notifications.Notify \
+	string:"$a" uint32:0 string:"$i" string:"$1" string:"$2" array:string: dict:string:variant:urgency,byte:$u int32:$t > /dev/null
