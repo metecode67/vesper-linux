@@ -2,7 +2,7 @@
 // what the disk was at one moment, after every single transaction, and everything has to be there after a flush.
 globalThis.BLOCK = 65536;
 const { KeptDisk } = require('../web/disk.js'), B = BLOCK, N = 48; KeptDisk.CACHE = 12; KeptDisk.MOST = 5; KeptDisk.RETRY = 15; const STEPS = +process.argv[3] || 8000;
-let seed = +process.argv[2] || 1; const rnd = n => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; };
+let seed = +process.argv[2] || 1; const rnd = n => { seed = seed + 0x6d2b79f5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) % n; };
 class Store {
   constructor() { this.m = new Map(); this.opened = 0; this.db = null; this.puts = this.failed = this.gets = 0; }
   async open() { if (!this.db) { await tick(); this.db = {}; this.opened++; } }

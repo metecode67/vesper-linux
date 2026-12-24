@@ -198,6 +198,7 @@ usr/share/X11/locale/en_US.UTF-8/Compose
 usr/share/X11/locale/en_US.UTF-8/XLC_LOCALE
 usr/share/X11/locale/locale.alias
 usr/share/X11/locale/locale.dir
+etc/fonts/conf.d/05-vpkg.conf
 usr/share/fontconfig/conf.avail/05-reset-dirs-sample.conf
 usr/share/fontconfig/conf.avail/09-autohint-if-no-hinting.conf
 usr/share/fontconfig/conf.avail/10-autohint.conf

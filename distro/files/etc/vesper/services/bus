@@ -1,5 +1,6 @@
 #!/bin/sh
 # D-Bus, by which programs talk to each other; those that it starts get the usual environment
 rm -f /run/user/0/bus; mkdir -p /run/user/0
-export HOME=/root USER=root; eval "$(grep '^export' /etc/profile)"
+export HOME=/root USER=root
+while read -r l; do case $l in export*) eval "$l";; esac; done < /etc/profile		# grep would need pieces of the image that come late
 exec dbus-daemon --session --nofork --nopidfile --address=unix:path=/run/user/0/bus

@@ -163,12 +163,12 @@ const cols = { name: ['Name', (a, b) => collate(a.name, b.name)], size: ['Size',
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }), collate = (a, b) => collator.compare(a, b);
 class FileView {
   constructor(o) {                     // { el, go, changed, desktop }
-    Object.assign(this, { path: null, entries: [], sel: new Set(), shown: [], find: '' }, o);
+    Object.assign(this, { path: null, entries: [], sel: new Set(), shown: [], find: '', asked: 0, going: 0, got: 0 }, o);
     const b = this.el; b.classList.add('fileview'); b.tabIndex = 0;
     b.addEventListener('pointerdown', e => this.down(e)); 
     // Twice on the same name.  The browser's own dblclick wants the same element, and the list may be drawn anew in between
     let last = null; b.addEventListener('click', e => {
-      const i = this.itemOf(document.elementFromPoint(e.clientX, e.clientY) || e.target), n = i && i.dataset.n, twice = last && n && last.n === n && e.timeStamp - last.t < 500 && !e.ctrlKey && !e.shiftKey && !e.metaKey;
+      const i = this.itemOf(document.elementFromPoint(e.clientX, e.clientY) || e.target), n = i && i.dataset.n, twice = last && n && last.n === n && (e.detail > 1 || e.timeStamp - last.t < 500) && !e.ctrlKey && !e.shiftKey && !e.metaKey;
       last = twice || !n ? null : { n, t: e.timeStamp }; if (twice) this.open(n);
     });
     b.addEventListener('contextmenu', e => { e.preventDefault(); const i = this.itemOf(e.target); if (i && !this.sel.has(i.dataset.n)) this.select([i.dataset.n]); else if (!i) this.select([]); this.menu(e.clientX, e.clientY, !!i); });
@@ -186,11 +186,13 @@ class FileView {
   paths() { return [...this.sel].map(n => this.pathOf(n)); }
   itemOf(t) { return t.closest && t.closest('.item'); }
   items() { return [...this.el.querySelectorAll('.item')]; }
-  async load(path, keep) {
-    const at = keep ? this.el.scrollTop : 0, r = await fs.list(path);
-    if (this.path !== r.path) { if (this.unwatch) this.unwatch(); this.unwatch = null; this.path = r.path; this.sel.clear(); if (!this.dead) this.unwatch = fs.watch(r.path, () => this.load(this.path, true).catch(() => { if (this.go && this.path !== '/') this.go(dirOf(this.path)); })); }
+  async load(path, keep) {               // keep: only look again.  -> false if the answer came too late to matter
+    const at = keep ? this.el.scrollTop : 0, me = ++this.asked; if (!keep) this.going = me;
+    const r = await fs.list(path); if (keep ? path !== this.path || me < this.got : me !== this.going) return false;
+    this.got = me;
+    if (this.path !== r.path) { if (this.unwatch) this.unwatch(); this.unwatch = null; this.path = r.path; this.sel.clear(); if (!this.dead) this.unwatch = fs.watch(r.path, () => this.load(r.path, true).catch(() => { if (this.go && this.path === r.path && r.path !== '/') this.go(dirOf(r.path)); })); }
     this.entries = r.entries; for (const n of this.sel) if (!this.get(n)) this.sel.delete(n);
-    this.draw(); this.el.scrollTop = at;
+    this.draw(); this.el.scrollTop = at; return true;
   }
   close() { this.dead = true; if (this.unwatch) this.unwatch(); }
   draw() {
@@ -354,7 +356,7 @@ class FileWin {
     this.box.classList.add('busy');
     try {
       if (path === TRASH) await fs.call('mkdirs', TRASH);
-      await v.load(path); v.find = ''; if (this.view === v) this.find.value = '';
+      if (!await v.load(path)) return; v.find = ''; if (this.view === v) this.find.value = '';
       if (how !== 'hist') { v.hist = v.hist.slice(0, v.h + 1); if (v.hist[v.h] !== v.path) { v.hist.push(v.path); v.h++; } }
       this.win.setTitle(placeName(this.view.path || '/')); this.drawTabs(); this.tools(); this.drawSide();
     } catch (e) { toast(e.message, true); if (!v.path) { if (path !== '/') return this.go(HOME === path ? '/' : HOME, how, v); } this.tools(); } finally { this.box.classList.remove('busy'); }
