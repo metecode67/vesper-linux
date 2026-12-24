@@ -1,0 +1,37 @@
+#!/bin/sh
+# appimage FILE [ARGUMENTS]: runs an AppImage.  ./FILE does the same once it is executable, and so does opening it in the file manager.
+# The file has a compressed file system inside, which this kernel mounts by itself: neither FUSE nor the file's own starter is needed.
+# appimage --add FILE puts it into the menu, --remove FILE takes it out.  --appimage-extract and --appimage-offset work as usual.
+die() { echo "appimage: $*" >&2; exit 1; }
+[ $# = 0 ] && { sed -n '2,4s/^# //p' "$0"; exit; }
+add=; case $1 in --add|--remove) add=$1; shift;; esac
+f=$(readlink -f "$1") && [ -f "$f" ] || die "$1: no such file"
+arg0=$1; shift
+num() { od -An -v -tu"$2" -j"$1" -N"$2" "$f" | tr -d ' '; }
+kind=$(od -An -v -tx1 -j8 -N3 "$f" | tr -d ' \n')
+case $(num 4 1) in 1) off=$(($(num 32 4) + $(num 46 2) * $(num 48 2)));; 2) off=$(($(num 40 8) + $(num 58 2) * $(num 60 2)));; *) die "$f is not an AppImage";; esac
+case $kind in 414901) type=iso9660 off=0;; *) type=squashfs; [ "$(dd if="$f" bs=1 skip=$off count=4 2>/dev/null)" = hsqs ] || type=;; esac
+case $1 in
+--appimage-offset) echo $off; exit;;
+--appimage-extract) [ "$type" = squashfs ] || die "only for AppImages with squashfs"; shift; exec unsquashfs -f -q -o $off -d squashfs-root "$f" "$@";;
+--appimage-help|--appimage-version) sed -n '2,4s/^# //p' "$0"; exit;;
+esac
+id=appimage-$(echo "$f" | md5sum | cut -c1-12) menu=${XDG_DATA_HOME:-$HOME/.local/share}
+[ "$add" = --remove ] && { rm -f "$menu/applications/$id.desktop" "$menu/icons/$id".*; exit; }
+[ -n "$type" ] || { [ -x "$f" ] || chmod +x "$f"; echo "appimage: no file system that Vesper knows in it; it has to start itself" >&2; APPIMAGE_EXTRACT_AND_RUN=1 exec /lib64/ld-linux-x86-64.so.2 "$f" "$@"; }
+n=${f##*/}; d=$(mktemp -d "/tmp/.mount_$(echo "$n" | tr -cd 'A-Za-z0-9' | cut -c1-6)XXXXXX")
+p=; trap '[ "$p" ] && kill $p 2>/dev/null; umount -l "$d" 2>/dev/null; rmdir "$d" 2>/dev/null' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
+mount -t $type -o loop,ro,nosuid,offset=$off "$f" "$d" || die "$f cannot be mounted; is it complete?"
+if [ "$add" ]; then
+	e=$(ls "$d"/*.desktop 2>/dev/null | head -n 1); [ "$e" ] || die "$f says nothing about its name"
+	i=$(sed -n 's/^Icon=//p' "$e" | head -n 1) pic=; mkdir -p "$menu/applications" "$menu/icons"
+	for p in "$d/$i.svg" "$d/$i.png" "$d/.DirIcon"; do [ -s "$p" ] && { case $(od -An -tx1 -N4 "$p" | tr -d ' ') in 89504e47) pic=$menu/icons/$id.png;; *) pic=$menu/icons/$id.svg;; esac; cat "$p" > "$pic"; break; }; done
+	sed "s|^Exec=[^ ]*|Exec=appimage \"$f\"|; s|^Icon=.*|Icon=$pic|; /^TryExec=/d; /^DBusActivatable=/d" "$e" > "$menu/applications/$id.desktop"; exit
+fi
+# What is built on Chromium does not start as root unless it may do without its own sandbox.  And it counts on several processors:
+# with one, threads that only animate take the time from the one that does the work.
+for x in "$d"/chrome-sandbox "$d"/*/chrome-sandbox "$d"/usr/*/chrome-sandbox "$d"/usr/*/*/chrome-sandbox "$d"/opt/*/chrome-sandbox "$d"/resources/app.asar "$d"/resources/electron.asar; do [ -e "$x" ] && { set -- --no-sandbox --disable-gpu --in-process-gpu --disable-threaded-animation --disable-smooth-scrolling "$@"; break; }; done
+export APPIMAGE="$f" APPDIR="$d" ARGV0="$arg0" OWD="$PWD"
+r="$d/AppRun"; [ -x "$r" ] || die "there is no AppRun in $f"
+# in the background only because signals are to be passed on; what it reads still comes from here
+exec 3<&0; "$r" "$@" <&3 3<&- & p=$!; exec 3<&- </dev/null; wait $p

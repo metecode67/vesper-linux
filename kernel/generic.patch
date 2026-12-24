@@ -97,3 +97,36 @@
  	 * Only TASK_NORMAL can be augmented with TASK_FREEZABLE, since they
  	 * can suffer spurious wakeups.
  	 */
+--- a/mm/show_mem.c
++++ b/mm/show_mem.c
+@@ -17,6 +17,11 @@
+ 
+ #include "internal.h"
+ #include "swap.h"
++#ifdef CONFIG_WASM
++#include <asm/grow.h>			/* memory that is still held back, but there */
++#else
++#define arch_held_pages() 0UL
++#endif
+ 
+ atomic_long_t _totalram_pages __read_mostly;
+ EXPORT_SYMBOL(_totalram_pages);
+@@ -68,15 +73,15 @@
+ 
+ 	if (available < 0)
+ 		available = 0;
+-	return available;
++	return available + arch_held_pages();
+ }
+ EXPORT_SYMBOL_GPL(si_mem_available);
+ 
+ void si_meminfo(struct sysinfo *val)
+ {
+-	val->totalram = totalram_pages();
++	val->totalram = totalram_pages() + arch_held_pages();
+ 	val->sharedram = global_node_page_state(NR_SHMEM);
+-	val->freeram = global_zone_page_state(NR_FREE_PAGES);
++	val->freeram = global_zone_page_state(NR_FREE_PAGES) + arch_held_pages();
+ 	val->bufferram = nr_blockdev_pages();
+ 	val->totalhigh = totalhigh_pages();
+ 	val->freehigh = nr_free_highpages();

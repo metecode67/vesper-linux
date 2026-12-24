@@ -14,12 +14,15 @@ const guest = {
   e(b) { downloads.delete(b[0]); toast(dec.decode(b.subarray(1)), true); },
   u(b) { const f = uploads.get(b[0]); if (f) f(dec.decode(b.subarray(1))); },
   o(b) {
-    const u = dec.decode(b); if (/^\d+$/.test(u)) openPreview(u + '/'); else if (/^(https?|mailto):/i.test(u)) toast(['A program wants to open ', el('a', { href: u, target: '_blank', rel: 'noopener' }, u)]);
+    const u = dec.decode(b); if (/^\d+$/.test(u)) openPreview(u + '/'); else if (/^https?:/i.test(u)) openWeb(u); else if (/^mailto:/i.test(u)) toast(['A program wants to open ', el('a', { href: u, target: '_blank', rel: 'noopener' }, u)]);
     else if (u[0] === '/') fs.stat(u).then(([e]) => { if (e) { e.name = baseOf(u); openPath(u, e); } });
   },
   c(b) { copied(dec.decode(b)); },
   n(b) { notified(dec.decode(b).split('\0')); },
-  s(b) { const [total, free] = dec.decode(b).split(' ').map(Number); $('#m-ram').textContent = Math.round((total - free) / 1024) + ' MB'; meterText = `, memory ${Math.round((total - free) / 1024)} of ${Math.round(total / 1024)} MB`; },
+  s(b) {
+    const [total, free, room, disk] = dec.decode(b).split(' ').map(Number); $('#m-ram').textContent = Math.round((total - free) / 1024) + ' MB'; meterText = `, memory ${Math.round((total - free) / 1024)} of ${Math.round(total / 1024)} MB`;
+    if (disk && automatic() && keeping) growDisk(room, disk);
+  },
   v() { openScreen(true).used = true; },
   V() { if (screenWin && screenWin.used) { screenWin.used = false; const w = screenWin; w.ondestroy = () => { screenWin = null; post({ t: 'show', on: false }); }; w.destroy(); } },
 };
@@ -86,6 +89,14 @@ const wipeAll = () => cover('Wipe all storage?', `Everything that Vesper stored 
 }, true]]);
 
 
+// ------------------------------------------------------------- a disk that grows
+let grewAt = 0;
+async function growDisk(free, all) {   // in MiB.  There should always be some GB: programs ask before they write
+  if (free > 4096 || all > MAXDISK * 1000 || Date.now() < grewAt) return; grewAt = Date.now() + 4000;
+  const want = Math.min(MAXDISK, Math.ceil(all / 1024) + 8), r = await browserRoom().catch(() => null); if (r && !r.more && r.left < (free + 1024) * 1048576) return;
+  ctl('K', String(want)); grewAt = Date.now() + 1000;
+}
+
 // ------------------------------------------------------------- the machine
 let keeping = false, release = null, asked = 0;
 const onworker = {
@@ -96,6 +107,7 @@ const onworker = {
   snd(d) { if (d.on) { sndRate = d.rate; sndCh = d.ch; sndAt = 0; } }, pcm(d) { pcm(d.b); },
   ctl(d) { if (d.ch === 1) return duskMessage(d.b); if (d.ch === 2) return fs.message(d.b); const f = guest[String.fromCharCode(d.b[0])]; if (f) f(d.b.subarray(1)); },
   gpu(d) { gpuName = d.name; gpuWhy = d.why || ''; },
+  relay(d) { relayUp = d.on; if (d.on) blockedHosts.clear(); relayShown(); }, blocked(d) { blocked(d.host, d.port); },
   gpureset() { toast('This computer reset its graphics card. If a program shows wrong pictures now, start it again.'); },
   picnew(d) { const old = dusk.pics.get(d.id); if (!old) return; const c = newPic(d.id); c.className = old.className; c.style.cssText = old.style.cssText; old.replaceWith(c); },
   picgone(d) { const c = dusk.pics.get(d.id); if (c) { c.remove(); dusk.pics.delete(d.id); } },
@@ -142,7 +154,7 @@ async function startCard(title, text, go) {
   const room = await browserRoom().catch(() => null), hint = el('small', {}), show = v => { hint.textContent = room && room.left < v * GIB ? `This browser lets the page store ${mb(room.quota)} for now. ${room.more ? 'It may ask you to allow more when you start.' : 'That is the limit, whatever is chosen here.'}` : 'Only what is really used takes up space.'; };
   cover(title, text, [['Start', () => { askRoom(); go(); }, true], ['Load a disk…', () => loadDisk(() => startCard(title, text, go), go)], ['Load a state…', () => loadState(() => startCard(title, text, go), go)], ['Save the disk', () => snapshot('disk')]]);
   const s = slider('Storage', 1, MAXDISK, 1, cfg.disk || gbs, v => v + ' GB', v => { cfg.disk = v === gbs && n ? 0 : v; saveCfg(); show(v); }); s.append(hint); show(cfg.disk || gbs);
-  $('#cover .btns').before(slider('Memory', 256, 3072, 128, memoryMB(), gb, v => { cfg.memory = v === autoMB ? 0 : v; saveCfg(); }), s);
+  const m = slider('Memory', 256, 3072, 128, memoryMB(), gb, v => { cfg.memory = v === autoMB ? 0 : v; saveCfg(); }); $('#cover .btns').before(autoSwitch([m, s]), m, s);
   const last = $('#cover .btns').lastChild; last.disabled = !n; last.title = n ? `${mb(n * BLOCK)} are stored in this browser` : 'Nothing is stored in this browser yet';
 }
 const powerOff = () => { const kept = keeping; stop(); startCard('Vesper is off', kept ? 'Your files are safe in this browser.' : 'Nothing was kept, the next start is a fresh one.', () => { cover(); start(); }); };
@@ -186,12 +198,12 @@ async function start() {
   waking = st && { page: st.head.page, when: st.head.when, file: st.name }; let t0 = null;
   if (st) cover('Waking up…', 'Your programs go on in a moment.', []); else { t0 = makeTerm(0, 'Terminal'); t0.term.write('\x1b[38;5;242m'); }    // the kernel's log, until the first prompt
   const size = st ? 0 : cfg.disk; cfg.disk = 0; saveCfg(); asked = size;        // asked for once: if that start fails, the disk is as before
-  const m = { t: 'boot', hold: !!size, state: st && { json: st.head.dev, gz: st.head.gz, mem: st.mem, aux: st.aux }, kernel: await kernel, root: +META.n, initrd: await initrd, blocks, store: keeping || other ? diskName : null, diskSize: MAXDISK * GIB, keep: keeping, memory: memoryMB(), gpu: cfg.gpu, relay: cfg.relay, corsProxy: cfg.corsProxy,
+  const m = { t: 'boot', hold: !!size, state: st && { json: st.head.dev, gz: st.head.gz, mem: st.mem, aux: st.aux }, kernel: await kernel, root: +META.n, initrd: await initrd, blocks, store: keeping || other ? diskName : null, diskSize: MAXDISK * GIB, keep: keeping, memory: automatic() ? MOSTMB : memoryMB(), start: automatic() ? STARTMB : 0, gpu: cfg.gpu, relay: cfg.relay, wisp: cfg.wisp, corsProxy: cfg.corsProxy,
     cmdline: `fb=${cfg.fb} ${size ? `vesper.disk=${size * 1024} ` : ''}${/*@cmdline*/''} ${keeping ? '' : 'vesper.volatile '}${cfg.cmdline}`, sizes: t0 ? [[t0.term.cols, t0.term.rows]] : [] };
   running = true;
   post(m, [m.kernel.buffer, ...(m.initrd ? [m.initrd.buffer] : [])]);
 }
 document.addEventListener('visibilitychange', () => { if (document.hidden) { if (guestReady) ctl('S'); post({ t: 'save' }); } });
 addEventListener('beforeunload', e => { post({ t: 'save' }); if (feeding) e.preventDefault(); });
-window.vesper = { unpack, cfg, terms, post, ctl, fs, dusk, Win, newShell, openFiles, openEditor, openViewer, openPreview, openSettings, openScreen, openSoftware, openMonitor, launch, late, saveState, loadState, sleep, get ready() { return guestReady; } };
+window.vesper = { unpack, cfg, terms, post, ctl, fs, dusk, Win, newShell, openFiles, openEditor, openViewer, openPreview, openWeb, openSettings, openScreen, openSoftware, openMonitor, launch, late, saveState, loadState, sleep, get ready() { return guestReady; } };
 start();

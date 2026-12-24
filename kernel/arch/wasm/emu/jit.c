@@ -276,7 +276,6 @@ static bool is_hot(struct x86_cpu *c, u64 home, s32 off)
 		}
 		cp = (void *)(unsigned long)x86_code_map[(unsigned long)p >> 12];
 	}
-	o |= J.m32 << 12;
 	return cp && cp->hot[o / 32] >> o % 32 & 1;
 }
 
@@ -356,7 +355,7 @@ static void add_neighbours(struct x86_cpu *c, u64 home, s32 off)
 			s32 pg = page + dir * n * 4096;
 			const u8 *p = x86_walk_code(c, home + pg);
 			struct x86_codepage *cp = p ? (void *)(unsigned long)x86_code_map[(unsigned long)p >> 12] : 0;
-			const u32 *hot = cp ? cp->hot + J.m32 * (4096 / 32) : 0;
+			const u32 *hot = cp ? cp->hot : 0;
 			u32 any = 0;
 
 			c->exc = 0;
@@ -1389,10 +1388,10 @@ static void drop_region(struct x86_region *r)
 			struct x86_tb *t;
 
 			while ((t = (struct x86_tb *)(unsigned long)*tp)) {
-				if (TBX(t)->region == r) {
+				if (TB_REGION(t) == r) {
 					x86_jc_drop(&x86, (r->root & PG_MASK) + ((s64)r->page[k] << 12) + (t->off & 4095), r->slot);
 					t->fn = 0;
-					TBX(t)->region = NULL;
+					t->region = 0;
 					t->hits = 0;
 					if (!t->n) {
 						*tp = t->next;
@@ -1420,8 +1419,8 @@ static void drop_region(struct x86_region *r)
  */
 bool x86_jit_check(struct x86_cpu *c, struct x86_tb *t, u64 rip)
 {
-	struct x86_region *r = TBX(t)->region;
-	u32 k, me = TBX(t)->entry >> ENTRY_BITS;
+	struct x86_region *r = TB_REGION(t);
+	u32 k, me = t->entry >> ENTRY_BITS;
 
 	for (k = 0; k < r->n_pages; k++) {
 		const u8 *p;
@@ -1655,7 +1654,7 @@ again:
 		if (!t) {
 			u32 h = (B->off & 4095) | J.m32 << 12;
 
-			t = x86_new_tb(0, h);
+			t = x86_new_tb(0, 0, h);
 			if (!t)
 				continue;
 			h = (h ^ h >> 6) & (CP_BUCKETS - 1);
@@ -1666,19 +1665,19 @@ again:
 		 * The newest region wins: it was made knowing more hot code, and
 		 * its calls return into itself this way.
 		 */
-		if (TBX(t)->region && !--TBX(t)->region->owned && n_orphans < 64)
-			orphans[n_orphans++] = TBX(t)->region;
+		if (t->region && !--TB_REGION(t)->owned && n_orphans < 64)
+			orphans[n_orphans++] = TB_REGION(t);
 		t->fn = r->slot;
-		TBX(t)->region = r;
-		TBX(t)->entry = B->dispatch | slot_of(B->off) << ENTRY_BITS;
+		t->region = (u32)(unsigned long)r;
+		t->entry = B->dispatch | slot_of(B->off) << ENTRY_BITS;
 		r->owned++;
-		x86_jc_replace(c, home + B->off, t->fn, TBX(t)->entry);
+		x86_jc_replace(c, home + B->off, t->fn, t->entry);
 	}
 	for (k = 0; k < n_orphans; k++)
 		drop_region(orphans[k]);
 	if (tb->fn)
 		tb->flags = 0;
-	JLOG("%llx: slot %u, %u insns %u pages %u blocks, len %u, entry %x, orphans %u\n", rip, r->slot, n_insns, n_pages, n_blk, len, tb->fn ? (u32)TBX(tb)->entry : 0xffff, n_orphans);
+	JLOG("%llx: slot %u, %u insns %u pages %u blocks, len %u, entry %x, orphans %u\n", rip, r->slot, n_insns, n_pages, n_blk, len, tb->fn ? tb->entry : 0xffff, n_orphans);
 	return;
 fail:
 	JLOG("%llx: failed %d, %u insns\n", rip, J.fail, n_insns);

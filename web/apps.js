@@ -202,42 +202,15 @@ async function openViewer(path, view) {
 }
 
 // ------------------------------------------------------------- a look at web servers inside the machine
-const pendingGets = new Map(); let askId = 0;
-const guestGet = (port, path) => new Promise((ok, no) => { const id = ++askId; pendingGets.set(id, [ok, no]); post({ t: 'get', id, port, path }); });
-let preview = null;
-function openPreview(at) {
-  if (preview) { preview.focus(); if (at) preview.go(at); return preview; }
-  const url = el('input', { type: 'text', value: at || '8000/', spellcheck: false, 'aria-label': 'Port and path', autofocus: true }), frame = el('iframe', { title: 'Preview', sandbox: 'allow-scripts' }), stat = el('div', { class: 'fstatus' }, 'Type a port, for example 8000/index.html'), hist = []; let h = -1, port = 8000;
-  const b = (label, ic, f) => el('button', { class: 'fb', type: 'button', title: label, 'aria-label': label, onclick: f, html: icon(ic) });
-  const box = el('div', { class: 'web' }, el('form', { class: 'ftools', onsubmit: e => { e.preventDefault(); go(url.value); } }, b('Back', 'left', () => { if (h > 0) go(hist[--h], true); }), b('Forward', 'right', () => { if (h < hist.length - 1) go(hist[++h], true); }), b('Reload', 'reload', () => go(url.value, true)), url, el('button', { class: 'btn main', type: 'submit' }, 'Show')), frame, stat);
-  async function go(where, old) {
-    const [, p, path] = /^(?:https?:\/\/)?(?:localhost|127\.0\.0\.1)?:?(\d+)(.*)$/.exec(where.trim()) || [];
-    if (!p) { stat.textContent = 'Type a port number, for example 8000/index.html'; return; }
-    port = +p; url.value = p + (path || '/'); if (!old) { hist.splice(++h); hist.push(url.value); } stat.textContent = 'Waiting for the server…';
-    try {
-      let r; for (const end = Date.now() + 8000; !r;) try { r = await guestGet(port, path || '/'); } catch (e) { if (Date.now() > end || !/listens/.test(e.message)) throw e; await wait(400); }
-      const type = r.headers['content-type'] || 'text/plain';
-      if (/^text\/html/.test(type)) {
-        // links and pictures have to come through here as well
-        const doc = new DOMParser().parseFromString(dec.decode(r.body), 'text/html'), root = new URL(path || '/', 'http://x'), local = u => { try { const x = new URL(u, root); return x.host === 'x' ? x.pathname + x.search : null; } catch { return null; } };
-        const inline = async (e, attr) => { const u = local(e.getAttribute(attr)); if (!u) return; try { const x = await guestGet(port, u); if (x.status < 400) { if (e.tagName === 'LINK') e.replaceWith(Object.assign(doc.createElement('style'), { textContent: dec.decode(x.body) })); else if (e.tagName === 'SCRIPT') { e.removeAttribute('src'); e.textContent = dec.decode(x.body); } else e.setAttribute(attr, `data:${x.headers['content-type'] || ''};base64,` + base64(x.body)); } } catch {} };
-        await Promise.all([...[...doc.querySelectorAll('img[src]')].map(e => inline(e, 'src')), ...[...doc.querySelectorAll('script[src]')].map(e => inline(e, 'src')), ...[...doc.querySelectorAll('link[rel=stylesheet]')].map(e => inline(e, 'href'))]);
-        doc.body.append(Object.assign(doc.createElement('script'), { textContent: `addEventListener('click',e=>{const a=e.target.closest('a[href]');if(a){e.preventDefault();parent.postMessage({vesperLink:a.getAttribute('href')},'*')}})` }));
-        frame.srcdoc = '<!DOCTYPE html>' + doc.documentElement.outerHTML; frame.dataset.base = root.pathname; w.setTitle(doc.title || 'Web Preview');
-      } else if (/^(text|application\/json)/.test(type)) frame.srcdoc = '<pre>' + html(dec.decode(r.body)) + '</pre>';
-      else if (/^image\//.test(type)) frame.srcdoc = `<img style="max-width:100%" src="data:${type};base64,${base64(r.body)}">`; else save((path || '').split('/').pop() || 'download', [r.body], type);
-      stat.textContent = `HTTP ${r.status}, ${type}, ${mb(r.body.length)}`;
-    } catch (e) { stat.textContent = 'Failed: ' + e.message; }
-  }
-  const link = e => { if (e.data && typeof e.data.vesperLink === 'string' && e.source === frame.contentWindow) { const u = new URL(e.data.vesperLink, 'http://x' + (frame.dataset.base || '/')); if (u.host === 'x') go(port + u.pathname + u.search); else toast(['The page links to ', el('a', { href: u.href, target: '_blank', rel: 'noopener' }, u.href)]); } };
-  addEventListener('message', link);
-  frame.srcdoc = '<body style="font:15px system-ui;color:#444;padding:2em;line-height:1.5">See what a web server inside the machine sends. In a terminal, try<pre style="background:#eee;padding:.8em">cd /usr/share/vesper/www\npython3 -m http.server</pre>and then look at port 8000.';
-  const w = preview = new Win({ title: 'Web Preview', icon: tile('globe', 'sea'), w: 760, h: 540, min: [320, 220], content: box, ondestroy: () => { preview = null; removeEventListener('message', link); } });
-  w.go = go; if (at) go(at); return w;
-}
-
 // ------------------------------------------------------------- settings
 let settingsWin = null, gpuName = '', gpuWhy = '';
+const RELAYPY = /*@wisp*/'';
+let relayUp = false, blockedAt = 0; const blockedHosts = new Set();
+const relayShown = () => { const e = $('#relaystate'); if (!e) return; const s = cfg.relay ? 'on' : !cfg.wisp ? 'off' : relayUp ? 'on' : 'wait'; e.dataset.s = s; e.textContent = cfg.relay ? 'This machine is on the Ethernet relay.' : { off: 'No relay: only sites that allow it can be reached.', on: 'The relay is connected: everything can be reached.', wait: 'The relay does not answer. Is the program running?' }[s]; };
+function blocked(host, port) {         // something in the machine wanted more than a page can do
+  if (cfg.relay || blockedHosts.has(host + port) || Date.now() < blockedAt) return; blockedHosts.add(host + port); blockedAt = Date.now() + 20000;
+  const t = toast([el('b', {}, cfg.wisp ? 'The relay does not answer' : 'This takes a relay'), el('p', {}, `${host}${port === 443 || port === 80 ? ' does not let web pages read it' : `, port ${port}, cannot be reached from a web page`}. With a small program on your computer everything can be reached.`), el('div', { class: 'btns' }, el('button', { class: 'btn main', onclick: () => { t.remove(); openSettings('net'); } }, 'Network settings'), el('button', { class: 'btn', onclick: () => t.remove() }, 'Not now'))], true); t.classList.add('stay');
+}
 function openSettings(page = 'look') {
   if (settingsWin) { settingsWin.focus(); settingsWin.page(page); return; }
   const field = (label, input, note) => el('label', { class: 'row' }, label, input, note ? el('small', {}, note) : null);
@@ -247,12 +220,13 @@ function openSettings(page = 'look') {
   const check = (k, label, then) => el('label', { class: 'check' }, el('input', { type: 'checkbox', checked: cfg[k], onchange: set(k, undefined, then) }), el('span', {}, label));
   const note = (...t) => el('p', { class: 'note' }, ...t);
   const changed = el('div', { class: 'btns', hidden: true }, el('button', { class: 'btn main', onclick: () => restart() }, 'Restart with these sizes'));
+  const sizes = () => { const m = memorySlider(), d = diskSlider(); return [autoSwitch([m, d], () => { changed.hidden = false; }), m, d]; };
   const memorySlider = () => slider('Memory', 256, 3072, 128, memoryMB(), gb, v => { cfg.memory = v === autoMB ? 0 : v; saveCfg(); changed.hidden = false; }, `What all programs together can use. ${gb(autoMB)} is right for most.`);
   const diskSlider = () => {
     const box = el('div', {}), full = 'As much as this machine may store in the browser. Only what is really used takes up space.';
     fs.call('space', '/').then(async r => {
       const [free, all] = r.text.split(' ').map(Number), used = Math.max(1, Math.ceil((all - free) * 1.1 / GIB)), now = Math.ceil(all / GIB), q = navigator.storage && navigator.storage.estimate ? (await navigator.storage.estimate()).quota : 0;
-      box.replaceChildren(slider('Storage', Math.min(used, now), MAXDISK, 1, cfg.disk || now, v => v + ' GB', v => { cfg.disk = v === now ? 0 : v; saveCfg(); changed.hidden = false; }, `${full} ${mb(all - free)} is in use${q ? `; the browser itself allows about ${mb(q)}` : ''}.`));
+      const s = slider('Storage', Math.min(used, now), MAXDISK, 1, cfg.disk || now, v => v + ' GB', v => { cfg.disk = v === now ? 0 : v; saveCfg(); changed.hidden = false; }, `${full} ${mb(all - free)} is in use${q ? `; the browser itself allows about ${mb(q)}` : ''}.`); box.input = s.input; s.input.disabled = automatic(); box.replaceChildren(s);
     }).catch(() => {});
     return box;
   };
@@ -264,7 +238,7 @@ function openSettings(page = 'look') {
       check('sharp', 'Sharp windows on high-density screens', () => dusk.screen()), note('Wayland programs then draw four times as many pixels, which takes them longer. X11 programs stay as they are.')]],
     keys: ['Keyboard', 'keyboard', () => [field('Layout, for programs with windows', sel('keys', [['auto', 'Automatic'], ...LAYOUTS], undefined, () => dusk.screen()), 'Terminals and the rest of the desktop follow your browser.'), el('h3', {}, 'Shortcuts'), el('table', { class: 'keys', html: [['Ctrl+Alt+T', 'Terminal'], ['Ctrl+Alt+F', 'Files'], ['Ctrl+Alt+Esc', 'Programs'], ['Ctrl+Alt+Tab', 'Next window'], ['Ctrl+Alt+← →', 'Left half, right half'], ['Ctrl+Alt+↑ ↓', 'Maximize, smaller again'], ['Ctrl+Shift+C, V', 'Copy and paste in terminals']].map(([k, t]) => `<tr><td><kbd>${k}</kbd></td><td>${t}</td></tr>`).join('') }), note('In full screen (Programs, below) more keys reach the machine, such as Esc and Alt+Tab.')]],
     machine: ['Machine', 'chip', () => [el('div', { class: 'btns' }, el('button', { class: 'btn main', onclick: () => ctl('B') }, 'Restart'), el('button', { class: 'btn', onclick: () => ctl('Q') }, 'Shut down'), el('button', { class: 'btn warn', onclick: () => hardReset() }, 'Reset')),
-      memorySlider(), diskSlider(), changed, el('h3', {}, 'More'), note('What is changed here counts from the next start on.'), field('Screen, for programs without windows', sel('fb', [['640x480', '640 × 480'], ['800x600', '800 × 600'], ['1024x768', '1024 × 768'], ['1280x720', '1280 × 720'], ['1280x800', '1280 × 800'], ['1600x900', '1600 × 900'], ['1920x1080', '1920 × 1080']])), field('Extra kernel command line', text('cmdline', 'quiet')), el('h3', {}, '3D graphics'), check('gpu', 'Let programs use the graphics card of this computer'), note(gpuName ? `Now in use: ${gpuName}${/swiftshader|llvmpipe|software|basic render/i.test(gpuName) ? '. This is a program that draws without a graphics card, so 3D is slow. Hardware acceleration may be off in the browser.' : '.'}` : cfg.gpu ? `Not in use: this browser does not offer WebGL 2 at the moment${gpuWhy ? ` (${gpuWhy})` : ''}. The emulated processor draws 3D instead, which is very slow. Mostly it helps to turn on “Use graphics acceleration when available” in the settings of the browser and to start it again.` : 'Off: the emulated processor draws 3D, which is very slow.')]],
+      ...sizes(), changed, el('h3', {}, 'More'), note('What is changed here counts from the next start on.'), field('Screen, for programs without windows', sel('fb', [['640x480', '640 × 480'], ['800x600', '800 × 600'], ['1024x768', '1024 × 768'], ['1280x720', '1280 × 720'], ['1280x800', '1280 × 800'], ['1600x900', '1600 × 900'], ['1920x1080', '1920 × 1080']])), field('Extra kernel command line', text('cmdline', 'quiet')), el('h3', {}, '3D graphics'), check('gpu', 'Let programs use the graphics card of this computer'), note(gpuName ? `Now in use: ${gpuName}${/swiftshader|llvmpipe|software|basic render/i.test(gpuName) ? '. This is a program that draws without a graphics card, so 3D is slow. Hardware acceleration may be off in the browser.' : '.'}` : cfg.gpu ? `Not in use: this browser does not offer WebGL 2 at the moment${gpuWhy ? ` (${gpuWhy})` : ''}. The emulated processor draws 3D instead, which is very slow. Mostly it helps to turn on “Use graphics acceleration when available” in the settings of the browser and to start it again.` : 'Off: the emulated processor draws 3D, which is very slow.')]],
     disk: ['Save and load', 'db', () => { const s = note(''); if (navigator.storage && navigator.storage.estimate) navigator.storage.estimate().then(e => { s.textContent = keeping ? `This browser stores ${mb(e.usage || 0)} for Vesper.` : 'Changes are not being kept at the moment.'; });
       const b = (n, f, c = '') => el('button', { class: 'btn ' + c, onclick: f }, n), files = [
         note('The state is everything: your files, and the programs that are open, which go on exactly where they were. It can be loaded in any browser with the same version of Vesper.'), el('div', { class: 'btns' }, b('Save the state', () => saveState(), 'main'), b('Load a state', () => loadState())),
@@ -272,7 +246,14 @@ function openSettings(page = 'look') {
         el('h3', {}, 'The whole page'), note('“Save as HTML” puts your machine into a copy of this page: one file that you open anywhere to go on.'), el('div', { class: 'btns' }, b('Save as HTML', () => snapshot('html')))];
       return [el('h3', {}, 'Running machine'), ...files, el('h3', {}, 'In this browser'), check('keep', 'Keep changes in this browser (from the next start on)'), s, el('div', { class: 'btns' }, b('Sleep now', () => sleep())), note('Asleep, the programs that are open are kept in this browser as well. They go on when you come back to this page.'),
         el('h3', {}, 'Start afresh'), note('Erasing the disk removes your files and what you installed. Wiping also removes the settings and everything else that Vesper stored in this browser.'), el('div', { class: 'btns' }, b('Erase the disk', () => eraseDisk(), 'warn'), b('Wipe all storage', () => wipeAll(), 'danger'))]; }],
-    net: ['Network', 'globe', () => [note('A page can only fetch from sites that allow it, so HTTP and HTTPS work with PyPI, npm, GitHub raw files and others, but not everywhere. A relay lifts that: it is a server that carries Ethernet frames over a WebSocket, such as /usr/src/vesper/tools/relay.py. Whoever runs it can see your traffic.'), field('Relay', text('relay', 'wss://relay.example')), field('CORS proxy', text('corsProxy', 'https://proxy.example/?url={url}'), 'Used when a site refuses the direct request. The proxy sees those requests.'), note('Both count from the next start on.')]],
+    net: ['Network', 'globe', () => {
+      const address = el('input', { type: 'text', value: cfg.wisp, placeholder: 'ws://127.0.0.1:8771/…/', spellcheck: false, onchange: () => { const u = address.value.trim(); if (u && !/^wss?:\/\/[^/]+/.test(u)) { toast('The address of a relay begins with ws:// or wss://', true); return; } cfg.wisp = u; saveCfg(); relayUp = false; post({ t: 'relay', url: u }); relayShown(); } });
+      setTimeout(relayShown);
+      return [el('p', { class: 'relay', id: 'relaystate' }), note('By itself, a page reaches only sites that allow it: installing software, pip and npm work, but not every web site, and neither git over ssh nor mail. A relay lifts that. It is a small program on your own computer that opens the connections for this page.'),
+        el('h3', {}, 'Your own relay'), el('ol', { class: 'note' }, el('li', {}, 'Save the relay program. It is one file and needs Python 3.8 or newer. ', el('button', { class: 'btn', onclick: () => save('wisp.py', [RELAYPY], 'text/x-python') }, 'Save wisp.py')), el('li', {}, 'Run it in a terminal of your computer: ', el('code', {}, 'python3 wisp.py')), el('li', {}, 'Copy the address that it prints into this field.')),
+        field('Relay', address, 'Counts at once. Encrypted connections stay encrypted from the program to the site; whoever runs a relay sees only where they go. Any relay that speaks Wisp will do.'),
+        el('h3', {}, 'Others'), field('Ethernet relay', text('relay', 'wss://relay.example'), 'A server that puts this machine on a real network: tools/relay.py in the source.'), field('CORS proxy', text('corsProxy', 'https://proxy.example/?url={url}'), 'Used when there is no relay and a site refuses the page. The proxy sees everything in those requests.'), note('These two count from the next start on.')];
+    }],
     about: ['About', 'star', () => [el('div', { class: 'about', html: LOGO + `<h2>Vesper Linux ${VERSION}</h2><p>Linux ${KERNEL}, compiled to WebAssembly</p>` }), note('A whole computer in one web page: a real Linux kernel, an x86 processor that translates programs to WebAssembly, and a desktop whose windows are part of the page. Nothing is sent anywhere except what programs in it send.'), note('Built from Linux, musl, glibc, BusyBox, wlroots, Xwayland, Mesa, Wine, OpenJDK and many more free programs. Their licences are in ', el('code', {}, '/usr/share/licenses'), ', the source of Vesper itself is in ', el('code', {}, '/usr/src/vesper'), '.')]],
   };
   const body = el('div', { class: 'setbody' }), nav = el('nav', { class: 'places' }), box = el('div', { class: 'settings' }, nav, body);

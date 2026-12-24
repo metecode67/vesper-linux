@@ -1818,7 +1818,7 @@ u32 x86_stats_ptr(void) { x86_stats[1023] = (unsigned long)x86_entries; x86_stat
 /* -------------------------------------------------- translation blocks */
 
 static struct x86_codepage lru;	/* list head, most recent first */
-unsigned long x86_max_code_pages = 3000;
+unsigned long x86_max_code_pages;	/* a page of code takes some 9 KB */
 unsigned long x86_live_bytes;	/* of translated code */
 #define MAX_LIVE_BYTES (96u << 20)
 #define MAX_TB_INSNS 48
@@ -1946,19 +1946,22 @@ static u32 n_ward, epoch = 1;		/* blocks known in another epoch may be gone */
 static struct x86_tb *link_from;	/* has just ended in a jump to somewhere else */
 static u32 link_way;
 static u64 link_rip, link_to;
+static noinline void clear_ward(void)
+{
+	x86_jc_flush(&x86);
+	epoch++;
+	link_from = NULL;
+	while (n_ward) {
+		if (ward[--n_ward].p)
+			x86_defer_free(ward[n_ward].p, ward[n_ward].size);
+		if (ward[n_ward].slot)
+			x86_jit_uninstall(ward[n_ward].slot);
+	}
+}
 void x86_ward(void *p, u32 size, u32 slot)
 {
-	if (n_ward == WARD) {
-		x86_jc_flush(&x86);
-		epoch++;
-		link_from = NULL;
-		while (n_ward) {
-			if (ward[--n_ward].p)
-				x86_defer_free(ward[n_ward].p, ward[n_ward].size);
-			if (ward[n_ward].slot)
-				x86_jit_uninstall(ward[n_ward].slot);
-		}
-	}
+	if (n_ward == WARD)
+		clear_ward();
 	if (slot)
 		x86_jit_retire(slot);
 	ward[n_ward].p = p;
@@ -1968,25 +1971,17 @@ void x86_ward(void *p, u32 size, u32 slot)
 void x86_ward_tb(struct x86_tb *t)
 {
 	t->flags |= TBF_DEAD;
-	x86_ward(TBX(t), sizeof(struct x86_tbx) + t->n * sizeof(struct x86_insn), 0);
-	x86_ward(t, sizeof(*t) + t->n * sizeof(struct x86_fast), 0);
+	x86_ward(t, TB_SIZE(t->n, t->n_slow), 0);
 }
-struct x86_tb *x86_new_tb(u32 n, u32 off)
+struct x86_tb *x86_new_tb(u32 n, u32 slow, u32 off)
 {
-	struct x86_tb *t = x86_alloc(sizeof(*t) + n * sizeof(struct x86_fast));
-	struct x86_tbx *x = x86_alloc(sizeof(*x) + n * sizeof(struct x86_insn));
+	struct x86_tb *t = x86_alloc(TB_SIZE(n, slow));
 
-	if (!t || !x) {
-		if (t)
-			x86_free(t, sizeof(*t) + n * sizeof(struct x86_fast));
-		if (x)
-			x86_free(x, sizeof(*x) + n * sizeof(struct x86_insn));
+	if (!t)
 		return NULL;
-	}
 	__builtin_memset(t, 0, sizeof(*t));
-	__builtin_memset(x, 0, sizeof(*x));
-	t->more = (u32)(unsigned long)x;
 	t->n = n;
+	t->n_slow = slow;
 	t->off = off;
 	return t;
 }
@@ -2079,7 +2074,6 @@ bool x86_code_write(struct x86_cpu *c, u64 pfn, u32 off)
 	c->drops++;
 	for (k = off; k < end; k++) {
 		cp->hot[k / 32] &= ~(1u << k % 32);
-		cp->hot[k / 32 + 128] &= ~(1u << k % 32);
 	}
 	x86_jit_drop_range(cp, map);
 	__builtin_memset(cp->map, 0, sizeof(cp->map));
@@ -2105,12 +2099,12 @@ bool x86_code_write(struct x86_cpu *c, u64 pfn, u32 off)
 	return true;
 }
 
-/* Make room: a quarter goes, those first that were not looked up lately. */
-static noinline void evict(void)
+/* Make room: those go first that were not looked up lately. */
+static noinline void evict(unsigned long pages, unsigned long bytes)
 {
-	unsigned long pages = x86_max_code_pages / 4 * 3, look = x86_code_pages * 2;
+	unsigned long look = x86_code_pages * 2;
 
-	while (x86_code_pages > 1 && look-- && (x86_code_pages > pages || x86_live_bytes > MAX_LIVE_BYTES / 4 * 3)) {
+	while (x86_code_pages > 1 && look-- && (x86_code_pages > pages || x86_live_bytes > bytes)) {
 		struct x86_codepage *p = lru.lru_prev;
 
 		if (p->used) {
@@ -2121,6 +2115,14 @@ static noinline void evict(void)
 			x86_code_flush_page(p->pfn);
 		}
 	}
+}
+
+/* Memory is short; nothing runs translated code just now. */
+void x86_code_trim(void)
+{
+	evict(x86_code_pages / 4 * 3, x86_live_bytes / 4 * 3);
+	clear_ward();
+	bury();
 }
 
 struct x86_codepage *x86_get_codepage(struct x86_cpu *c, u32 pfn)
@@ -2181,11 +2183,13 @@ static void unlink_tb(struct x86_codepage *cp, struct x86_tb *t)
 struct x86_tb *x86_make_tb(struct x86_codepage *cp, u32 off, const u8 *page)
 {
 	struct x86_insn buf[MAX_TB_INSNS];
+	struct x86_fast f[MAX_TB_INSNS];
 	struct x86_tb *t;
-	u32 n = 0, o = off & 4095, start = o;
+	u32 slow = 0, n = 0, o = off & 4095, start = o;
+	int len;
 
 	while (n < MAX_TB_INSNS && o < 4096 && o - start < 240) {
-		int len = x86_decode(page + o, 4096 - o, &buf[n], off >> 12);
+		len = x86_decode(page + o, 4096 - o, &buf[n], off >> 12);
 
 		if (len <= 0) {
 			if (len < 0 || n)
@@ -2204,17 +2208,25 @@ struct x86_tb *x86_make_tb(struct x86_codepage *cp, u32 off, const u8 *page)
 	}
 	if (!n)
 		return NULL;
-	t = x86_new_tb(n, off);
-	if (!t)
-		return NULL;
-	t->bytes = o - start;
 	x86_map_add(cp->map, start, o);
+	len = o - start;
 	for (o = 0; o < n; o++)
 		prep_fast(&buf[o]);
 	prep_block(buf, n);
+	for (o = 0; o < n; o++) {
+		pack(&f[o], &buf[o]);
+		if (f[o].aux == F_SLOW)
+			f[o].imm = slow++;
+	}
+	t = x86_new_tb(n, slow, off);
+	if (!t)
+		return NULL;
+	t->bytes = len;
+	t->page = (u32)(unsigned long)page;
+	__builtin_memcpy(t->f, f, n * sizeof(f[0]));
 	for (o = 0; o < n; o++)
-		pack(&t->f[o], &buf[o]);
-	__builtin_memcpy(TBX(t)->insn, buf, n * sizeof(buf[0]));
+		if (f[o].aux == F_SLOW)
+			TB_SLOW(t)[f[o].imm] = buf[o];
 	off = (off ^ off >> 6) & (CP_BUCKETS - 1);
 	t->next = cp->bucket[off];
 	cp->bucket[off] = (u32)(unsigned long)t;
@@ -2280,13 +2292,36 @@ static __always_inline bool cond_z(struct x86_cpu *c)
 }
 
 /*
+ * An instruction of a block that has no fast form, or has to look for its
+ * memory: that is rare enough to decode it again, and most of the memory that
+ * is spent on code would go to keep it.  True: the block ends here.
+ */
+static noinline bool run_slow(struct x86_cpu *c, const struct x86_tb *t, const struct x86_fast *f, u64 rip, u32 drops)
+{
+	struct x86_insn tmp;
+	const struct x86_insn *i = &tmp;
+	u32 o = (t->off & 4095) + f->pad, len;
+
+	if (f->aux == F_SLOW)
+		i = &TB_SLOW(t)[f->imm];
+	else if (unlikely(x86_decode((const u8 *)(unsigned long)t->page + o, 4096 - o, &tmp, t->off >> 12) <= 0))
+		return true;		/* it is no longer there */
+	STAT(2048 + (i->op & 1023));
+	c->rip = rip;
+	len = i->len;
+	if (unlikely(x86_exec(c, i)))
+		return true;
+	/* a jump; or a store may have thrown this very block away */
+	return c->rip != rip + len || c->drops != drops;
+}
+
+/*
  * Runs a block, and those it leads to on the same page.  rip stays at the
  * start of the block while it runs; i->pad says how far an instruction is.
  */
 static __always_inline void run_tb(struct x86_cpu *c, struct x86_tb *t)
 {
 	const struct x86_fast *i, *e;
-	const struct x86_insn *full;
 	struct x86_tb *n;
 	u32 drops = c->drops, way;
 	u64 *r = c->r, a, b, v, rip0;
@@ -2469,13 +2504,8 @@ again:
 		case F_MOVX_ST: WPTR(16); __builtin_memcpy(p, &c->fpu.xmm[i->reg], 16); break;
 		default:
 slow:
-			full = TBX(t)->insn + (i - t->f);
-			STAT(2048 + (full->op & 1023));
 			c->rip = rip0 + i->pad;
-			if (unlikely(x86_exec(c, full)))
-				return;
-			/* a jump; or a store may have thrown this very block away */
-			if (unlikely(c->rip != rip0 + i->pad + full->len || c->drops != drops))
+			if (unlikely(run_slow(c, t, i, rip0 + i->pad, drops)))
 				return;
 			c->rip = rip0;
 		}
@@ -2542,7 +2572,7 @@ lookup:
 		if (unlikely(graveyard))
 			bury();
 		if (unlikely(x86_code_pages >= x86_max_code_pages || x86_live_bytes > MAX_LIVE_BYTES))
-			evict();
+			evict(x86_max_code_pages / 4 * 3, MAX_LIVE_BYTES / 4 * 3);
 		if (unlikely(rip + (1ULL << 33) - X86_M32 < 1ULL << 34 && !x86_is32(rip))) {
 			/* 32-bit code has jumped across the end of its address space */
 			c->rip = X86_M32 | (u32)rip;
@@ -2562,15 +2592,15 @@ lookup:
 			t = x86_find_tb(cp, x86_rip_off(rip));
 		}
 		if (t && t->fn) {
-			cp->hot[t->off / 32] |= 1u << t->off % 32;
+			x86_set_hot(cp, t->off);
 run_fn:
 			if (j->rip && j->rip != rip)
 				c->jc[x86_jc_index(rip) ^ 1] = *j;
 			j->rip = rip;
 			j->fn = t->fn;
-			j->entry = TBX(t)->entry;
+			j->entry = t->entry;
 			j->gen = c->jc_gen;
-			CALL_FN(t->fn, TBX(t)->entry);
+			CALL_FN(t->fn, t->entry);
 			goto next;
 		}
 		if (!t || !t->n) {
@@ -2584,8 +2614,8 @@ uncached:
 			}
 			if (t) {	/* a mere region entry: becomes a real block */
 				full->fn = t->fn;
-				TBX(full)->entry = TBX(t)->entry;
-				TBX(full)->region = TBX(t)->region;
+				full->entry = t->entry;
+				full->region = t->region;
 				unlink_tb(cp, t);
 			}
 			t = full;
@@ -2593,7 +2623,7 @@ uncached:
 		if (x86_jit_enabled) {
 			t->hits++;
 			if (t->hits >= x86_jit_warm)
-				cp->hot[t->off / 32] |= 1u << t->off % 32;
+				x86_set_hot(cp, t->off);
 			if (t->hits >= x86_jit_threshold && !t->fn && !(t->flags & TBF_NOJIT)) {
 				x86_jit_compile(c, cp, t, rip);
 				if (t->fn)
@@ -2741,16 +2771,20 @@ void x86_show_cpuinfo(struct seq_file *m)
 void x86_test_fast(struct x86_cpu *c, const struct x86_insn *i)
 {
 	static struct x86_tb *t;
-	struct x86_insn *full;
+	struct x86_insn full = *i;
 
 	if (!t)
-		t = x86_new_tb(1, 0);
-	full = TBX(t)->insn;
-	*full = *i;
+		t = x86_new_tb(1, 1, 0);
 	t->bytes = i->len;
-	prep_fast(full);
-	prep_block(full, 1);
-	pack(&t->f[0], full);
+	t->off = (c->rip & 4095) | x86_is32(c->rip) << 12;
+	t->page = (u32)(unsigned long)x86_walk_code(c, c->rip) & ~4095u;
+	prep_fast(&full);
+	prep_block(&full, 1);
+	pack(&t->f[0], &full);
+	if (t->f[0].aux == F_SLOW) {
+		t->f[0].imm = 0;
+		*TB_SLOW(t) = full;
+	}
 	run_tb(c, t);
 }
 #endif

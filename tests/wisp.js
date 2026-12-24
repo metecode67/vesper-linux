@@ -1,0 +1,19 @@
+// node tests/wisp.js: the relay (tools/wisp.py) and the page's end of it, over TCP and UDP, with much data, refusals and a lost connection
+const net = require('net'), dgram = require('dgram'), { spawn } = require('child_process'), crypto = require('crypto'); const { Wisp } = require('../web/net.js');
+let bad = 0; const check = (n, ok, more = '') => { console.log(ok ? 'ok    ' : 'FAILED', n, more); bad += !ok; }, wait = ms => new Promise(r => setTimeout(r, ms)), limit = (p, ms = 15000) => Promise.race([p, wait(ms).then(() => 'timed out')]);
+const relay = (...a) => new Promise(ok => { const env = { ...process.env }; delete env.HTTPS_PROXY; delete env.https_proxy; const p = spawn('python3', ['-I', __dirname + '/../tools/wisp.py', '--listen', '127.0.0.1:0', '--key', 'k', '--quiet', ...a], { env, stdio: ['ignore', 'pipe', 'inherit'] }); p.stdout.once('data', d => ok([p, /ws:\S+/.exec(d)[0]])); });
+(async () => {
+  const echo = net.createServer({ allowHalfOpen: true }, s => { s.on('error', () => {}); s.pipe(s); }).listen(0, '127.0.0.1'), big = crypto.randomBytes(40e6), give = net.createServer(s => { s.on('error', () => {}); s.end(big); }).listen(0, '127.0.0.1'), u = dgram.createSocket('udp4'); u.on('message', (m, r) => u.send(Buffer.concat([Buffer.from('re:'), m]), r.port, r.address)); u.bind(0, '127.0.0.1'); await wait(300);
+  const [p, url] = await relay('--lan'); let on = 0; const w = new Wisp(url, { log: () => {}, backlog: () => 0, state: s => { on += s; } });
+  const talk = (kind, host, port, send, until) => limit(new Promise(ok => { const got = []; let n = 0; const s = w.open(kind, host, port, b => { got.push(Buffer.from(b)); n += b.length; if (n >= until) { s.close(); ok(Buffer.concat(got)); } }, why => ok({ why, data: Buffer.concat(got) })); for (const b of send) s.write(b); }));
+  check('TCP, begun before there is a connection', (await talk(1, 'localhost', echo.address().port, [Buffer.from('hello')], 5)).toString() === 'hello');
+  let t = Date.now(), r = await talk(1, '127.0.0.1', give.address().port, [], Infinity); check('40 MB from the server, then its end', r.why === 2 && r.data.equals(big), `${(40 / ((Date.now() - t) / 1e3)).toFixed(0)} MB/s`);
+  t = Date.now(); const parts = []; for (let i = 0; i < 20e6; i += 16384) parts.push(big.subarray(i, Math.min(20e6, i + 16384))); r = await talk(1, '127.0.0.1', echo.address().port, parts, 20e6); check('20 MB there and back, no faster than the relay allows', Buffer.isBuffer(r) && r.equals(big.subarray(0, 20e6)), `${(40 / ((Date.now() - t) / 1e3)).toFixed(0)} MB/s`);
+  check('30 at the same time', (await Promise.all([...Array(30).keys()].map(i => talk(1, '127.0.0.1', echo.address().port, [Buffer.from('n' + i)], 2 + (i > 9))))).every((b, i) => b.toString() === 'n' + i));
+  check('UDP', (await talk(2, '127.0.0.1', u.address().port, [Buffer.from('ping')], 7)).toString() === 're:ping');
+  check('nobody listens', (await talk(1, '127.0.0.1', 1, [], 1)).why === 0x44); check('no such name', (await talk(1, 'nothing.invalid', 80, [], 1)).why === 0x42);
+  const [p2, url2] = await relay(), w1 = w.url; const w2 = new Wisp(url2, { log: () => {}, backlog: () => 0, state: () => {} }); check('without --lan this computer is closed', (await limit(new Promise(ok => w2.open(1, 'localhost', echo.address().port, () => ok('open'), ok)))) === 0x48);
+  let no = 0; new Wisp(url2.replace('/k/', '/x/'), { log: () => { no++; }, backlog: () => 0, state: s => { if (s) no = -9; } }); await wait(600); check('a wrong key is refused', no > 0);
+  const lost = limit(new Promise(ok => w.open(1, '127.0.0.1', echo.address().port, () => {}, ok))); await wait(200); p.kill('SIGKILL'); check('a relay that dies ends the streams', await lost === 3); p2.kill();
+  console.log(bad ? `${bad} FAILED` : 'all good'); process.exit(bad ? 1 : 0);
+})();

@@ -15,6 +15,8 @@ CC="tools/mcc -std=gnu2x -Wall -Wno-unused-result"
 $CC -static distro/src/vesper.c -o build/vesper
 cp build/vesper $R/usr/lib/vesper/vesper
 $CC -static distro/src/filesd.c -o $R/usr/lib/vesper/filesd
+$CC distro/src/webd.c -lcurl -o $R/usr/lib/vesper/webd
+$CC -static -O2 distro/src/bcj2.c -o $R/usr/lib/vesper/bcj2
 for n in dl open xdg-open clip svc onscreen; do ln -sf ../lib/vesper/vesper $R/usr/bin/$n; done
 for n in init poweroff reboot halt vesperd; do ln -sf ../lib/vesper/vesper $R/usr/sbin/$n; done
 if [ -L $R/sbin ]; then :; else for n in init poweroff reboot halt; do ln -sf ../usr/lib/vesper/vesper $R/sbin/$n; done; fi

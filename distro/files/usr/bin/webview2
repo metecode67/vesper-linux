@@ -1,0 +1,144 @@
+#!/usr/bin/python3 -I
+"""webview2 [install|remove|status] [FILE]: Microsoft's WebView2 for the Windows programs that need it.
+
+"install" gets the runtime from Microsoft (295 MB, by way of the relay in Settings > Network) or takes the installer that you
+have already: FILE is MicrosoftEdgeWebView2RuntimeInstallerX64.exe.  It needs 1.8 GB of room for a moment and 700 MB afterwards.
+Microsoft's licence applies: https://developer.microsoft.com/microsoft-edge/webview2
+"""
+import glob, lzma, os, shutil, struct, subprocess, sys, tarfile, time, urllib.request
+URL = 'https://go.microsoft.com/fwlink/?linkid=2124701'
+HERE = '/opt/webview2'; PREFIX = os.environ.get('WINEPREFIX') or os.path.expanduser('~/.wine'); ID = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+APP = PREFIX + '/drive_c/Program Files (x86)/Microsoft/EdgeWebView/Application'
+# what only the whole browser has a use for
+WITHOUT = 'WidevineCdm Extensions VisualElements Trust* Installer Copilot* copilot* mscopilot* msedge.exe msedge_proxy* msedge_pwa* onnxruntime.dll mspdf.dll dxcompiler.dll mip_core* oneauth.dll dual_engine* telclient.dll platform_experiences* elevation_service.exe notification_helper.exe vk_swiftshader* vulkan-1.dll learning_tools.dll *.bmp'.split()
+# Chromium's own sandbox and the ways through Direct3D have no counterpart here: the processor draws, and dcomp.dll shows it
+SWITCHES = '--no-sandbox --disable-gpu --disable-software-rasterizer --in-process-gpu --disable-threaded-animation'
+
+tty = sys.stdout.isatty(); last = [0, '']
+def say(s): print(('\r\x1b[K' if tty and last[1] else '') + s, flush=True); last[1] = ''
+def progress(s):
+    if tty and (time.time() - last[0] > .3): last[0] = time.time(); last[1] = s; print('\r\x1b[K  ' + s, end='', flush=True)
+def die(s): say('webview2: ' + s); sys.exit(1)
+def run(*a, **k): return subprocess.run(a, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **k).returncode
+
+def payload(f, size, to):
+    """The installer is a program with a compressed archive in its resources; writes to TO what is in there while it arrives."""
+    got = 0
+    def take(n):
+        nonlocal got
+        l = []
+        while n:
+            b = f.read(min(n, 1 << 18))
+            if not b: break
+            l.append(b); n -= len(b); got += len(b)
+        progress(f'{got / 1e6:.0f} of {size / 1e6:.0f} MB'); return b''.join(l)
+    h = take(1 << 20)
+    if h[:2] != b'MZ' or h[struct.unpack_from('<I', h, 60)[0]:][:4] != b'PE\0\0': raise ValueError('this is not the installer')
+    pe, = struct.unpack_from('<I', h, 60); n, = struct.unpack_from('<H', h, pe + 6); osz, = struct.unpack_from('<H', h, pe + 20); opt = pe + 24; rr, = struct.unpack_from('<I', h, opt + (112 if h[opt:opt + 2] == b'\x0b\x02' else 96) + 16)
+    secs = [struct.unpack_from('<IIII', h, opt + osz + i * 40 + 8) for i in range(n)]; off = lambda r: next(r - va + ro for vs, va, rs, ro in secs if va <= r < va + max(vs, rs)); base = off(rr)
+    def walk(o):
+        a, b = struct.unpack_from('<HH', h, base + o + 12)
+        for i in range(a + b):
+            d, = struct.unpack_from('<I', h, base + o + 20 + i * 8)
+            if d >> 31: yield from walk(d & 0x7fffffff)
+            else: r, s = struct.unpack_from('<II', h, base + d); yield s, off(r)
+    left, at = max(walk(0)); p = h[at]; dic, = struct.unpack_from('<I', h, at + 1)
+    d = lzma.LZMADecompressor(lzma.FORMAT_RAW, filters=[{'id': lzma.FILTER_LZMA1, 'dict_size': dic, 'lc': p % 9, 'lp': p // 9 % 5, 'pb': p // 45}]); full, = struct.unpack_from('<Q', h, at + 5); b = h[at + 13:at + left]; left -= 13 + len(b)
+    with open(to, 'wb') as g:
+        while g.tell() < full:
+            if not b: raise EOFError('the installer is cut off')
+            x = d.decompress(b); g.write(x[:full - g.tell()]); b = take(min(1 << 18, left)); left -= len(b)
+
+def align(p):
+    """Puts the sections of a program or library on page boundaries.  Then Wine maps it, and all processes share one copy; otherwise
+    each would read one of its own, 400 MB and more.  The contents stay as they are."""
+    with open(p, 'rb') as f:
+        h = bytearray(f.read(4096)); pe = struct.unpack_from('<I', h, 60)[0] if h[:2] == b'MZ' and len(h) == 4096 else 9999
+        if pe > 3000 or h[pe:pe + 4] != b'PE\0\0': return
+        n, osz = struct.unpack_from('<H', h, pe + 6)[0], struct.unpack_from('<H', h, pe + 20)[0]; opt = pe + 24; wide = h[opt:opt + 2] == b'\x0b\x02'
+        unit, = struct.unpack_from('<I', h, opt + 32); headers, = struct.unpack_from('<I', h, opt + 60); tab = opt + osz
+        if unit < 4096 or tab + n * 40 > 4096: return
+        s = [struct.unpack_from('<IIII', h, tab + i * 40 + 8) for i in range(n)]
+        if all(x[3] % 4096 == 0 for x in s if x[2]): return
+        with open(p + '~', 'wb') as g:
+            at = 4096
+            for i, (_, _, size, off) in enumerate(s):
+                if not size: continue
+                f.seek(off); g.seek(at); left = size
+                while left:
+                    b = f.read(min(left, 1 << 20))
+                    if not b: break
+                    g.write(b); left -= len(b)
+                size = size + 4095 & ~4095; struct.pack_into('<II', h, tab + i * 40 + 16, size, at); at += size
+            g.truncate(at); struct.pack_into('<I', h, opt + 36, 4096); struct.pack_into('<II', h, opt + 60, 4096, 0); struct.pack_into('<II', h, opt + (112 if wide else 96) + 32, 0, 0)
+            f.seek(0); first = f.read(headers); g.seek(0); g.write(h[:headers] + first[4096:])
+    os.replace(p + '~', p)
+
+def reg(*a): run('wine', 'reg', *a)
+def setup(version):
+    """What programs look for, in this Wine drive"""
+    if run('wine', 'cmd', '/c', 'exit'): die('Wine does not start')
+    os.makedirs(APP, exist_ok=True); link = f'{APP}/{version}'
+    if os.path.islink(link): os.unlink(link)
+    if not os.path.exists(link): os.symlink(f'{HERE}/{version}', link)
+    key = r'HKLM\Software\Wow6432Node\Microsoft\EdgeUpdate' + '\\'; win = r'C:\Program Files (x86)\Microsoft\EdgeWebView\Application' + '\\' + version
+    text = 'REGEDIT4\n\n' + ''.join(f'[{k}]\n' + ''.join(f'"{n}"="{v}"\n'.replace('\\', '\\\\') for n, v in l) + '\n' for k, l in [
+        (key.replace('HKLM', 'HKEY_LOCAL_MACHINE') + 'ClientState\\' + ID, [('EBWebView', win), ('pv', version)]), (key.replace('HKLM', 'HKEY_LOCAL_MACHINE') + 'Clients\\' + ID, [('pv', version), ('name', 'Microsoft Edge WebView2 Runtime')]),
+        (r'HKEY_LOCAL_MACHINE\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments', [('*', SWITCHES)]), (r'HKEY_CURRENT_USER\Software\Wine\AppDefaults\msedgewebview2.exe\DllOverrides', [('dcomp', 'native')]), (r'HKEY_CURRENT_USER\Software\Wine\DllOverrides', [('dcomp', 'builtin')])])
+    r = PREFIX + '/drive_c/webview2.reg'
+    with open(r, 'w') as f: f.write(text)
+    run('wine', 'regedit', '/S', r'C:\webview2.reg'); os.unlink(r)
+    d = PREFIX + '/drive_c/windows/system32/dcomp.dll'
+    if os.path.lexists(d): os.unlink(d)
+    shutil.copy('/usr/lib/vesper/dcomp.dll', d)
+
+def install(path):
+    have = sorted(x for x in os.listdir(HERE) if os.path.isfile(f'{HERE}/{x}/msedge.dll')) if os.path.isdir(HERE) else []
+    if have and not path: setup(have[-1]); say(f'WebView2 {have[-1]} is ready.'); return
+    if shutil.disk_usage('/').free < 1.9e9: die('this needs 1.9 GB of room on the disk: Settings > Machine')
+    os.makedirs(HERE, exist_ok=True); tmp = HERE + '/new'; shutil.rmtree(tmp, ignore_errors=True); os.makedirs(tmp)
+    try:
+        say('Getting the installer from Microsoft. Its licence applies: https://developer.microsoft.com/microsoft-edge/webview2' if not path else 'Opening the installer')
+        if path: f = open(path, 'rb'); size = os.path.getsize(path)
+        else:
+            try: f = urllib.request.urlopen(URL, timeout=60); size = int(f.headers.get('content-length') or 0)
+            except OSError as e: die(f'Microsoft cannot be reached ({getattr(e, "reason", e)}). This takes a relay: Settings > Network. Or download the "Evergreen Standalone Installer x64" with your own browser, put it into the machine and run: webview2 install FILE')
+        inner = None
+        with f: payload(f, size, tmp + '/packed')
+        say('Unpacking, which takes a minute or two')
+        with subprocess.Popen(['/usr/lib/vesper/bcj2', tmp + '/packed'], stdout=subprocess.PIPE, bufsize=1 << 18) as u, tarfile.open(fileobj=u.stdout, mode='r|') as t:
+            for m in t:
+                if m.name.startswith('MicrosoftEdge_X64_') and m.isfile():
+                    inner = tmp + '/edge.exe'
+                    with t.extractfile(m) as a, open(inner, 'wb') as b: shutil.copyfileobj(a, b, 1 << 20)
+                    break
+            u.kill()
+        os.unlink(tmp + '/packed')
+        if not inner: die('the installer has another form than expected')
+        for step in ([inner, '-o' + tmp], [tmp + '/MSEDGE.7z', '-o' + tmp + '/x', *('-xr!' + x for x in WITHOUT), '-xr!Locales/*.pak'], [tmp + '/MSEDGE.7z', '-o' + tmp + '/x', '-ir!Locales/en-US.pak', *(f'-ir!Locales/{x}.pak' for x in {os.environ.get('LANG', 'en')[:2], os.environ.get('LANG', 'en')[:5].replace('_', '-')})]):
+            if run('7zz', 'x', '-y', '-bd', *step): die('unpacking failed; is there enough room?')
+            if step[0] == inner: os.unlink(inner)
+        os.unlink(tmp + '/MSEDGE.7z'); dll = glob.glob(tmp + '/x/*/*/msedge.dll')
+        if not dll: die('the runtime has another form than expected')
+        at = os.path.dirname(dll[0]); version = os.path.basename(at)
+        for d, _, l in os.walk(at):
+            for x in l:
+                if x.lower().endswith(('.dll', '.exe')): progress('aligning ' + x); align(os.path.join(d, x))
+        shutil.rmtree(f'{HERE}/{version}', ignore_errors=True); os.rename(at, f'{HERE}/{version}')
+        for x in have:
+            if x != version: shutil.rmtree(f'{HERE}/{x}', ignore_errors=True)
+    except (EOFError, ValueError, lzma.LZMAError, tarfile.TarError, OSError) as e: die(str(e))
+    finally: shutil.rmtree(tmp, ignore_errors=True)
+    say('Setting up'); setup(version); say(f'WebView2 {version} is ready. Programs that need it find it from now on.')
+
+def remove():
+    run('pkill', '-f', 'msedgewebview2.exe'); shutil.rmtree(HERE, ignore_errors=True); shutil.rmtree(os.path.dirname(APP), ignore_errors=True)
+    for k in (r'HKLM\Software\Wow6432Node\Microsoft\EdgeUpdate\ClientState' + '\\' + ID, r'HKLM\Software\Wow6432Node\Microsoft\EdgeUpdate\Clients' + '\\' + ID, r'HKLM\Software\Policies\Microsoft\Edge\WebView2'): reg('delete', k, '/f')
+    say('WebView2 is gone.')
+
+if len(sys.argv) > 3 or len(sys.argv) > 1 and sys.argv[1] not in ('install', 'remove', 'status'): print(__doc__); sys.exit(2)
+what = sys.argv[1] if len(sys.argv) > 1 else 'install'
+if not shutil.which('wine'): die('there is no Wine here')
+if what == 'install': install(sys.argv[2] if len(sys.argv) > 2 else None)
+elif what == 'remove': remove()
+else: l = os.listdir(HERE) if os.path.isdir(HERE) else []; print(l[0] if l else 'not installed'); sys.exit(not l)

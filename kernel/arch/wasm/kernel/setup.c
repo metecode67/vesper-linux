@@ -3,6 +3,7 @@
 #include <linux/init.h>
 #include <linux/start_kernel.h>
 #include <linux/memblock.h>
+#include <asm/grow.h>
 #include <linux/initrd.h>
 #include <linux/kernel.h>
 #include <linux/mm.h>
@@ -98,6 +99,7 @@ void __init setup_arch(char **cmdline_p)
 	pr_info("Linear memory: %lu MiB, kernel image ends at %#lx\n", wasm_mem_end >> 20, kend);
 
 	parse_early_param();
+	wasm_hold_memory(wasm_mem_end);
 	paging_init();
 }
 

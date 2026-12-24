@@ -27,7 +27,7 @@ class KeptDisk {
   constructor({ size, store, blocks, hold, tell, stored }) {
     Object.assign(this, { size, store, hold, tell, onstored: stored || (() => {}) });
     this.cache = blocks || new Map(); this.have = new Set(this.cache.keys()); this.dirty = new Set(); this.sending = new Set();
-    this.ticket = this.stored = 0; this.waiting = []; this.next = -1; this.ahead = 1; this.timer = 0;
+    this.count = { puts: 0, blocks: 0, ms: 0, flushes: 0, full: 0, reads: 0 }; this.ticket = this.stored = 0; this.waiting = []; this.next = -1; this.ahead = 1; this.timer = 0;
   }
   async open() { if (this.store) { this.have = new Set(await this.store.keys()); this.opened = this.store.opened; this.kept = this.have.size > 0; } }
 
@@ -65,7 +65,7 @@ class KeptDisk {
   }
   flush() {                            // -> 0, or the number that `stored` has to reach
     if (!this.store || this.bad || this.gone || this.hold === 'size' || !this.dirty.size && !this.sending.size) return 0;
-    this.ticket++; this.save(); return this.ticket;
+    this.count.flushes++; this.ticket++; this.save(); return this.ticket;
   }
 
   // ---- between here and the store
@@ -73,10 +73,10 @@ class KeptDisk {
   room() {
     if (this.dirty.size < KeptDisk.MOST || !this.store || this.bad || this.gone || this.hold === 'size') return true;
     this.save();                       // takes what there is, unless it is at work or not allowed to
-    return this.dirty.size < KeptDisk.MOST ? true : new Promise(r => this.waiting.push(r));
+    if (this.dirty.size < KeptDisk.MOST) return true; this.count.full++; return new Promise(r => this.waiting.push(r));
   }
   async fetch(i) {
-    this.ahead = i === this.next ? Math.min(32, this.ahead * 2) : 1; this.next = i + this.ahead;
+    this.count.reads++; this.ahead = i === this.next ? Math.min(32, this.ahead * 2) : 1; this.next = i + this.ahead;
     for (const [k, d] of await this.store.range(i, i + this.ahead - 1)) if (!this.cache.has(k) && this.have.has(k)) this.cache.set(k, d);
     if (!this.cache.has(i)) throw new Error(`block ${i} is gone`);
     this.trim(i);
@@ -106,7 +106,7 @@ class KeptDisk {
           if (this.hold) return;
           // from here to the requests nothing else runs: this is the moment that is stored
           upto = this.ticket; this.sending = this.dirty; this.dirty = new Set();
-          await this.store.put([...this.sending].map(i => [i, this.cache.get(i) || null]));
+          const t = performance.now(); await this.store.put([...this.sending].map(i => [i, this.cache.get(i) || null])); this.count.puts++; this.count.blocks += this.sending.size; this.count.ms += performance.now() - t;
           this.sending = new Set(); this.kept = again = true; this.stored = upto;
           if (this.bad) { this.bad = false; this.tell({ t: 'storing', ok: true }); }
           this.trim(); this.after();

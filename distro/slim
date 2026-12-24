@@ -20,3 +20,4 @@ rm -rf $R/usr/share/consolefonts $R/usr/share/fonts/misc/ter-*{b,n}.pcf.gz.bak
 # git without its servers and mail tools
 rm -f $R/usr/libexec/git-core/git-{daemon,http-backend,imap-send,shell,http-push,sh-i18n--envsubst} $R/usr/libexec/git-core/scalar $R/usr/bin/{scalar,git-shell,git-cvsserver}
 rm -rf $R/usr/share/fonts/encodings $P/pydoc_data/topics.py $P/pydoc_data/__pycache__ $P/lib2to3 $P/test
+rm -f $R/etc/fonts/conf.d/48-guessfamily.conf	# newer than the fontconfig that programs for glibc bring along, which then complain on each line

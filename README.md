@@ -5,9 +5,9 @@ WebAssembly. It runs ordinary x86_64 programs, for the terminal, Wayland, X11, W
 desktop made of HTML. No server, no installation, works from `file://`.
 
 **Try it: <https://metecode67.github.io/vesper-linux/>.** It starts after about 15 MB; the rest of its
-215 MB loads in the background and stays in the browser.
+233 MB loads in the background and stays in the browser.
 
-The single file is not in this repository, because GitHub takes no files of its size (253 MB). *Settings > Save and load > Save as HTML* on that
+The single file is not in this repository, because GitHub takes no files of its size (274 MB). *Settings > Save and load > Save as HTML* on that
 site makes one, or `./build.sh`, the first time in about 25 minutes, see [Building](#building).
 
 **Needs** Chrome, Edge or another Chromium browser from version 137 on, or a Firefox with WebAssembly JSPI (162 has it). Processors without SIMD for WebAssembly
@@ -15,28 +15,33 @@ site makes one, or `./build.sh`, the first time in about 25 minutes, see [Buildi
 
 ## What is in it
 
-- **A desktop** in the page itself: windows that snap, a panel, a searchable menu of programs, terminals, a text editor, a
-  picture viewer, a preview for web servers that run inside, light and dark.
+- **A desktop** in the page itself, simple and in the manner of LXDE: a panel with a start menu, two workspaces and the open windows,
+  windows that snap, terminals, a text editor, a picture viewer, light and dark.
 - **Wayland and X11 programs** open as windows of that desktop, with popups, clipboard, drag and drop, pointer lock and the
   keyboard layout of your computer. There is no screen in a window: each surface of a program is an element of the page.
 - **3D graphics** on the graphics card of your computer: OpenGL 3.3 and OpenGL ES 3 for Linux programs, Direct3D 9 to 11 for Windows programs.
 - **The running machine can be saved**, not only its disk: as a file that goes on in another browser, or asleep in this one, with all programs and
   windows where they were. *Settings > Save and load*, or *Sleep* in the menu.
-- **A file manager** like Thunar: icons or a detailed list, places at the side, tabs, copy, move and link by drag and drop, trash, bulk rename,
+- **A file manager** like PCManFM: icons, thumbnails or a detailed list, places at the side, tabs, copy, move and link by drag and drop, trash, bulk rename,
   properties and permissions, archives, search, "open with", folders that update themselves. Drop files on it to bring them in.
 - **Java**: OpenJDK 25 with `javac`, `jshell` and Swing. `java -jar program.jar`, or a double-click.
 - **Minecraft 1.8.9**, singleplayer without signing in: `minecraft`, or *Play* in the menu. The game is Mojang's and not in here. The first
   start gets it from Mojang's servers, which web pages may read, and you need to have bought it. See [How it works](#how-it-works).
 - **Windows programs**, 32 and 64-bit, through Wine: `wine setup.exe`, `./program.exe`, or a double-click.
+- **WebView2** for those that show web pages: `webview2 install`, or *Software*, gets Microsoft's runtime (295 MB, under Microsoft's licence).
+- **AppImages**: a double-click, `./program.AppImage`, or *Add to the menu* in the file manager.
+- **A web browser**: *Web* shows most sites and the servers that run in the machine. For the others there is Chromium in *Software*. See
+  [A real network](#a-real-network).
 - A shell with the usual tools, vim, nano, mc, tmux, htop, git, curl, strace, Python 3.14 with pip, Lua, QuickJS, SQLite,
   a C compiler (tcc), nasm, binutils.
-- **Software**: a window to look through about 20,000 programs from the Nix binary cache, install, open and remove them; on the command line
-  `vpkg search`, `vpkg install nodejs`, `vpkg run cowsay hello`. All signatures are checked, and graphical programs appear in the menu.
+- **Software**: a window with programs by kind, a search through about 20,000 from the Nix binary cache, their sizes and home pages, updates,
+  your AppImages, and `.apk`, `.exe` and other files to add; on the command line `vpkg search`, `vpkg install nodejs`, `vpkg run cowsay hello`. All signatures are checked, and graphical programs appear in the menu.
   LibreOffice, GIMP, Inkscape, Emacs, SuperTuxKart and many others were tried. Fonts for emoji and for Asian writing are there, too.
 - musl and glibc, with the X11, Wayland, sound and OpenGL libraries that programs from elsewhere expect, so most x86_64 Linux binaries run
   as they are: `chmod +x` and go.
 - **A system monitor** with graphs of processor, memory and network, to end programs that went wrong. Notifications of programs
   (D-Bus, `notify-send`). DOOM with sound, and a framebuffer demo.
+- **Memory and disk grow by themselves** when programs need more, if you leave that to Vesper (*Settings > Machine*); otherwise there is a slider for each.
 - Your changes are kept in the browser: about two seconds after a program wrote them, at once with `sync`, and when you leave
   the tab. *Save as HTML* writes a copy of the page with your machine inside, with the programs that are open if you want.
 
@@ -57,7 +62,7 @@ those are there, and waits only for a piece that is still to come. On the websit
 (`web/system.js`). So the desktop is there after a second or two.
 
 **The kernel is not emulated.** `arch/wasm` is a port of Linux like the ones for x86 or arm64: the scheduler, memory
-management, file systems, network stack and drivers are native WebAssembly. Seven small changes outside `arch/`
+management, file systems, network stack and drivers are native WebAssembly. Eight small changes outside `arch/`
 are in `kernel/generic.patch`. Every task has its own WebAssembly stack (JSPI), so the kernel can switch between them.
 No tool chain links wasm kernels, so `tools/wlink.cc` does.
 
@@ -87,6 +92,19 @@ certificate of the gateway and the windows of the page are saved as well (`web/g
 through `fetch`. For HTTPS the page is a gateway with a certificate authority of its own, made new at every boot, that only
 this machine trusts. It prefers ChaCha20-Poly1305 (`web/chacha.c`), which costs the emulated processor a fraction of AES.
 
+**Another way out** is a relay: a program on your computer that opens TCP and UDP connections for the page, which sends them all through one WebSocket
+(the protocol is Wisp, version 1). Encrypted connections stay encrypted from the program in the machine to the site. *Web* is a window of the page:
+`webd` in the machine loads what it shows with libcurl, keeps the cookies and checks what a site may read from another, and the page shows it in a
+frame without any rights of its own (`web/browser.js`, `distro/src/webd.c`).
+
+**Memory on demand:** the kernel knows of 3 GB from the start but gives out 512 MB, and more when what programs use leaves too little
+(`arch/wasm/mm/grow.c`). What it has not given out was never touched, so the browser has no memory behind it. The disk grows while it is mounted.
+
+**AppImages** are a small program with a file system behind it. `binfmt_misc` hands them to `appimage`, and the kernel mounts that file system where it is,
+without FUSE. Programs built on Chromium are told that there is one processor.
+
+**WebView2** expects DirectComposition, which Wine does not have; `distro/wine/dcomp.cpp` is as much of it as the runtime uses.
+
 **Wine** is Alpine's package without debug symbols and without DLLs that have no use here (`distro/wine/drop`).
 The work was underneath it: a 32-bit mode for the processor with segments, signals and `set_thread_area()`; caches
 that survive the switch between Wine and its server; the kernel's `ntsync`; TLS 1.2 in the gateway, because Windows' own HTTPS
@@ -114,8 +132,12 @@ Sounds may not be read by web pages: they come from the `assets` folder of your 
 ## Limits
 
 - **Network:** a page may only read from sites that allow it (CORS). PyPI, npm, the Nix cache, jsDelivr and raw GitHub files
-  do; many others, and `git clone` from GitHub, do not. Other TCP and UDP (ssh, for example) does not get out at all.
-  A relay changes both, see below.
+  do; many others, and `git clone` from GitHub, do not, and other TCP and UDP (ssh, for example) does not get out at all. No page can change that.
+  With the relay on your computer all of it works, see below.
+- **Web** has no video, and scripts of some sites do not run in it. Chromium shows them all but is slow: on a server's processor with 2.1 GHz it needs about
+  15 seconds to the first simple page and more than 20 for a large one. Firefox ESR (`apk add firefox-esr`) works and takes three times as long.
+- **WebView2** needs 1 GB of memory and 20 to 30 seconds for the first program. Pages in it are drawn by the processor.
+- **AppImages** built on Electron start slowly, too: an editor took 50 seconds. Others are up in a second or two.
 - **Speed:** hot loops run at 400 to 700 million x86 instructions per second on a current desktop, roughly 3 to 20 times slower than
   the processor itself. Programs with windows take one to five seconds to appear, and big ones longer, GIMP over a minute the first time:
   `pip install numpy` about half a minute, the first `go build` about four.
@@ -129,17 +151,23 @@ Sounds may not be read by web pages: they come from the `assets` folder of your 
 - **Windows programs:** no .NET, no video codecs. What does not run under Wine elsewhere does not run here either.
   Wine writes its registry to disk every 30 seconds; `wineserver -k` ends it and saves at once.
 - One processor, no AVX, no 32-bit *Linux* programs, no kernel modules, no KVM.
-- Memory: 1 GB by default, up to 3 GB; disk: 8 GB by default, up to 64 GB. Both have a slider in *Settings > Machine*. The browser may
+- Memory up to 3 GB, disk up to 64 GB, by themselves or with a slider in *Settings > Machine*. The browser may
   allow the page less than that: Firefox gives a site a tenth of the disk, or half of it if you agree when it asks. *Settings > Save and load > Wipe all storage* removes everything Vesper keeps in the browser.
 
 ## A real network
 
+    python3 wisp.py
+
+on your computer, with Windows, macOS or Linux, lets Vesper open connections to every address that this computer reaches. *Settings > Network > Save
+wisp.py* gives you the program (`tools/wisp.py`; it needs Python and nothing else, and no rights of an administrator). Paste the address that it prints there.
+Then `git clone`, `ssh`, all sites in *Web*, Chromium and WebView2 work. The address contains a key: whoever has it can use your connection. The program
+listens only to your own computer unless you say `--listen`, and does not let Vesper into your home network unless you say `--lan`.
+
     sudo python3 tools/relay.py --nat
 
-on a Linux computer gives machines an ordinary network: it hands out addresses, connects them with each other and with
-that computer, and with `--nat` with the rest of the world. Paste the address it prints into *Settings > Network > Relay*.
-The address contains a key; whoever has it is on your network. Whoever runs a relay can see its traffic. A page opened
-from `https://` needs a `wss://` address, so put a TLS proxy in front; from `file://`, `ws://127.0.0.1` works.
+on a Linux computer is the other kind: it gives machines addresses and connects them with each other and with that computer like network cards, and with
+`--nat` with the rest of the world. Paste its address into *Settings > Network*, too. Whoever runs a relay can see its traffic. A page opened
+from `https://` needs a `wss://` address for another computer, so put a TLS proxy in front; `ws://127.0.0.1` works everywhere.
 
 ## Building
 
@@ -147,7 +175,7 @@ from `https://` needs a `wss://` address, so put a TLS proxy in front; from `fil
     cd vesper-linux
     ./build.sh
 
-(`--single-branch` leaves out the 215 MB of the website.) This downloads what is not written here, builds and writes `vesper.html`. It needs Linux on x86_64, about 9 GB of disk and:
+(`--single-branch` leaves out the 233 MB of the website.) This downloads what is not written here, builds and writes `vesper.html`. It needs Linux on x86_64, about 9 GB of disk and:
 clang, lld and llvm 18, g++, make, flex, bison, bc, cmake, ninja, python3, perl, dpkg, ar, curl, xz, patch, openssl and Node.js 24. Wine makes its
 C: drive and Java its image in a chroot, so run it as root or where user namespaces are allowed. `WINE=0` leaves Wine out,
 `JAVA=0` leaves Java out: `WINE=0 JAVA=0 ./build.sh`. `MINECRAFT=0` leaves out the libraries for it.
@@ -164,12 +192,14 @@ checksums in their lists, Alpine's list by its signature; so two builds some wee
 | `./run.sh -m 1024 -i build/initrd.cpio -d build/root.sqfs -a vesper.ram --net 1 --in 'uname -a\npoweroff -f'` | boot in Node |
 | `node tests/desktop.js vesper.html` or a URL | the desktop, the file manager, and Wayland, X11, Windows and Java programs in Chromium; with `OLD=1` as on a processor without SIMD |
 | `node tests/browser.js vesper.html STEP...` | drive the page in Chromium |
+| `node tests/web.js vesper.html`, `node tests/wisp.js` | the web browser with two sites and a server in the machine; the relay |
 | `node tests/statepage.js vesper.html` or a URL | programs of all kinds, saved with the machine, loaded in another browser, put to sleep and woken |
 | `node tests/state.js` | the same without a browser, three times in a row: timers, signals, pipes, stopped jobs, a server |
 | `node tests/gl/run.js vesper.html` | OpenGL on the page's graphics card, compared with Mesa on a real processor |
 | `node tests/disk.js SEED` | the kept disk against a plain array, with a store that fails now and then |
 | `node tests/http.js vesper.html` | check the network gateway against a local web server |
-| `node tests/minecraft.js vesper.html` | gets Minecraft as its launcher does, makes a world, looks around, walks, saves |
+| `node tests/appimage.js vesper.html` | makes small AppImages and runs them |
+| `node tests/minecraft.js vesper.html` | gets Minecraft as its launcher does, makes a world, counts pictures per second, looks around, walks, saves |
 | `tests/win/run.sh`, `tests/java/run.sh` | Windows and Java programs, compared with a real processor |
 | `tests/win/3d.js` | Direct3D and OpenGL under Wine with a new disk, with one from an old version, and without WebGL |
 | `node tests/tls.js` | the gateway's TLS against OpenSSL |
@@ -184,7 +214,7 @@ The tests in Chromium need Playwright.
 
 ## Where the rest comes from
 
-Written for this: `arch/wasm` with the emulator, the linker, the page with its desktop and file manager, the network gateway, init and
+Written for this: `arch/wasm` with the emulator, the linker, the page with its desktop and file manager, the network gateway and the relay, the web browser, init and
 services, `vpkg`, the compositor `dusk`, the graphics card, the mouse pointers, DOOM's video and sound drivers, the build.
 
 Taken from others: the programs in the image are packages of **Alpine Linux** 3.25, **Wine** 11 (LGPL-2.1), **Xwayland** (MIT) and

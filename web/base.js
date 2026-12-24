@@ -23,11 +23,14 @@ const HOME = '/root', DESKTOP = HOME + '/Desktop', TRASH = HOME + '/.local/share
 const pristineHead = document.head.innerHTML, pristineApp = document.getElementById('app').outerHTML;
 
 // ------------------------------------------------------------- settings
-const defaults = { memory: 0, disk: 0, keep: true, relay: '', corsProxy: '', font: 14, fb: '1024x768', cmdline: '', crisp: false, wall: 'dusk', theme: 'dark', keys: 'auto', sharp: false, gpu: true, volume: 100, view: 'icons', hidden: false, sort: 'name', down: false, zoom: 2, tree: true };
+const defaults = { memory: 0, disk: 0, auto: null, keep: true, relay: '', wisp: '', webjs: true, corsProxy: '', font: 14, fb: '1024x768', cmdline: '', crisp: false, wall: 'blue', theme: 'light', look: 0, keys: 'auto', sharp: false, gpu: true, volume: 100, view: 'icons', hidden: false, sort: 'name', down: false, zoom: 2, tree: true };
 let cfg = { ...defaults };
 try { cfg = { ...defaults, ...JSON.parse(localStorage.getItem('vesper') || '{}') }; } catch {}
+if (cfg.look < 4) { cfg.look = 4; cfg.theme = 'light'; if (cfg.wall === 'dusk') cfg.wall = 'blue'; }        // the desktop of version 4: once, then it is up to the settings
 const saveCfg = () => { try { localStorage.setItem('vesper', JSON.stringify(cfg)); } catch {} };
 const autoMB = navigator.deviceMemory && navigator.deviceMemory < 4 ? 512 : 1024, memoryMB = () => cfg.memory || autoMB;
+// Automatic: the machine may have up to MOSTMB, but takes them bit by bit (kernel/arch/wasm/mm/grow.c), and its disk grows when it fills up
+const MOSTMB = !navigator.deviceMemory || navigator.deviceMemory >= 8 ? 3072 : navigator.deviceMemory >= 4 ? 2048 : 1024, STARTMB = 512, automatic = () => cfg.auto ?? !cfg.memory;
 const GIB = 2 ** 30, MAXDISK = 64;        // the device always has that many GB; the file system on it has the size that was asked for
 const gb = m => m < 1024 ? m + ' MB' : (m / 1024).toFixed(m % 1024 ? 2 : 0).replace(/0$/, '') + ' GB';
 

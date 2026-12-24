@@ -56,7 +56,9 @@ struct x86_fast {
 /*
  * A decoded basic block.  Programs that start run through tens of thousands of
  * them, each a few times, and mostly wait for memory while they do.  So what
- * the interpreter needs lies close together, and the rest somewhere else.
+ * the interpreter needs lies close together.  Large programs have more code
+ * than fits into any cache of blocks that is worth its memory, so little is
+ * kept of an instruction: 16 bytes, and all of it only if it is a rare one.
  */
 struct x86_tb {
 	u32 link[2];		/* (struct x86_tb *) where it goes next on the same page: falling through, or by a jump */
@@ -64,20 +66,18 @@ struct x86_tb {
 	u32 fn;			/* compiled code (table index) or 0 */
 	u16 hits;
 	u8 n, flags;
-	u16 bytes;
+	u8 bytes, n_slow;
 	u16 off;		/* offset in page, 4096 more for 32-bit code */
 	u32 next;		/* (struct x86_tb *) same hash bucket of the page */
-	u32 more;		/* (struct x86_tbx *) */
-	struct x86_fast f[];	/* n of them; n = 0: only an entry of a region */
+	u32 page;		/* (const u8 *) where the code is */
+	u32 region, entry;	/* (struct x86_region *) and where in it, with fn */
+	struct x86_fast f[];	/* n of them; n = 0: only an entry of a region.  Then those in full that have no fast form */
 };
-struct x86_tbx {
-	struct x86_region *region;
-	u64 entry;		/* these two are overwritten first when it is thrown away, see x86_defer_free() */
-	struct x86_insn insn[];
-};
+#define TB_REGION(t) ((struct x86_region *)(unsigned long)(t)->region)
+#define TB_SLOW(t) ((struct x86_insn *)&(t)->f[(t)->n])
+#define TB_SIZE(n, slow) (sizeof(struct x86_tb) + (n) * sizeof(struct x86_fast) + (slow) * sizeof(struct x86_insn))
 #define TB_NEXT(t) ((struct x86_tb *)(unsigned long)(t)->next)
-#define TBX(t) ((struct x86_tbx *)(unsigned long)(t)->more)
-struct x86_tb *x86_new_tb(u32 n, u32 off);
+struct x86_tb *x86_new_tb(u32 n, u32 slow, u32 off);
 void x86_ward_tb(struct x86_tb *t);
 #define TBF_NOJIT 1
 #define TBF_TRIED 2
@@ -101,9 +101,11 @@ struct x86_codepage {
 	bool used;		/* since the last time something had to go */
 	u32 writes;		/* next to the code */
 	u32 map[CHUNKS / 32];	/* where instructions are that something was made of */
-	u32 hot[8192 / 32];		/* a block that runs often enough to be translated starts here */
+	u32 hot[4096 / 32];		/* a block that runs often enough to be translated starts here */
 	u32 bucket[CP_BUCKETS];		/* (struct x86_tb *) */
 };
+
+static __always_inline void x86_set_hot(struct x86_codepage *cp, u32 off) { cp->hot[off % 4096 / 32] |= 1u << off % 32; }
 
 /* where the interpreter last saw an indirect call or jump go */
 struct x86_itarget { u64 rip, target; };

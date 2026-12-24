@@ -232,10 +232,11 @@ class Machine {
   resume(state) { this.past = state.now - performance.now(); WebAssembly.promising(this.x.wasm_resume)().catch(this.fail); }
 
   async boot(module, cmdline, initrd) {
+    const start = this.o.startMB && this.o.startMB * 1048576 < this.bytes ? this.o.startMB * 1048576 : 0; if (start) cmdline += ` memstart=${this.o.startMB}M`;       // the kernel holds the rest back
     await this.link(module); const x = this.x, bi = x.wasm_boot_info(), u32 = this.u32;
     u32[bi >> 2] = this.bytes;
     if (initrd) {
-      const at = Math.floor((this.bytes - initrd.length - 4096) / 4096) * 4096;
+      const at = Math.floor(((start || this.bytes) - initrd.length - 4096) / 4096) * 4096;
       this.u8.set(initrd, at);
       u32[(bi >> 2) + 1] = at; u32[(bi >> 2) + 2] = initrd.length;
     }

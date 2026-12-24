@@ -46,6 +46,7 @@ let wantMore = false;
 
 // ---- pictures of windows: every surface has a canvas in the page, which arrives a little later than the first picture
 const pics = new Map();
+let shown = 0;		// pictures that the graphics card has given to windows
 const win = {
   size(id, w, h) {
     let p = pics.get(id);
@@ -58,7 +59,7 @@ const win = {
   put(id, x, y, w, h, b) { const p = pics.get(id); if (p) this.soft(p, id).putImageData(new ImageData(b, w, h), x, y); },
   res(id, res, opaque) {
     const p = pics.get(id); if (!p || !m.gpu) return; if (p.x) { p.x = p.c = null; send({ t: 'picnew', id }); }
-    p.res = { res, opaque }; if (!p.c) return; const b = m.gpu.picture(res, opaque); if (b) { p.b ||= p.c.getContext('bitmaprenderer'); p.b.transferFromImageBitmap(b); }
+    p.res = { res, opaque }; if (!p.c) return; const b = m.gpu.picture(res, opaque); if (b) { shown++; p.b ||= p.c.getContext('bitmaprenderer'); p.b.transferFromImageBitmap(b); }
   },
 };
 
@@ -133,20 +134,21 @@ const handlers = {
     if (store && !d.keep) { for await (const l of store.all()) for (const [i, b] of l) disk.cache.set(i, b); disk.have = new Set(disk.cache.keys()); store.close(); }      // a copy of the disk that another tab has
     await disk.open();
     disks.push(disk);
-    try {
+    for (;;) try {
       m = new Machine({
         unpack: UNPACK && !d.relay ? new Unpacker({ wasm: UNPACK, irq: () => { if (m && m.x && !m.halted) m.irq(IRQ.UNPACK); }, log: s => send({ t: 'log', s }) }) : null,
-        memoryMB: d.memory, disks, console: consoleOut, sound, fb: setupFb, pause: () => { if (outSize) flushOut(); },
+        memoryMB: d.memory, startMB: d.start, disks, console: consoleOut, sound, fb: setupFb, pause: () => { if (outSize) flushOut(); },
         halt: async why => { flushOut(); await disk.finish(); send({ t: 'halt', why }); },
         panic: s => { flushOut(); send({ t: 'panic', s }); },
         crash: e => { flushOut(); send({ t: 'crash', s: String(e && e.stack || e) }); },
         log: s => send({ t: 'log', s }),
         ctl: (b, ch) => send({ t: 'ctl', ch, b }, [b.buffer]), win, gpu: d.gpu ? Gpu.create : null, save: saveState,
       });
-    } catch (e) { send({ t: 'crash', s: `${d.memory} MB of memory could not be allocated: ${e.message}` }); return; }
+      break;
+    } catch (e) { if (d.start && d.memory > 512) { d.memory -= 512; continue; } send({ t: 'crash', s: `${d.memory} MB of memory could not be allocated: ${e.message}` }); return; }
     send({ t: 'gpu', name: m.gpu ? m.gpu.name : '', why: Gpu.why }); if (m.gpu) m.gpu.onreset = () => send({ t: 'gpureset' });
     d.sizes.forEach((s, i) => { if (s) m.sizes[i] = s; });
-    net = m.o.net = new Network({ toGuest: (f, raw) => m.netInput(f, raw), relay: d.relay, corsProxy: d.corsProxy, saved: st && st.dev.net, log: s => send({ t: 'netlog', s }) });
+    net = m.o.net = new Network({ toGuest: (f, raw) => m.netInput(f, raw), relay: d.relay, wisp: d.wisp, corsProxy: d.corsProxy, online: on => send({ t: 'relay', on }), blocked: (host, port) => send({ t: 'blocked', host, port }), saved: st && st.dev.net, log: s => send({ t: 'netlog', s }) });
     const mod = await WebAssembly.compile(await gunzip(d.kernel));
     send({ t: 'compiled' });
     if (st) try { await loadState(st, mod); } catch (e) { send({ t: 'unloadable', why: e.message }); return; } else await m.boot(mod, d.cmdline, d.initrd && await gunzip(d.initrd));
@@ -165,13 +167,14 @@ const handlers = {
   input(d) { m && m.input(d.dev, d.ev); kick(); },
   canvas(d) { screen = d.canvas; if (fb) { screen.width = fb.w; screen.height = fb.h; } ctx = screen.getContext('2d', { alpha: false, desynchronized: true }); prev = null; kick(); },
   show(d) { visible = d.on; prev = null; kick(); },
+  relay(d) { if (net) net.setWisp(d.url); },
   pic(d) {
     const p = pics.get(d.id), old = p && p.x && p.c; if (!p) return;
     p.c = d.canvas; p.x = p.b = null; if (p.res) win.res(d.id, p.res.res, p.res.opaque); else if (old) win.soft(p, d.id).drawImage(old, 0, 0);
   },
   ctl(d) { ctl(d.b, d.ch); if (d.ask) { if (ctlq[0].length < 8) send({ t: 'more' }); else wantMore = true; } },
   // for looking into a machine that hangs: vesper.post({ t: 'diag' }) writes to the console what it waits for
-  diag() { const g = m && m.gpu; send({ t: 'log', s: 'diag ' + JSON.stringify({ doing: m && m.doing, wake: !!(m && m.wake), stats: m && m.stats, pending: m && m.x && m.u32[m.pendingPtr >>> 2], yields: m && m.yields.length, disk: disk && { busy: !!disk.busy, dirty: disk.dirty.size, sending: disk.sending.size, waiting: disk.waiting.length, hold: disk.hold, bad: !!disk.bad, gone: !!disk.gone, ticket: disk.ticket, stored: disk.stored, cache: disk.cache.size, have: disk.have.size }, roms: [...roms.keys()], gpu: g && { waits: g.waits.length, held: g.held.length, timer: !!g.timer, lost: !!g.lost, q: g.q.map(q => q && [q.last, m.dv16(q.avail + 2), m.dv16(q.used + 2)]) } }) }); },
+  diag() { const g = m && m.gpu; send({ t: 'log', s: 'diag ' + JSON.stringify({ doing: m && m.doing, wake: !!(m && m.wake), stats: m && m.stats, pending: m && m.x && m.u32[m.pendingPtr >>> 2], yields: m && m.yields.length, shown, disk: disk && { ...disk.count, busy: !!disk.busy, dirty: disk.dirty.size, sending: disk.sending.size, waiting: disk.waiting.length, hold: disk.hold, bad: !!disk.bad, gone: !!disk.gone, ticket: disk.ticket, stored: disk.stored, cache: disk.cache.size, have: disk.have.size }, roms: [...roms.keys()], gpu: g && { waits: g.waits.length, held: g.held.length, timer: !!g.timer, lost: !!g.lost, q: g.q.map(q => q && [q.last, m.dv16(q.avail + 2), m.dv16(q.used + 2)]) } }) }); },
   save() { if (disk) disk.save(); }, settled() { if (disk) disk.settle(); },
   async freeze() { await disk.freeze(); send({ t: 'frozen', blocks: disk.unstored() }); },
   savestate(d) { asked = d; ctl(enc8('Z')); }, goon() { if (goOn) goOn(); goOn = null; },

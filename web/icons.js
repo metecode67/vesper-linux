@@ -13,6 +13,7 @@ const G = {
   trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6M14 11v6"/>', home: '<path d="M4 11l8-7 8 7M6 9.500V20h12V9.500M10 20v-6h4v6"/>', image: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.500" cy="10" r="1.500"/><path d="M4 17l5-4 3 2.500 4-4.500 5 5"/>',
   play: '<path d="M7 4l13 8-13 8z"/>', branch: '<circle cx="6" cy="6" r="2.500"/><circle cx="6" cy="18" r="2.500"/><circle cx="17" cy="8" r="2.500"/><path d="M6 8.500v7M17 10.500c0 4-6 3-10 5.500"/>', cup: '<path d="M5 9h12v5a6 6 0 0 1-12 0zM17 10h1.500a2.500 2.500 0 0 1 0 5H17M9 3c-1 1.500 1 2 0 3.500M13 3c-1 1.500 1 2 0 3.500"/>',
   screen: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>', window: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/>',
+  newtab: '<path d="M4 6h6l2 2h8v11H4zM12 11v5M9.500 13.500h5"/>', go: '<circle cx="12" cy="12" r="9"/><path d="M8 12h8M12.500 8.500L16 12l-3.500 3.500"/>',
   up: '<path d="M12 19V5M6 11l6-6 6 6"/>', left: '<path d="M19 12H5M11 6l-6 6 6 6"/>', right: '<path d="M5 12h14M13 6l6 6-6 6"/>', reload: '<path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/>', plus: '<path d="M12 5v14M5 12h14"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>',
   search: '<circle cx="11" cy="11" r="6.500"/><path d="M16 16l5 5"/>', list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>', icons: '<rect x="4" y="4" width="6.500" height="6.500" rx="1"/><rect x="13.500" y="4" width="6.500" height="6.500" rx="1"/><rect x="4" y="13.500" width="6.500" height="6.500" rx="1"/><rect x="13.500" y="13.500" width="6.500" height="6.500" rx="1"/>',
   chev: '<path d="M9 5l7 7-7 7"/>', check: '<path d="M5 13l4 4L19 7"/>', min: '<path d="M6 17h12"/>', max: '<rect x="6" y="6" width="12" height="12" rx="1"/>', unmax: '<path d="M9 9V6h9v9h-3"/><rect x="6" y="9" width="9" height="9" rx="1"/>',
@@ -28,7 +29,7 @@ let hueId = 0;
 // a program: a glyph, or one to three letters, on a tile
 const tile = (g, hue = 'ash') => {
   const [a, b] = HUES[hue] || HUES.ash, id = 'h' + ++hueId;
-  return `<svg class="tile" viewBox="0 0 48 48" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs><rect x="3" y="3" width="42" height="42" rx="11" fill="url(#${id})"/>` +
+  return `<svg class="tile" viewBox="0 0 48 48" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient></defs><rect x="3" y="3" width="42" height="42" rx="7" fill="url(#${id})"/>` +
     (G[g] ? `<g transform="translate(12 12)" fill="none" stroke="#fff" stroke-width="1.900" stroke-linecap="round" stroke-linejoin="round">${G[g]}</g>` : `<text x="24" y="${g.length > 2 ? 29 : 31}" text-anchor="middle" font-family="system-ui,sans-serif" font-weight="700" font-size="${[0, 23, 18, 14][g.length] || 11}" fill="#fff">${html(g)}</text>`) + '</svg>';
 };
 const LOGO = '<svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 3l2.300 8.700L27 14l-8.700 2.300L16 25l-2.300-8.700L5 14l8.700-2.300z" fill="#f4b266"/><path d="M4 28.500h24" stroke="#c8696b" stroke-width="2" stroke-linecap="round"/></svg>';

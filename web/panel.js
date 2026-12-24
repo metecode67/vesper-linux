@@ -1,9 +1,10 @@
 // Programs: the menu, the things in the panel, and starting them.
 const APPS = /*@apps*/[];
 let has = {}, extra = [];              // what the machine offers beyond the list above: .desktop files
-const known = APPS.flatMap(([, l]) => l);
+const known = APPS;
 const iconFor = a => a.pic || (a.pic = tile(a.i[0], a.i[1]));
-const GROUPS = { Game: 'Play', Development: 'Work', Office: 'Work', Utility: 'Work', System: 'Work', Network: 'Work', Graphics: 'Work', AudioVideo: 'Work', Wine: 'Windows programs' };
+// the categories of the menu, and what .desktop files call them
+const CATS = [['acc', 'Accessories', 'pen', 'Utility'], ['gfx', 'Graphics', 'image', 'Graphics'], ['net', 'Internet', 'globe', 'Network'], ['office', 'Office', 'page', 'Office'], ['dev', 'Programming', 'chip', 'Development'], ['av', 'Sound & Video', 'note', 'AudioVideo Audio Video'], ['sys', 'System Tools', 'sliders', 'System Settings'], ['game', 'Games', 'bomb', 'Game'], ['win', 'Windows Programs', 'glass', 'Wine']];
 const hueOf = s => { const k = Object.keys(HUES); let h = 0; for (const c of s) h = h * 31 + c.charCodeAt(0) >>> 0; return k[h % (k.length - 2)]; };
 
 async function loadApps() {            // again each time the menu opens: installing something changes it
@@ -15,8 +16,8 @@ async function loadApps() {            // again each time the menu opens: instal
     const old = extra.find(x => x.id === id && x.exec === exec);
     list.push(old || { id, n: name, d: comment, exec, ic, cats: cats.split(';'), mime: mime.split(';').filter(Boolean), wm, hidden: hidden === 'true' || !exec, term: term === 'true', path, i: [name.slice(0, 2), hueOf(name)] });
   }
-  for (const a of list) if (a.ic && a.tried === undefined) { a.tried = true; fs.call('icon', a.ic).then(r => { const svg = r.data[0] === 60 || dec.decode(r.data.subarray(0, 5)) === '<?xml'; a.pic = `<img alt="" src="data:image/${svg ? 'svg+xml' : 'png'};base64,${base64(r.data)}">`; if (startOpen) drawStart(); for (const w of Win.all) if (w.app && !w.madeIcon && appOf(w.app) === a) { const v = dusk.views.get(w.id); if (!v || !v.pic) w.setIcon(a.pic); } }, () => {}); }
-  extra = list; if (startOpen) drawStart();
+  for (const a of list) if (a.ic && a.tried === undefined) { a.tried = true; fs.call('icon', a.ic).then(r => { const svg = r.data[0] === 60 || dec.decode(r.data.subarray(0, 5)) === '<?xml'; a.pic = `<img alt="" src="data:image/${svg ? 'svg+xml' : 'png'};base64,${base64(r.data)}">`; for (const w of Win.all) if (w.app && !w.madeIcon && appOf(w.app) === a) { const v = dusk.views.get(w.id); if (!v || !v.pic) w.setIcon(a.pic); } }, () => {}); }
+  extra = list;
 }
 const execOf = (a, files = []) => { const l = files.map(sh).join(' '); let c = a.exec.replace(/%[fFuU]/, () => l).replace(/%[fFuUdDnNickvm]/g, '').trim(); if (files.length && !/%[fFuU]/.test(a.exec)) c += ' ' + l; return c; };
 const appOf = id => { if (!id) return null; const l = id.toLowerCase(); return extra.find(a => a.id.toLowerCase() === l + '.desktop' || (a.wm && a.wm.toLowerCase() === l)) || extra.find(a => a.id.toLowerCase().endsWith('.' + l + '.desktop')) || null; };
@@ -41,48 +42,48 @@ function runApp(a, files) {
   if (!guestReady) return toast('The system is still starting.');
   if (a.t) newShell(a.t, a.n, a); else if (a.s) { openScreen(); ctl('D', a.s); } else launch(a.g, a.n);
 }
-const BUILTIN = { files: () => openFiles(HOME), terminal: () => newShell(), editor: () => openEditor(), web: () => openPreview(), settings: () => openSettings(), software: () => openSoftware(), monitor: () => openMonitor(), screen: () => openScreen() };
+const BUILTIN = { files: () => openFiles(HOME), terminal: () => newShell(), editor: () => openEditor(), web: () => openWeb(), settings: () => openSettings(), software: () => openSoftware(), monitor: () => openMonitor(), screen: () => openScreen() };
 
 // ------------------------------------------------------------- the menu
-let startOpen = false;
-function startMenu(show = !startOpen) {
-  const old = $('#menu'); if (old) old.remove();
-  startOpen = show; $('#start').setAttribute('aria-expanded', show);
-  if (!show) return;
-  closeMenus();
-  const find = el('input', { type: 'text', id: 'find', placeholder: 'Search programs, or type a command', spellcheck: false, autocomplete: 'off', oninput: () => drawStart() });
-  const m = el('div', { id: 'menu' }, el('div', { class: 'findbox' }, el('span', { html: icon('search') }), find), el('div', { class: 'applist' }),
-    el('div', { class: 'foot' }, el('span', { class: 'ver' }, `Vesper ${VERSION}`), el('button', { class: 'btn', onclick: () => { startMenu(false); fullPage(); }, html: icon('full') + 'Full screen' }), el('button', { class: 'btn', title: 'Keep the programs that are open in this browser, and go on later', onclick: () => { startMenu(false); sleep(); }, html: icon('moon') + 'Sleep' }), el('button', { class: 'btn', onclick: () => { startMenu(false); ctl('B'); }, html: icon('reload') + 'Restart' }), el('button', { class: 'btn', onclick: () => { startMenu(false); ctl('Q'); }, html: icon('power') + 'Shut down' })));
-  m.addEventListener('keydown', e => {
-    const l = [...m.querySelectorAll('.app')], i = l.indexOf(document.activeElement);
-    if (e.key === 'Escape') { startMenu(false); $('#start').focus(); }
-    else if (e.key === 'Enter' && document.activeElement === find) { if (l[0]) l[0].click(); }
-    else if (['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
-      if (document.activeElement === find) { if (e.key !== 'ArrowDown') return; if (l[0]) l[0].focus(); }
-      else { const r = l[i].getBoundingClientRect(), v = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0; let t = null, best = 1e9; if (!v) t = l[i + (e.key === 'ArrowRight' ? 1 : -1)]; else for (const x of l) { const q = x.getBoundingClientRect(), dy = (q.top - r.top) * v; if (dy > 4) { const d = dy * 4 + Math.abs(q.left - r.left); if (d < best) { best = d; t = x; } } } (t || find).focus(); }
-    } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && document.activeElement !== find) { find.focus(); return; } else return;
-    e.preventDefault();
-  });
-  app.append(m); drawStart(); find.focus(); if (guestReady) loadApps();
+const inCategory = (id, names) => [...APPS.filter(a => a.c === id && (!a.if || has[a.if])), ...extra.filter(a => !a.hidden && !known.some(k => k.x === a.id) && (CATS.find(c => a.cats.some(x => c[3].split(' ').includes(x))) || CATS[0])[0] === id)].sort((a, b) => collate(a.n, b.n));
+const asItem = a => ({ label: a.n, icon: iconFor(a), title: a.d, run: () => runApp(a), ctx: a.h ? null : () => [{ label: 'Add to the desktop', icon: 'plus', run: () => pin(a) }] });
+const leaveMenu = () => [{ label: 'Sleep', icon: 'moon', title: 'Keep the programs that are open in this browser, and go on later', run: () => sleep() }, { label: 'Restart', icon: 'reload', run: () => ctl('B') }, { label: 'Shut down', icon: 'power', run: () => ctl('Q') }];
+function startMenu(show = !openMenus.some(m => m.start)) {
+  closeMenus(); if (!show) return; if (guestReady) loadApps(); const r = $('#start').getBoundingClientRect();
+  const m = popup([...CATS.map(([id, n, ic]) => inCategory(id).length ? { label: n, icon: ic, sub: () => inCategory(id).map(asItem) } : null), '-',
+    { label: 'Preferences', icon: 'sliders', sub: () => [['look', 'Desktop', 'image'], ['keys', 'Keyboard', 'keyboard'], ['machine', 'Machine', 'chip'], ['disk', 'Save and load', 'db'], ['net', 'Network', 'globe'], ['about', 'About', 'star']].map(([p, n, ic]) => ({ label: n, icon: ic, run: () => openSettings(p) })) },
+    { label: 'Run…', icon: 'play', key: 'Ctrl+Alt+R', run: runDialog }, '-', { label: 'Full screen', icon: 'full', run: fullPage }, { label: 'Leave', icon: 'power', sub: leaveMenu }], r.left, r.top, 0, { up: r.top, kind: 'start' });
+  m.start = true; $('#start').setAttribute('aria-expanded', true); m.done = () => $('#start').setAttribute('aria-expanded', false); const f = $('.mi', m); if (f) f.focus();
 }
-function drawStart() {
-  const box = $('#menu .applist'), q = $('#find').value.trim().toLowerCase(); if (!box) return;
-  const btn = a => el('button', { class: 'app', title: a.d || a.n, onclick: () => { startMenu(false); runApp(a); }, oncontextmenu: e => { e.preventDefault(); popup([{ label: 'Open', run: () => { startMenu(false); runApp(a); } }, a.h ? null : { label: 'Add to the desktop', icon: 'plus', run: () => pin(a) }], e.clientX, e.clientY); }, html: iconFor(a) }, el('span', {}, a.n, el('small', {}, a.d || '')));
-  const groups = APPS.map(([g, l]) => [g, l.filter(a => !a.if || has[a.if])]), more = new Map();
-  for (const a of extra) { if (a.hidden || known.some(k => k.x === a.id)) continue; const g = a.cats.map(c => GROUPS[c]).find(Boolean) || 'Work', t = groups.find(x => x[0] === g); more.set(a, 1); t[1].push(a); }
-  const st = box.scrollTop;
-  if (q) {
-    const rank = a => { const n = a.n.toLowerCase(); return n.startsWith(q) ? 0 : n.includes(q) ? 1 : (a.d || '').toLowerCase().includes(q) || (a.t || a.g || a.exec || '').toLowerCase().includes(q) ? 2 : 9; };
-    const l = groups.flatMap(g => g[1]).map(a => [rank(a), a]).filter(x => x[0] < 9).sort((a, b) => a[0] - b[0]).map(x => x[1]), cmd = $('#find').value.trim();
-    box.replaceChildren(el('div', { class: 'apps' }, l.map(btn), el('button', { class: 'app', onclick: () => { startMenu(false); newShell(cmd + '; exec bash', cmd.split(' ')[0]); }, html: tile('terminal', 'ink') }, el('span', {}, 'Run “' + cmd + '”', el('small', {}, 'in a terminal')))));
-  } else box.replaceChildren(...groups.filter(g => g[1].length).flatMap(([g, l]) => [el('h3', {}, g), el('div', { class: 'apps' }, l.map(btn))]));
-  box.scrollTop = st;
+// one line: the name of a program, or a command
+function runDialog() {
+  const list = el('div', { class: 'runlist' }), inp = el('input', { type: 'text', spellcheck: false, autocomplete: 'off', autofocus: true, placeholder: 'A program or a command', oninput: () => draw() }), term = el('input', { type: 'checkbox' }); let l = [];
+  const all = () => [...APPS.filter(a => !a.if || has[a.if]), ...extra.filter(a => !a.hidden && !known.some(k => k.x === a.id))], cmd = () => { const c = inp.value.trim(); if (!c) return; w.destroy(); if (term.checked) newShell(c + '; exec bash', c.split(' ')[0]); else launch(c, c.split(' ')[0]); };
+  const draw = () => { const q = inp.value.trim().toLowerCase(), rank = a => { const n = a.n.toLowerCase(); return n.startsWith(q) ? 0 : n.includes(q) ? 1 : (a.d || '').toLowerCase().includes(q) || (a.t || a.g || a.exec || '').toLowerCase().includes(q) ? 2 : 9; }; l = q ? all().map(a => [rank(a), a]).filter(x => x[0] < 9).sort((a, b) => a[0] - b[0]).slice(0, 6).map(x => x[1]) : []; list.replaceChildren(...l.map(a => el('button', { class: 'mi', type: 'button', onclick: () => { w.destroy(); runApp(a); } }, el('span', { class: 'mic', html: iconFor(a) }), el('span', { class: 'ml' }, a.n), el('kbd', {}, a.d || '')))); };
+  const box = el('form', { class: 'ask run', onsubmit: e => { e.preventDefault(); const q = inp.value.trim().toLowerCase(), a = l[0]; if (a && a.n.toLowerCase().startsWith(q)) { w.destroy(); runApp(a); } else cmd(); } }, inp, list, el('label', { class: 'check' }, term, el('span', {}, 'Run in a terminal')), el('div', { class: 'btns end' }, el('button', { class: 'btn', type: 'button', onclick: () => w.destroy() }, 'Cancel'), el('button', { class: 'btn main', type: 'submit' }, 'Run')));
+  const w = new Win({ title: 'Run', icon: tile('play', 'ash'), w: 420, h: 330, resizable: false, class: 'dialog', content: box }); if (guestReady) loadApps(); return w;
 }
 const pin = a => fs.call('new', `${DESKTOP}/${a.n.replace(/\//g, '-')}.desktop`, `[Desktop Entry]\nType=Application\nName=${a.n}\nComment=${a.d || ''}\nExec=${a.exec || a.t || a.g || 'onscreen ' + a.s}\nIcon=${a.ic || ''}\nTerminal=${!!(a.t || a.term)}\n`).then(() => toast(`${a.n} is on the desktop`), e => toast(e.message, true));
 
 function fullPage() {
   if (document.fullscreenElement) { document.exitFullscreen(); return; }
   document.documentElement.requestFullscreen().then(() => { if (navigator.keyboard && navigator.keyboard.lock) navigator.keyboard.lock().catch(() => {}); }, () => toast('The browser did not allow full screen.', true));
+}
+
+// ------------------------------------------------------------- the left end of the panel: programs to start, and the workspaces
+$('#launch').append(...[['Files', 'folder', () => openFiles(HOME)], ['Web', 'globe', () => openWeb()], ['Terminal', 'terminal', () => newShell()], ['Show the desktop', 'screen', () => showDesktop()]].map(([n, ic, f]) => el('button', { class: 'pb', title: n, 'aria-label': n, onclick: f, html: ic === 'folder' ? folderIcon() : tile(ic, { globe: 'blue', terminal: 'ink', screen: 'ash' }[ic]) })));
+let hiddenByButton = [];
+function showDesktop() {
+  const l = [...Win.all].filter(w => !w.minimized && !w.quiet && w.desk === Win.desk && w.root.isConnected);
+  if (l.length) { hiddenByButton = l; for (const w of l) { w.minimized = true; w.root.classList.add('gone'); if (w.onshow) w.onshow(false); } Win.none(); space.focus({ preventScroll: true }); drawPager(); } else { for (const w of hiddenByButton) if (!w.gone && w.minimized) w.minimize(false); hiddenByButton = []; }
+}
+const pager = $('#pager'); pager.append(...[0, 1].map(n => el('button', { class: 'desk', title: `Workspace ${n + 1}`, 'aria-label': `Workspace ${n + 1}`, onclick: () => Win.goto(n) })));
+pager.addEventListener('wheel', e => Win.goto(e.deltaY > 0 ? 1 : 0), { passive: true });
+let pagerDue = 0;
+function drawPager() {
+  pagerDue ||= requestAnimationFrame(() => {
+    pagerDue = 0; const a = area(); [...pager.children].forEach((d, n) => { d.classList.toggle('on', n === Win.desk); d.replaceChildren(...[...Win.all].filter(w => w.desk === n && !w.minimized && !w.quiet && w.x !== null && w.root.isConnected).sort((x, y) => x.root.style.zIndex - y.root.style.zIndex).map(w => el('i', { class: w === Win.active ? 'on' : '', style: `left:${clamp(w.x / a.w, 0, .9) * 100}%;top:${clamp((w.y - w.frame) / a.h, 0, .9) * 100}%;width:${Math.min(1, w.w / a.w) * 100}%;height:${Math.min(1, (w.h + w.frame) / a.h) * 100}%` }))); });
+  });
 }
 
 // ------------------------------------------------------------- the right end of the panel
@@ -107,7 +108,7 @@ tick(); setVolume();
 function panelBox(e, ...kids) {
   closeMenus(); const r = e.currentTarget.getBoundingClientRect(), m = el('div', { class: 'menu box', tabIndex: -1 }, kids);
   m.addEventListener('keydown', ev => { if (ev.key === 'Escape') closeMenus(); }); $('#layer').append(m); openMenus.push(m);
-  m.style.left = clamp(r.right - m.offsetWidth, 6, innerWidth) + 'px'; m.style.top = r.top - m.offsetHeight - 8 + 'px'; return m;
+  m.style.left = clamp(r.right - m.offsetWidth, 6, innerWidth) + 'px'; m.style.top = r.top - m.offsetHeight - 3 + 'px'; return m;
 }
 function volume(e) {
   const out = el('output', {}, cfg.volume + '%');
@@ -126,7 +127,7 @@ function calendar(e) {
 }
 addEventListener('keydown', e => {      // for the desktop itself
   if (e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey) {
-    const f = { KeyT: () => newShell(), KeyF: () => openFiles(HOME), Escape: () => startMenu(), ArrowLeft: () => Win.active && Win.active.setState('left'), ArrowRight: () => Win.active && Win.active.setState('right'), ArrowUp: () => Win.active && Win.active.maximize(true), ArrowDown: () => Win.active && (Win.active.state === 'normal' ? Win.active.minimize(true) : Win.active.setState('normal')), Tab: () => { const l = [...Win.all].filter(w => !w.quiet).sort((a, b) => a.root.style.zIndex - b.root.style.zIndex); if (l[0]) l[0].focus(); } }[e.code];
+    const f = { KeyT: () => newShell(), KeyF: () => openFiles(HOME), KeyR: () => runDialog(), Escape: () => startMenu(), KeyD: () => showDesktop(), ArrowLeft: () => Win.active && Win.active.setState('left'), ArrowRight: () => Win.active && Win.active.setState('right'), ArrowUp: () => Win.active && Win.active.maximize(true), ArrowDown: () => Win.active && (Win.active.state === 'normal' ? Win.active.minimize(true) : Win.active.setState('normal')), Tab: () => { const l = [...Win.all].filter(w => !w.quiet).sort((a, b) => a.root.style.zIndex - b.root.style.zIndex); if (l[0]) l[0].focus(); } }[e.code];
     if (f) { e.preventDefault(); e.stopImmediatePropagation(); f(); }
   }
 }, true);

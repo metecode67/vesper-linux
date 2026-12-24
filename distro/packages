@@ -8,6 +8,7 @@ PACKAGES="
  alsa-lib alsa-utils mpg123
  figlet sl cmatrix nethack
  dbus
+ 7zip
  mesa-utils vulkan-loader xwayland wayland-libs-server libxkbcommon xcb-util-wm xkeyboard-config xprop xset xrdb xterm foot xclock xeyes dillo font-dejavu
 "
 WINE_LIBS="libxcursor libxcomposite libxxf86vm gnutls"

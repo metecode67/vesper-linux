@@ -7,7 +7,7 @@ for (let i = 0; i < a.length; i++) { const k = a[i].replace(/^-+/, ''); if (k ==
 const t0 = performance.now();
 let out = '';
 const m = new Machine({ simd: !process.env.NOSIMD,
-  memoryMB: +opt.m,
+  memoryMB: +opt.m, startMB: +(process.env.START || 0),
   disks: disks.map(f => { const d = fs.readFileSync(f); return { size: d.length, readonly: true, rw(w, o, b) { if (w) return false; b.set(d.subarray(o, o + b.length)); return true; } }; }),
   console: (port, b) => { process.stdout.write(b); out += Buffer.from(b).toString('latin1'); if (opt.until && out.includes(opt.until)) done(0); },
   halt: why => { done(0, 'halt ' + why); },

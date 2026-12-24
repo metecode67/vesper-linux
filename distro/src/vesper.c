@@ -15,6 +15,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/ioctl.h>
 #include <linux/kd.h>
 #include <linux/random.h>
 #include <linux/reboot.h>
@@ -31,6 +32,7 @@
 #include <sys/reboot.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
 #include <sys/sysinfo.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -157,6 +159,7 @@ static int run_ro(char *const argv[])		/* a program of the system image, before 
  * vesper.disk=MIB: the file system gets this size.  The page keeps nothing of
  * what is written until the machine is up, so this may be cut off anywhere.
  */
+#define DISKFD 9
 static void fit_disk(void)
 {
 	static const char *const need[] = { "/dev", "/proc", "/sys" };
@@ -224,6 +227,11 @@ static int stage1(void)
 			disk = true;
 		else
 			complain("The disk cannot be used, changes go to memory");
+		/* the overlay will hide it, but it has to be reached to make it larger: vesperd opens it by way of this process */
+		if (disk && (fd = open("/rw", O_RDONLY | O_DIRECTORY)) >= 0 && fd != DISKFD) {
+			dup2(fd, DISKFD);
+			close(fd);
+		}
 	}
 	if (!disk)
 		mount("tmpfs", "/rw", "tmpfs", 0, "mode=0755,size=75%");
@@ -427,6 +435,7 @@ static int init_main(int argc, char **argv)
 	int sock, i;
 	char *h;
 
+	fcntl(DISKFD, F_SETFD, FD_CLOEXEC);
 	umask(022);
 	setenv("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", 1);
 	mount("devtmpfs", "/dev", "devtmpfs", MS_NOSUID | MS_REMOUNT, "mode=0755");
@@ -805,6 +814,23 @@ static void time_zone(const char *tz)
 	put("/etc/timezone", p);
 }
 
+#define DISKPATH "/proc/1/fd/9"
+/* While it is in use the file system gets larger: when the page sees that it fills up, and the browser has room. */
+static void grow_disk(unsigned gib)
+{
+	int fd = open(DISKPATH, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	struct statfs f;
+
+	if (fd >= 0 && !fstatfs(fd, &f)) {
+		__u64 blocks = ((__u64)gib << 30) / f.f_bsize;
+
+		if (ioctl(fd, _IOW('f', 16, __u64), &blocks))		/* EXT4_IOC_RESIZE_FS */
+			perror("growing the disk");
+	}
+	if (fd >= 0)
+		close(fd);
+}
+static void status(void);
 static void message(char *m, size_t n)
 {
 	unsigned char id = n > 1 ? m[1] : 0;
@@ -910,18 +936,31 @@ static void message(char *m, size_t n)
 			_exit(0);
 		}
 		break;
+	case 'K':
+		if (!fork()) {
+			grow_disk(atoi(m + 1));
+			status();
+			_exit(0);
+		}
+		break;
 	case 'Q': kill(1, SIGUSR2); break;
 	case 'B': kill(1, SIGTERM); break;
 	}
 }
 static void status(void)
 {
-	char *m = slurp("/proc/meminfo", NULL), *a, b[64];
+	char *m = slurp("/proc/meminfo", NULL), *a, b[128];
+	struct statfs f = { 0 };
+	int fd = open(DISKPATH, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 
 	if (!m)
 		return;
 	a = strstr(m, "MemAvailable:");
-	snprintf(b, sizeof(b), "%ld %ld", atol(m + 9), a ? atol(a + 13) : 0);
+	if (fd >= 0) {
+		fstatfs(fd, &f);
+		close(fd);
+	}
+	snprintf(b, sizeof(b), "%ld %ld %llu %llu", atol(m + 9), a ? atol(a + 13) : 0, (unsigned long long)f.f_bavail * f.f_bsize >> 20, (unsigned long long)f.f_blocks * f.f_bsize >> 20);
 	tell('s', b, strlen(b), NULL, 0);
 	free(m);
 }

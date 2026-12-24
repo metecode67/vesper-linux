@@ -48,6 +48,16 @@ static int __init jit_setup(char *s)
 }
 __setup("jit=", jit_setup);
 
+/* codepages=N: remember the code of that many pages, see x86_max_code_pages */
+static int __init codepages_setup(char *s)
+{
+	extern unsigned long x86_max_code_pages;
+
+	x86_max_code_pages = simple_strtoul(s, NULL, 0);
+	return 1;
+}
+__setup("codepages=", codepages_setup);
+
 /* Pages of the same file are at the same distance in every process. */
 bool x86_same_image(u32 a, u32 b)
 {

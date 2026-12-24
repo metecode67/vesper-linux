@@ -24,8 +24,12 @@ page "Get more software" <<'T'
 
 "Software" in the menu does the same with the mouse.
 
-`pip install` and npm work, too. Programs can fetch from every site that
-lets web pages read it. A relay (Settings, Network) removes that limit.
+`pip install` and npm work, too. An AppImage needs no installation: drop it
+on the page and double-click it.
+
+Programs can fetch from every site that lets web pages read it. For all
+others, `git clone` and `ssh`, start the small program on your computer that
+Settings, Network gives you.
 T
 next
 page "Windows programs" <<'T'

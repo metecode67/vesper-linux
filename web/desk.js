@@ -4,7 +4,7 @@ document.documentElement.dataset.look = cfg.theme;
 app.replaceChildren(
   el('div', { id: 'space', tabIndex: -1 }, el('div', { id: 'wall' }), el('div', { id: 'icons' }), el('div', { id: 'windows' }), el('div', { id: 'free' }), el('div', { id: 'snap', hidden: true }), el('div', { id: 'toasts', 'aria-live': 'polite' })),
   el('nav', { id: 'panel', 'aria-label': 'Panel' },
-    el('button', { id: 'start', class: 'pb', title: 'Programs', 'aria-expanded': 'false', onclick: () => startMenu(), html: LOGO }),
+    el('button', { id: 'start', class: 'pb', title: 'Programs', 'aria-expanded': 'false', onclick: () => startMenu(), html: LOGO }), el('div', { id: 'launch' }), el('div', { id: 'pager' }),
     el('div', { id: 'tasks', role: 'toolbar', 'aria-label': 'Windows' }), el('div', { id: 'tray' })),
   el('div', { id: 'layer' }), el('div', { id: 'cover', hidden: true }), el('div', { id: 'drop', hidden: true }, 'Drop files to put them into the machine'));
 const space = $('#space');
@@ -30,7 +30,12 @@ function notified([id, program, title, text, urgency, ms, image, ...acts]) {
 }
 const slider = (label, min, max, step, value, show, set, note) => {
   const out = el('output', {}, show(value)), i = el('input', { type: 'range', min, max, step, value, 'aria-label': label, oninput: () => { out.textContent = show(+i.value); set(+i.value); fill(); } }), fill = () => i.style.setProperty('--at', `${(i.value - min) / (max - min) * 100}%`); fill();
-  return el('label', { class: 'slide' }, el('span', {}, label), out, i, note ? el('small', {}, note) : null);
+  const l = el('label', { class: 'slide' }, el('span', {}, label), out, i, note ? el('small', {}, note) : null); l.input = i; return l;
+};
+// locks the sliders for memory and storage: the machine then takes what it needs
+const autoSwitch = (sliders, then) => {
+  const lock = () => { for (const s of sliders) { s.classList.toggle('locked', automatic()); if (s.input) s.input.disabled = automatic(); } }; lock();
+  return el('label', { class: 'check auto' }, el('input', { type: 'checkbox', role: 'switch', checked: automatic(), onchange: e => { cfg.auto = e.target.checked; saveCfg(); lock(); if (then) then(); } }), el('span', {}, 'Memory and storage as needed', el('small', {}, `Starts with ${gb(STARTMB)} of memory and takes up to ${gb(MOSTMB)} when programs need it. The disk grows by itself, up to ${MAXDISK} GB if the browser allows it.`)));
 };
 const cover = (title, text, actions, pre) => {
   const c = $('#cover');
@@ -39,13 +44,20 @@ const cover = (title, text, actions, pre) => {
 };
 
 // ------------------------------------------------------------- windows
-const TITLE = 32;
+const TITLE = 24;
 class Win {
+  static desk = 0;                     // the workspace that is shown
+  static goto(n) {
+    if (n === Win.desk) return; Win.desk = n;
+    for (const w of Win.all) { const away = w.desk !== n; w.root.classList.toggle('away', away); w.task.hidden = away; if (w.onshow && !w.minimized) w.onshow(!away); }
+    if (!Win.active || Win.active.desk !== n) { Win.none(); Win.next(); } drawPager();
+  }
+  send(n) { for (const w of Win.all) if (w === this || w.parent === this) { w.desk = n; w.root.classList.toggle('away', n !== Win.desk); w.task.hidden = n !== Win.desk; if (w.onshow && !w.minimized) w.onshow(n === Win.desk); } if (n !== Win.desk && Win.active === this) { Win.none(); Win.next(this); } drawPager(); }
   static all = new Set(); static active = null; static z = 10; static cascade = 0;
   // x, y, w, h are the inside of the window, in #space; the title bar sits on top of it
   constructor(o) {
     Object.assign(this, { x: null, y: null, w: 720, h: 460, min: [220, 120], max: [0, 0], title: '', icon: tile('window'), bare: false, quiet: false, resizable: true, state: 'normal', minimized: false }, o);
-    this.name = el('span', { class: 'name' });
+    this.desk = this.parent ? this.parent.desk : Win.desk; this.name = el('span', { class: 'name' });
     this.bar = el('header', { class: 'bar' }, this.pic = el('span', { class: 'pic', html: this.icon }), this.name,
       this.btn('min', 'Minimize', () => this.minimize(true)), this.btn('max', 'Maximize', () => this.maximize(this.state !== 'max')), this.btn('x', 'Close', () => this.close()));
     this.body = el('div', { class: 'body' });
@@ -93,8 +105,8 @@ class Win {
     const s = this.root.style, t = this.frame;
     s.left = this.x + 'px'; s.top = this.y - t + 'px'; s.width = this.w + 'px'; s.height = this.h + t + 'px';
     this.root.classList.toggle('maxed', this.state === 'max' || this.state === 'full'); this.root.classList.toggle('full', this.state === 'full'); this.root.classList.toggle('tiled', this.state === 'left' || this.state === 'right');
-    app.classList.toggle('has-full', [...Win.all].some(w => w.state === 'full' && !w.minimized));
-    if (!quiet && this.onplace) this.onplace();
+    app.classList.toggle('has-full', [...Win.all].some(w => w.state === 'full' && !w.minimized && w.desk === Win.desk));
+    if (!quiet && this.onplace) this.onplace(); drawPager();
   }
   setTitle(t) { this.title = t; this.name.textContent = t; this.root.setAttribute('aria-label', t || 'Window'); this.drawTask(); }
   setIcon(svg) { this.icon = svg; this.pic.innerHTML = svg; this.drawTask(); }
@@ -102,6 +114,7 @@ class Win {
   setResizable(r) { this.resizable = r; this.root.classList.toggle('fixed', !r); }
   drawTask() { this.task.innerHTML = this.icon; this.task.append(el('span', {}, this.title || 'Window')); this.task.title = this.title; }
   focus() {
+    if (this.desk !== Win.desk) Win.goto(this.desk);
     if (this.minimized) { this.minimized = false; this.root.classList.remove('gone'); if (this.onshow) this.onshow(true); }
     const old = Win.active;
     // the windows a window belongs to come along, and its dialogs stay on top
@@ -119,7 +132,7 @@ class Win {
   static none() { const w = Win.active; if (!w) return; Win.active = null; w.root.classList.remove('active'); w.task.classList.remove('on'); if (w.onblur) w.onblur(); }
   static next(but) {
     let best = null;
-    for (const w of Win.all) if (w !== but && !w.minimized && w.root.isConnected && !w.quiet && (!best || +w.root.style.zIndex > +best.root.style.zIndex)) best = w;
+    for (const w of Win.all) if (w !== but && !w.minimized && w.desk === Win.desk && w.root.isConnected && !w.quiet && (!best || +w.root.style.zIndex > +best.root.style.zIndex)) best = w;
     if (best) best.focus(); else { Win.none(); space.focus({ preventScroll: true }); }
   }
   minimize(on) {
@@ -151,7 +164,7 @@ class Win {
     if (!Win.all.delete(this)) return;
     for (const w of [...Win.all]) if (w.parent === this) { w.parent = null; if (w.modal) w.destroy(); }
     this.gone = true; this.root.remove(); this.task.remove(); this.apply(true);
-    if (this.ondestroy) this.ondestroy();
+    if (this.ondestroy) this.ondestroy(); drawPager();
     if (Win.active === this) { Win.active = null; if (this.parent && !this.parent.gone) this.parent.focus(); else Win.next(this); }
   }
   menu(x, y) {
@@ -160,7 +173,7 @@ class Win {
       this.resizable && { label: this.state === 'max' ? 'Restore size' : 'Maximize', run: () => { this.focus(); this.maximize(this.state !== 'max'); } },
       this.resizable && { label: 'Left half', run: () => { this.focus(); this.setState('left'); } }, this.resizable && { label: 'Right half', run: () => { this.focus(); this.setState('right'); } },
       { label: 'Full screen', run: () => { this.focus(); this.fullscreen(this.state !== 'full'); } },
-      { label: 'On top', check: !!this.above, run: () => { this.above = !this.above; this.focus(); } },
+      { label: `To workspace ${2 - this.desk}`, run: () => this.send(1 - this.desk) }, { label: 'On top', check: !!this.above, run: () => { this.above = !this.above; this.focus(); } },
       ...(this.more ? ['-', ...this.more()] : []), '-', { label: 'Close', icon: 'x', run: () => this.close() }], x, y);
   }
   // ---- moving and sizing with the pointer
@@ -222,12 +235,12 @@ const closeMenus = (from = 0) => { for (const m of openMenus.splice(from)) { m.r
 // items: { label, icon, key, run, off, check, sub, danger } or '-'
 function popup(items, x, y, depth = 0, opts = {}) {
   closeMenus(depth);
-  const m = el('div', { class: 'menu', role: 'menu', tabIndex: -1 }), back = depth ? null : document.activeElement;
+  const m = el('div', { class: 'menu ' + (opts.kind || ''), role: 'menu', tabIndex: -1 }), back = depth ? null : document.activeElement;
   items = items.filter(Boolean).filter((it, i, a) => it !== '-' || (i && a[i - 1] !== '-' && i < a.length - 1));
   for (const it of items) {
     if (it === '-') { m.append(el('hr')); continue; }
     const go = () => { if (it.off) return; if (it.sub) { const r = b.getBoundingClientRect(); popup(it.sub(), r.right - 4, r.top - 5, depth + 1, { left: r.left + 4 }); const f = $('.mi', openMenus[depth + 1]); if (f) f.focus(); return; } closeMenus(); it.run(); };
-    const b = el('button', { class: 'mi' + (it.danger ? ' danger' : ''), role: 'menuitem', disabled: !!it.off, onclick: go, onpointerenter: () => { b.focus({ preventScroll: true }); if (openMenus.length > depth + 1 && !it.sub) closeMenus(depth + 1); else if (it.sub && !it.off && openMenus.length <= depth + 1) go(); } },
+    const b = el('button', { class: 'mi' + (it.danger ? ' danger' : ''), role: 'menuitem', title: it.title || '', disabled: !!it.off, onclick: go, oncontextmenu: e => { e.preventDefault(); if (it.ctx) popup(it.ctx(), e.clientX, e.clientY, depth + 1); }, onpointerenter: () => { b.focus({ preventScroll: true }); if (openMenus.length > depth + 1 && !it.sub) closeMenus(depth + 1); else if (it.sub && !it.off && openMenus.length <= depth + 1) go(); } },
       el('span', { class: 'mic', html: it.check ? icon('check') : it.icon ? (it.icon[0] === '<' ? it.icon : icon(it.icon)) : '' }), el('span', { class: 'ml' }, it.label), it.key ? el('kbd', {}, it.key) : null, it.sub ? el('span', { class: 'mic', html: icon('chev') }) : null);
     m.append(b);
   }
@@ -245,7 +258,7 @@ function popup(items, x, y, depth = 0, opts = {}) {
   if (!depth) m.focus({ preventScroll: true });
   return m;
 }
-addEventListener('pointerdown', e => { if (openMenus.length && !e.target.closest('.menu')) closeMenus(); if (startOpen && !e.target.closest('#menu, #start')) startMenu(false); }, true);
+addEventListener('pointerdown', e => { if (openMenus.length && !e.target.closest('.menu, #start')) closeMenus(); }, true);
 addEventListener('blur', () => { if (!document.hasFocus()) closeMenus(); });
 
 // ------------------------------------------------------------- dialogs
@@ -263,7 +276,7 @@ function ask({ title, text, fields = [], buttons = ['Cancel', 'OK'], parent = Wi
     }
     box.append(el('div', { class: 'btns end' }, buttons.map((b, i) => el('button', { class: 'btn' + (i === buttons.length - 1 ? danger ? ' danger' : ' main' : ''), type: i === buttons.length - 1 ? 'submit' : 'button', onclick: i === buttons.length - 1 ? undefined : () => finish(b) }, b))));
     const w = new Win({ title, w: Math.min(420, area().w - 20), h: 60, content: box, parent, modal: true, resizable: false, quiet: true, class: 'dialog', icon: ic || (parent ? parent.icon : tile('info')), hidden: true, onclose: () => { finish(buttons[0]); return false; }, onfocus: () => {} });
-    document.body.append(w.root); w.h = box.offsetHeight + 2; w.root.remove(); w.show();
+    document.body.append(w.root); w.root.style.width = w.w + 'px'; w.h = box.offsetHeight + 2; w.root.remove(); w.show();
     w.root.addEventListener('keydown', e => { if (e.key === 'Escape') { finish(buttons[0]); e.stopPropagation(); } });
     const first = Object.values(inputs)[0] || $('.btns .btn:last-child', box); first.focus();
     if (first.select) { first.select(); if (select && first.value) first.setSelectionRange(0, select); }
@@ -277,6 +290,7 @@ const stars = n => { let s = '', r = 7; const next = () => (r = r * 16807 % 2147
 const scene = (stops, h, extra = '') => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMax slice"><defs><linearGradient id="s" x1="0" y1="0" x2="0" y2="1">${stops.map(([o, c]) => `<stop offset="${o}" stop-color="${c}"/>`).join('')}</linearGradient><radialGradient id="g"><stop offset="0" stop-color="#ffe2b0" stop-opacity=".9"/><stop offset=".25" stop-color="#f4b266" stop-opacity=".35"/><stop offset="1" stop-color="#f4b266" stop-opacity="0"/></radialGradient></defs><rect width="1600" height="1000" fill="url(#s)"/>${extra}${h}</svg>`;
 const evening = '<circle cx="1130" cy="330" r="130" fill="url(#g)"/><path d="M1130 296l6.500 27.500L1164 330l-27.500 6.500L1130 364l-6.500-27.500L1096 330l27.500-6.500z" fill="#fff3dc"/>';
 const WALLS = {
+  blue: ['Blue', () => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice"><defs><linearGradient id="s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#23456e"/><stop offset=".55" stop-color="#4a7aa8"/><stop offset="1" stop-color="#8fb4d4"/></linearGradient></defs><rect width="1600" height="1000" fill="url(#s)"/><path d="M800 330l30 125L955 485l-125 30L800 640l-30-125L645 485l125-30z" fill="#fff" opacity=".16"/><path d="M560 700h480" stroke="#fff" stroke-width="5" stroke-linecap="round" opacity=".16"/></svg>`],
   dusk: ['Dusk', () => scene([[0, '#141a2c'], [.38, '#3a2f4e'], [.6, '#8a4d5e'], [.74, '#d58a5f'], [.8, '#f0b878']], hills('#4b3249', '#2c2236', '#171624'), stars(70) + evening)],
   night: ['Night', () => scene([[0, '#070a12'], [.55, '#121a2c'], [.8, '#24324a']], hills('#141c2b', '#0e1420', '#090d15'), stars(170) + evening)],
   dawn: ['Dawn', () => scene([[0, '#7fa7c9'], [.45, '#c9d3da'], [.7, '#f2d5b8'], [.8, '#f6c39a']], hills('#8fa3a8', '#6a8285', '#4a6265'), '')],
@@ -285,7 +299,7 @@ const WALLS = {
 };
 function wallpaper() {
   const w = $('#wall'); let img = null; try { img = cfg.wall === 'own' && localStorage.getItem('vesper-wall'); } catch {}
-  const s = !img && (WALLS[cfg.wall] || WALLS.dusk)[1]();
+  const s = !img && (WALLS[cfg.wall] || WALLS.blue)[1]();
   w.style.backgroundImage = img ? `url("${img}")` : 'none'; w.innerHTML = s || '';
 }
 wallpaper();

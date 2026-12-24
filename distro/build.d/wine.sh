@@ -29,6 +29,13 @@ if [ "${WINE:-1}" != 0 ]; then
   for l in user32 kernel32; do llvm-dlltool$X -m i386:x86-64 -d $K/$l.def -l $K/lib$l.a; done
   clang$X --target=x86_64-pc-windows-gnu -Oz -ffreestanding -fno-stack-protector -mno-stack-arg-probe -c distro/wine/keep.c -o $K/keep.o
   ld.lld$X -m i386pep --subsystem windows -e start -s -o $R/usr/lib/vesper/keep.exe $K/keep.o -L$K -luser32 -lkernel32
+  # dcomp.dll, for WebView2 (distro/files/usr/bin/webview2)
+  H=build/winehdr/usr/include/wine
+  printf 'LIBRARY user32.dll\nEXPORTS\nGetDC\nReleaseDC\nGetWindowLongW\nSetWindowLongW\n' > $K/u.def; printf 'LIBRARY gdi32.dll\nEXPORTS\nGdiFlush\nGetPixel\nSetDIBitsToDevice\n' > $K/g.def
+  printf 'LIBRARY kernel32.dll\nEXPORTS\nGetProcessHeap\nHeapAlloc\nHeapFree\nInitializeCriticalSection\nEnterCriticalSection\nLeaveCriticalSection\nLoadLibraryW\nGetProcAddress\nVirtualProtect\nDisableThreadLibraryCalls\nTerminateProcess\nGetCurrentProcess\nQueryPerformanceCounter\nQueryPerformanceFrequency\n' > $K/k.def
+  printf 'LIBRARY ntdll.dll\nEXPORTS\nmemcmp\n' > $K/n.def; for l in u g k n; do llvm-dlltool$X -m i386:x86-64 -d $K/$l.def -l $K/lib$l.a; done
+  clang++$X --target=x86_64-pc-windows-gnu -O2 -std=c++17 -ffreestanding -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-stack-protector -mno-stack-arg-probe -w -nostdinc -isystem $H/msvcrt -isystem $H/windows -c distro/wine/dcomp.cpp -o $K/dcomp.o
+  ld.lld$X -m i386pep --shared -e start -s -o $R/usr/lib/vesper/dcomp.dll $K/dcomp.o -L$K -lu -lg -lk -ln
   for n in wine64 msiexec notepad regedit regsvr32 wineboot winecfg wineconsole winefile winemine winepath; do ln -sf wine $R/usr/bin/$n; done
   mkdir -p $R/usr/share/licenses/wine; cp build/linux/LICENSES/preferred/LGPL-2.1 $R/usr/share/licenses/wine/
   echo "Wine as packaged by Alpine Linux, files unchanged except for removed symbols. Source: https://dl.winehq.org/wine/source/ and https://git.alpinelinux.org/aports/tree/community/wine" > $R/usr/share/licenses/wine/README

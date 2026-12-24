@@ -13,5 +13,6 @@ ln -sfn /usr/lib/vesper/gl /run/vesper/gl && ln -sfn /usr/lib/vesper/gl64 /run/v
 # ./program.exe runs like any other program
 mount -t binfmt_misc none /proc/sys/fs/binfmt_misc 2>/dev/null && [ -x /usr/bin/wine ] && printf ':wine:M::MZ::/usr/bin/wine:' > /proc/sys/fs/binfmt_misc/register
 [ -x /usr/bin/java ] && printf ':jar:E::jar::/usr/lib/vesper/jar:' > /proc/sys/fs/binfmt_misc/register
+printf ':appimage:M:8:AI\\x02::/usr/bin/appimage:' > /proc/sys/fs/binfmt_misc/register; printf ':appimage1:M:8:AI\\x01::/usr/bin/appimage:' > /proc/sys/fs/binfmt_misc/register
 [ -x /etc/rc.local ] && /etc/rc.local
 exit 0

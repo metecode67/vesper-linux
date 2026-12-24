@@ -18,6 +18,7 @@
 #include <linux/jbd2.h>
 #include <linux/kthread.h>
 #include <linux/memblock.h>
+#include <asm/grow.h>
 #include <linux/mm.h>
 #include <linux/mmzone.h>
 #include <linux/sched/debug.h>
@@ -135,6 +136,8 @@ static void mark_free_pages_in(unsigned long *map)
 		for_each_migratetype_order(order, t)
 			list_for_each_entry(page, &zone->free_area[order].free_list[t], buddy_list)
 				bitmap_set(map, page_to_pfn(page), 1UL << order);
+	if (arch_held_pages())
+		bitmap_set(map, wasm_held_pfn, arch_held_pages());
 }
 
 /* -> 0: the copy was taken (or could not be, which the host knows); else a reason is in why[] */

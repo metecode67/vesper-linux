@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/inotify.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/wait.h>
@@ -926,6 +927,35 @@ job:
 		_exit(0);
 	}
 }
+/* What the browser wants is work for webd, which lives longer than one request and answers by itself. */
+static void web(char *m, size_t n)
+{
+	static int to = -1;
+	int s[2], i;
+
+	for (i = 0; i < 2; i++) {
+		if (to >= 0 && send(to, m, n, MSG_NOSIGNAL) == n)
+			return;
+		if (to >= 0)
+			close(to);
+		socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, s);
+		setsockopt(s[0], SOL_SOCKET, SO_SNDBUF, &(int){ 1 << 20 }, sizeof(int));
+		if (!fork()) {
+			int h = fcntl(host, F_DUPFD, 10), r = fcntl(s[1], F_DUPFD, 10);
+
+			dup2(r, 3);
+			dup2(h, 4);
+			close(h);
+			close(r);
+			execl("/usr/lib/vesper/webd", "webd", NULL);
+			_exit(127);
+		}
+		close(s[1]);
+		to = s[0];
+	}
+	req = m;
+	reply('x', "The network service does not run");
+}
 static void wake(int sig) { }
 int main(void)
 {
@@ -951,8 +981,14 @@ int main(void)
 	p[1] = (struct pollfd){ .fd = ino, .events = POLLIN };
 	for (;;) {
 		poll(p, 2, 2000);
-		while ((n = read(host, m, sizeof(m) - 1)) > 0)
-			handle(m, n);
+		while ((n = read(host, m, sizeof(m) - 1)) > 0) {
+			size_t k = strnlen(m, n) + 1;
+
+			if (k < n && (!strncmp(m + k, "web", 3) || !strncmp(m + k, "cookie", 6)))
+				web(m, n);
+			else
+				handle(m, n);
+		}
 		while ((n = read(ino, m, sizeof(m))) > 0) {
 			ssize_t o;
 			int last = -1;

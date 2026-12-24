@@ -5,7 +5,9 @@
 // port 80 or 443, reads the HTTP request out of it (ending TLS with a
 // certificate made up on the spot) and lets the browser fetch the URL.
 // Servers have to allow that (CORS): PyPI, npm, GitHub raw and jsDelivr do.
-// With a relay (WebSocket carrying Ethernet frames) all of this is bypassed.
+// With a relay that speaks Wisp (TCP and UDP streams over a WebSocket) every other
+// connection goes through that, untouched: TLS then reaches from the program to the site.
+// With a relay for Ethernet frames all of this is bypassed.
 'use strict';
 
 const GW = 0x0a000202, DNSIP = 0x0a000203, GUEST = 0x0a00020f, MASK = 0xffffff00;
@@ -89,16 +91,60 @@ class Conn {                           // our end of a TCP connection
   }
 }
 
+// Sites that let every page read them, and from which much is loaded: the browser gets it itself, a relay is spared
+const DIRECT = /^(pypi\.org|files\.pythonhosted\.org|registry\.npmjs\.org|cache\.nixos\.org|raw\.githubusercontent\.com|cdn\.jsdelivr\.net|unpkg\.com|(piston-(meta|data)|launcher(meta)?)\.mojang\.com)$/;
+
+class Wisp {                           // https://github.com/MercuryWorkshop/wisp-protocol, version 1
+  constructor(url, { log, backlog, state }) { Object.assign(this, { url: url.replace(/\/*$/, '/'), log, backlog, state, streams: new Map(), next: 1, room: 0, late: [], pause: 1000 }); this.connect(); }
+  stop() { this.stopped = true; if (this.shut) this.shut(); }
+  async connect() {
+    if (this.stopped) return; let send; const open = s => { send = s; }, got = b => { this.got(b, d => send(d)); };
+    try {
+      if (typeof WebSocketStream !== 'undefined') {     // this kind can wait when the machine is slower than the network
+        const ws = new WebSocketStream(this.url), { readable, writable } = await ws.opened, w = writable.getWriter(), r = readable.getReader();
+        this.shut = () => ws.close(); open(b => { w.write(b).catch(() => {}); });
+        for (;;) { const { value, done } = await r.read(); if (done) break; if (typeof value !== 'string') got(new Uint8Array(value)); while (this.backlog() > 16777216) await new Promise(r => setTimeout(r, 4)); }
+      } else await new Promise((ok, no) => {
+        const ws = new WebSocket(this.url); this.shut = () => ws.close(); ws.binaryType = 'arraybuffer'; open(b => { if (ws.readyState === 1) ws.send(b); });
+        ws.onmessage = e => { if (typeof e.data !== 'string') got(new Uint8Array(e.data)); }; ws.onclose = ok; ws.onerror = () => no(new Error('no connection'));
+      });
+    } catch (e) { this.log('relay: ' + e.message); }
+    if (this.send) this.log('relay: connection lost'); this.send = null; this.state(false); for (const s of [...this.streams.values()]) if (!this.late.includes(s)) s.over(3);
+    if (this.stopped) return; setTimeout(() => this.connect(), this.pause); this.pause = Math.min(this.pause * 2, 30000);
+  }
+  packet(type, id, ...b) { this.send(cat([type, id & 255, id >> 8 & 255, id >> 16 & 255, id >>> 24], ...b)); }
+  got(m, send) {
+    if (m.length < 5) return; const v = new DataView(m.buffer, m.byteOffset, m.length), id = v.getUint32(1, true), s = this.streams.get(id), b = m.subarray(5);
+    if (m[0] === 3 && !id) {                                    // the greeting
+      this.room = v.getUint32(5, true); this.send = send; this.pause = 1000; this.log('relay: connected'); this.state(true);
+      const l = this.late; this.late = []; for (const s of l) if (this.streams.has(s.id)) s.begin();
+    } else if (!s) return;
+    else if (m[0] === 2) s.ondata(b); else if (m[0] === 3) { s.room = v.getUint32(5, true); s.pump(); } else if (m[0] === 4) s.over(b[0]);
+  }
+  // kind: 1 for TCP, 2 for UDP.  onclose gets the reason: 2 is an ordinary end.
+  open(kind, host, port, ondata, onclose) {
+    const w = this, id = w.next++, q = [];
+    const s = { id, room: 0, ondata, get waiting() { return q.length; },
+      begin() { s.room = kind === 1 ? w.room : Infinity; w.packet(1, id, [kind, port & 255, port >> 8], enc8(host)); s.pump(); },
+      pump() { while (q.length && s.room > 0 && w.send) { const l = [q.shift()]; if (kind === 1) for (let n = l[0].length; q.length && n + q[0].length <= 32768;) { n += q[0].length; l.push(q.shift()); } s.room--; w.packet(2, id, ...l); } },
+      write(b) { q.push(b); if (w.send) s.pump(); }, over(why) { if (w.streams.delete(id)) onclose(why); }, close() { if (w.streams.delete(id) && w.send) w.packet(4, id, [2]); } };
+    w.streams.set(id, s); if (w.send) s.begin(); else { w.late.push(s); setTimeout(() => { const i = w.late.indexOf(s); if (i >= 0) { w.late.splice(i, 1); s.over(0x43); } }, 15000); }
+    return s;
+  }
+}
+
 class Network {
-  // opts: toGuest(frame, raw) -> bool, relay, corsProxy, log, fetch
+  // opts: toGuest(frame, raw) -> bool, relay, wisp, corsProxy, log, fetch, online(bool), blocked(host, port): it would take a relay
   constructor(opts) {
     this.o = opts; this.conns = new Map(); this.names = new Map(); this.byName = new Map(); this.nextIp = 0xc6120001;
     this.out = []; this.guestMac = [255, 255, 255, 255, 255, 255]; this.id = 1; this.sport = 40000; this.tx = 0; this.rx = 0;
     this.certs = new Map(); if (opts.saved) { const { names, byName, nextIp, guestMac } = opts.saved; Object.assign(this, { names, byName, nextIp, guestMac }); }
+    this.calls = new Map(); this.shy = new Set(); this.setWisp(opts.wisp);
     if (opts.relay) this.openRelay(opts.relay);
     else this.tls = typeof crypto !== 'undefined' && crypto.subtle ? (opts.saved && opts.saved.ca ? loadCA(opts.saved.ca) : makeCA()).catch(e => { this.log('tls: ' + e.message); return null; }) : Promise.resolve(null);
   }
   log(s) { this.o.log && this.o.log(s); }
+  setWisp(url) { if (this.wisp) { this.wisp.stop(); this.wisp = null; } if (url) this.wisp = new Wisp(url, { log: s => this.log(s), backlog: () => { let n = 0; for (const c of this.conns.values()) n += c.qlen; return n; }, state: on => this.o.online && this.o.online(on) }); }
   // for a saved machine: its connections end, but the addresses that its programs know stay good
   async save() { const ca = this.tls && await this.tls; return { ca: ca ? await saveCA(ca) : null, names: this.names, byName: this.byName, nextIp: this.nextIp, guestMac: this.guestMac }; }
   caPem() { return this.tls ? this.tls.then(ca => ca && ca.pem) : Promise.resolve(null); }
@@ -164,13 +210,19 @@ class Network {
   udpIn(src, dst, p) {
     const v = new DataView(p.buffer, p.byteOffset, p.length), sport = v.getUint16(0), dport = v.getUint16(2), d = p.subarray(8, v.getUint16(4));
     if (dport === 67) this.dhcp(d);
-    else if (dport === 53) this.dns(d, a => this.udp(dst, 53, src, sport, a));
+    else if (dport === 53) { if (this.wisp && ![1, 12, 28, 65].includes(Network.asks(d))) this.call(src, sport, dst, 53, d.slice(), '1.1.1.1'); else this.dns(d, a => this.udp(dst, 53, src, sport, a)); }
     else if (dport === 123 && d.length >= 48) {
       const r = new Uint8Array(48), w = new DataView(r.buffer), t = Date.now() / 1000 + 2208988800;
       r[0] = 0x24; r[1] = 1; r[2] = 3; r[3] = 0xec; r.set(d.subarray(40, 48), 24);
       for (const o of [16, 32, 40]) { w.setUint32(o, t); w.setUint32(o + 4, (t % 1) * 2 ** 32); }
       this.udp(dst, 123, src, sport, r);
-    }
+    } else if (this.wisp && dst >>> 28 !== 14 && dst !== 0xffffffff) this.call(src, sport, dst, dport, d.slice());
+  }
+  call(src, sport, dst, dport, d, to = this.names.get(dst) || ipStr(dst)) {        // UDP through the relay: a stream until nobody has said anything for a minute
+    const key = `${sport} ${dst} ${dport}`; let s = this.calls.get(key);
+    const end = () => { clearTimeout(s.timer); if (this.calls.get(key) === s) this.calls.delete(key); }, stay = () => { clearTimeout(s.timer); s.timer = setTimeout(() => { end(); s.close(); }, 60000); };
+    if (!s) { s = this.wisp.open(2, to, dport, b => { stay(); this.udp(dst, dport, src, sport, b); }, () => end()); this.calls.set(key, s); }
+    stay(); s.write(d);
   }
   dhcp(d) {
     let type = 0;
@@ -182,6 +234,7 @@ class Network {
     r.set([53, 1, type === 1 ? 2 : 5, 54, 4, ...ip4(GW), 51, 4, 0, 1, 0x51, 0x80, 1, 4, ...ip4(MASK), 3, 4, ...ip4(GW), 6, 4, ...ip4(DNSIP), 12, 6, ...enc8('vesper'), 255], 240);
     this.udp(GW, 67, 0xffffffff, 68, r);
   }
+  static asks(d) { let i = 12; while (d[i]) i += d[i] + 1; return d[i + 1] << 8 | d[i + 2]; }
   dns(d, reply) {
     const v = new DataView(d.buffer, d.byteOffset, d.length), labels = [];
     let i = 12;
@@ -256,10 +309,17 @@ class Network {
   }
   accept(c) {
     const host = c.lip === GW ? 'gateway.vesper' : this.names.get(c.lip) || ipStr(c.lip);
+    if (this.wisp && c.lip !== GW && !(c.lport === 443 && DIRECT.test(host) && !this.shy.has(host))) { this.through(c, host); return true; }
     if (c.lport === 80 || c.lport === 8080 && c.lip !== GW) { this.http(c, host, false, c.lport); return true; }
     if (c.lport === 443 && c.lip !== GW) { this.https(c, host); return true; }
-    this.log(`tcp ${host}:${c.lport} refused: only HTTP(S) gets out without a relay`);
+    this.log(`tcp ${host}:${c.lport} refused: only HTTP(S) gets out without a relay`); if (c.lip !== GW && this.o.blocked) this.o.blocked(host, c.lport);
     return false;
+  }
+  through(c, host) {                   // the bytes as they are, by the relay
+    let timer; const s = this.wisp.open(1, host, c.lport, b => c.write(b), why => { clearTimeout(timer); if (why === 2) c.end(); else { this.log(`relay: ${host}:${c.lport}: ${{ 0x42: 'no such host, or it cannot be reached', 0x43: 'no answer', 0x44: 'refused', 0x48: 'the relay does not allow it', 0x49: 'the relay limits it' }[why] || 'connection lost'}`); c.qlen ? c.end() : c.reset(); } });
+    c.ondata = d => s.write(d.slice());
+    // Wisp cannot say that one side is done; so the other gets time for its answer
+    c.onend = hard => { if (hard) s.close(); else timer = setTimeout(() => { s.close(); c.end(); }, 30000); };
   }
 
   // ---- HTTP(S) gateway
@@ -321,7 +381,7 @@ class Network {
   async serve(c, r, host, tls, port, gone) {
     const keep = r.version === 'HTTP/1.1' && !/close/i.test(r.h.connection || '');
     const head = (status, text, h) => c.write(enc8(`HTTP/1.1 ${status} ${text || 'OK'}\r\n${h.map(x => x.join(': ')).join('\r\n')}\r\n\r\n`));
-    const say = (status, text, body, type = 'text/plain') => { const b = enc8(body); head(status, text, [['Content-Type', type + '; charset=utf-8'], ['Content-Length', b.length], ['Connection', keep ? 'keep-alive' : 'close']]); if (r.method !== 'HEAD') c.write(b); return keep; };
+    const say = (status, text, body, type = 'text/plain') => { const b = enc8(body); head(status, text, [['Via', 'Vesper'], ['Content-Type', type + '; charset=utf-8'], ['Content-Length', b.length], ['Connection', keep ? 'keep-alive' : 'close']]); if (r.method !== 'HEAD') c.write(b); return keep; };
     let url = r.target;
     if (/^https?:/i.test(url)) { const u = new URL(url); host = u.host; url = u.pathname + u.search; } else {
       const hh = (r.h.host || '').replace(/:(80|443)$/, '');
@@ -339,7 +399,7 @@ class Network {
       try { res = await f(u, { method: r.method, headers, body, signal: abort.signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' }); break; } catch (e) { err = e; }
     }
     if (!res) {
-      this.log(`${r.method} ${urls[0]}: ${err && err.message}`);
+      this.log(`${r.method} ${urls[0]}: ${err && err.message}`); this.shy.add(host); if (this.o.blocked) this.o.blocked(host, port);
       return say(502, 'Bad Gateway', `Vesper: the browser could not fetch ${urls[0]}\n(${err && err.message})\n\nEither the site is down or it does not let web pages read it (no CORS header).\nA relay or a CORS proxy, see Settings > Network in the page, gets around that.\n`);
     }
     // The body arrives unpacked, but Content-Length counts the packed bytes, and
@@ -407,5 +467,5 @@ if (typeof module !== 'undefined') {
   const t = require('./tls.js');
   t.useChaCha(...['chacha', 'chacha0'].map(f => () => require('fs').readFileSync(`${__dirname}/../build/${f}.wasm`)));
   Object.assign(globalThis, t);
-  module.exports = { Network };
+  module.exports = { Network, Wisp };
 }

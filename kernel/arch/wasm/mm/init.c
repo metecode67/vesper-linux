@@ -48,7 +48,8 @@ void __init mem_init(void)
 {
 	extern unsigned long x86_max_code_pages;
 
-	x86_max_code_pages = clamp(max_low_pfn / 24, 2000UL, 12000UL);
+	if (!x86_max_code_pages)
+		x86_max_code_pages = clamp(max_low_pfn / 14, 4000UL, 40000UL);
 	x86_init();
 }
 
