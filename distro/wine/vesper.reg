@@ -32,6 +32,8 @@ REGEDIT4
 "Start"=dword:00000004
 [HKEY_LOCAL_MACHINE\System\CurrentControlSet\Services\winehid]
 "Start"=dword:00000004
+; Wine starts a driver for every "device" in here, whatever the settings above say
+[-HKEY_LOCAL_MACHINE\System\CurrentControlSet\Enum\ROOT]
 [HKEY_LOCAL_MACHINE\System\CurrentControlSet\Services\Spooler]
 "Start"=dword:00000004
 

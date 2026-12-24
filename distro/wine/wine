@@ -1,17 +1,35 @@
 #!/bin/sh
 # Windows programs, through Wine.  notepad, winecfg and so on are links to this.
-W=/usr/lib/wine/x86_64-unix/wine
+W=/usr/lib/wine/x86_64-unix/wine S='C:\windows\system32'
 n=${0##*/}
 case $n in wine|wine64) ;; *) set -- "$n" "$@";; esac
 [ $# = 0 ] && { echo "wine PROGRAM.exe [ARGUMENTS]    also: notepad, winecfg, winefile, regedit, wine cmd"; exit 1; }
 case $1 in --warm) ;; -*) exec $W "$@";; *.[mM][sS][iI]) set -- msiexec /i "$@";; esac
 [ -e /dev/dri/renderD128 ] || export WINE_D3D_CONFIG=${WINE_D3D_CONFIG-renderer=no3d}
 export WINEDEBUG=${WINEDEBUG--all} WINEDLLOVERRIDES=${WINEDLLOVERRIDES-winemenubuilder.exe=d} DISPLAY=${DISPLAY-:0}
-# What Wine runs in the background is started here, away from the pipes that this program may be part of (they would
-# not close), by way of the smallest program there is, and stays for a while: the next program then starts much faster.
-if ! { pgrep -x wineserver && pgrep -x services.exe; } >/dev/null; then
-	{ wineserver -p300; $W hostname; } </dev/null >/dev/null 2>&1
+export FONTCONFIG_FILE=${FONTCONFIG_FILE-/etc/fonts/wine.conf}
+P=${WINEPREFIX:-$HOME/.wine} R=/run/vesper/wine
+# What Wine runs in the background is started here, away from the pipes that this program may be part of: they would not
+# close.  keep.exe does nothing but use the desktop, which would otherwise be started anew for each program with windows.
+up() { read -r s k at < $R && [ "$at" = "$P" ] && read -r c < /proc/$s/comm && [ $c = wineserver ] && [ -d /proc/$k ]; }
+if ! up 2>/dev/null; then
+	{	wineserver -p300
+		[ -p $R.up ] || mkfifo $R.up
+		setsid $W 'Z:\usr\lib\vesper\keep.exe' > $R.up &
+		read -r n < $R.up		# it says when the desktop is there
+		echo $(pgrep -n -x wineserver) $(pgrep -n -f keep.exe) "$P" > $R
+	} </dev/null >/dev/null 2>&1
 fi
 [ "$1" = --warm ] && exit		# dusk does this some seconds after the start, if Wine was used before
-[ -e ~/.wine/.used ] || : 2>/dev/null > ~/.wine/.used
+[ -e "$P/.used" ] || : 2>/dev/null > "$P/.used"
+# a program of Wine's own; without its full name Wine would start another program first, to look for it
+case $1 in
+*[/\\]*) ;;
+*)	if ! [ -e "$1" ]; then
+		n=${1%.[eE][xX][eE]}; shift
+		if [ -e "$P/drive_c/windows/system32/$n.exe" ]; then set -- "$S\\$n.exe" "$@"
+		elif [ -e "$P/drive_c/windows/$n.exe" ]; then set -- "C:\\windows\\$n.exe" "$@"
+		else set -- "$n" "$@"; fi
+	fi;;
+esac
 exec $W "$@"

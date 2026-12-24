@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")"
 say() { printf '\033[33m==\033[0m %s\n' "$*"; }
 missing=
-for t in clang wasm-ld llvm-ar g++ make flex bison bc cmake ninja python3 node curl xz ar patch perl dpkg-deb flock unshare llvm-strip openssl; do command -v $t >/dev/null || missing="$missing $t"; done
+for t in clang wasm-ld llvm-ar g++ make flex bison bc cmake ninja python3 node curl xz ar patch perl dpkg-deb flock unshare llvm-strip llvm-dlltool ld.lld openssl; do command -v $t >/dev/null || missing="$missing $t"; done
 [ -z "$missing" ] || { echo "please install:$missing"; exit 1; }
 say "sources";  tools/fetch.sh
 say "wasm-opt"; W=build/binaryen-version_133/out

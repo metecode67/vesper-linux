@@ -20,3 +20,5 @@ dpnet.dll dpnsvr.exe dplaysvr.exe dpvoice.dll dpvsetup.exe dpnh*.dll dpnaddr.dll
 wuauserv.exe wuaueng.dll wuapi.dll wusa.exe wimgapi.dll dism.exe pnputil.exe sdbinst.exe wmic.exe gameux.dll iexplore.exe hhctrl.ocx.x dx8vb.dll dmscript.dll oleview.exe termsv.exe presentationhost.exe magnification.dll
 # --- code pages of mainframes and old Macs
 c_037.nls c_10[0-9][0-9][0-9].nls c_1026.nls c_1361.nls c_20[02-9]*.nls c_21*.nls icudtl.dat
+# --- fonts: every program opens all of them when it starts.  Bitmaps for other code pages than 1252, and for large screens
+cou*125[567].fon coure[egrt].fon sma*125[567].fon smalle[egrt].fon ssee*.fon ssef*.fon sserife[egrt].fon sseriff*.fon vgas[0-9]*.fon vgasys[egrt].fon cvgasys.fon hvgasys.fon jvga*.fon svgasys.fon jsmalle.fon

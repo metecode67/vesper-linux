@@ -16,13 +16,19 @@ if [ "${WINE:-1}" != 0 ]; then
     # only now drop files: the setup tries forever to copy one that it does not find
     C=$WR/root/.wine/drive_c/windows
     ( set -f; set -- $(sed 's/#.*//' distro/wine/drop); set +f
-      for d in $WR/usr/lib/wine/{x86_64,i386}-windows $WR/usr/share/wine/nls $C/{system32,syswow64}{,/drivers,/wbem}; do ( cd $d; for p; do rm -f $p; done ); done )
+      for d in $WR/usr/lib/wine/{x86_64,i386}-windows $WR/usr/share/wine/{nls,fonts} $C/{system32,syswow64}{,/drivers,/wbem}; do ( cd $d; for p; do rm -f $p; done ); done )
     rm -rf $WR/usr/share/wine/{winmd,gecko,mono} $C/{system32,syswow64}/winmetadata $C/winsxs/*{msxml2,vc80.atl,vc90.atl}* $C/Microsoft.NET $C/twain*
     touch $WB/done
   fi
   for d in usr/lib/wine usr/share/wine root/.wine; do mkdir -p $R/${d%/*}; cp -a $WR/$d $R/$d; done
   cp -a $WR/usr/bin/wineserver $R/usr/bin/
   install -m 755 distro/wine/wine $R/usr/bin/wine
+  # keep.exe, a Windows program without any library but Wine's
+  K=$WB/keep; X=${LLVM_SUFFIX:-}; mkdir -p $K $R/usr/lib/vesper
+  printf 'LIBRARY user32.dll\nEXPORTS\nGetDesktopWindow\nEnumWindows\nIsWindowVisible\n' > $K/user32.def; printf 'LIBRARY kernel32.dll\nEXPORTS\nSleep\nExitProcess\nGetStdHandle\nWriteFile\nCloseHandle\n' > $K/kernel32.def
+  for l in user32 kernel32; do llvm-dlltool$X -m i386:x86-64 -d $K/$l.def -l $K/lib$l.a; done
+  clang$X --target=x86_64-pc-windows-gnu -Oz -ffreestanding -fno-stack-protector -mno-stack-arg-probe -c distro/wine/keep.c -o $K/keep.o
+  ld.lld$X -m i386pep --subsystem windows -e start -s -o $R/usr/lib/vesper/keep.exe $K/keep.o -L$K -luser32 -lkernel32
   for n in wine64 msiexec notepad regedit regsvr32 wineboot winecfg wineconsole winefile winemine winepath; do ln -sf wine $R/usr/bin/$n; done
   mkdir -p $R/usr/share/licenses/wine; cp build/linux/LICENSES/preferred/LGPL-2.1 $R/usr/share/licenses/wine/
   echo "Wine as packaged by Alpine Linux, files unchanged except for removed symbols. Source: https://dl.winehq.org/wine/source/ and https://git.alpinelinux.org/aports/tree/community/wine" > $R/usr/share/licenses/wine/README
