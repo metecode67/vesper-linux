@@ -1,8 +1,15 @@
 REGEDIT4
 
+; The number goes up with every change in this file.  A drive with another one, from an older version or a new one, gets all of
+; this when Wine starts: see distro/wine/wine
+[HKEY_CURRENT_USER\Software\Vesper]
+"Settings"=dword:00000003
+
 ; one processor: a thread of its own for drawing only costs time
 [HKEY_CURRENT_USER\Software\Wine\Direct3D]
 "csmt"=dword:00000000
+; 2.0 and 2.1 had no graphics card
+"renderer"=-
 
 ; the window manager of the desktop draws the frames
 [HKEY_CURRENT_USER\Software\Wine\X11 Driver]

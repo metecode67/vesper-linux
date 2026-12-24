@@ -1661,9 +1661,8 @@ int main(int argc, char **argv)
 		xwl->server->options.terminate_delay = 1000000;		/* the most it can count in milliseconds: eleven days */
 		warm = wl_event_loop_add_timer(loop, on_warm, NULL);
 	}
-	/* for Xwayland, which asks for libraries of a graphics card that is not there */
-	if (gpu < 0)			/* else the real ones */
-		setenv("LD_LIBRARY_PATH", "/usr/lib/vesper/nogpu", 1);
+	if (gpu < 0)			/* it takes OpenGL for a graphics card, and crashes */
+		setenv("WLR_XWAYLAND", "/usr/lib/vesper/xwayland-shm", 1);
 	wl_event_loop_add_fd(loop, host, WL_EVENT_READABLE, from_page, NULL);
 	say("r");
 	wl_display_run(display);

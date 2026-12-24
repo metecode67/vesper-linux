@@ -1,0 +1,3 @@
+#!/bin/sh
+# Xwayland without a graphics card (dusk.c)
+exec Xwayland "$@" -shm

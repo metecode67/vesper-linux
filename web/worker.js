@@ -144,7 +144,7 @@ const handlers = {
         ctl: (b, ch) => send({ t: 'ctl', ch, b }, [b.buffer]), win, gpu: d.gpu ? Gpu.create : null, save: saveState,
       });
     } catch (e) { send({ t: 'crash', s: `${d.memory} MB of memory could not be allocated: ${e.message}` }); return; }
-    send({ t: 'gpu', name: m.gpu ? m.gpu.name : '' }); if (m.gpu) m.gpu.onreset = () => send({ t: 'gpureset' });
+    send({ t: 'gpu', name: m.gpu ? m.gpu.name : '', why: Gpu.why }); if (m.gpu) m.gpu.onreset = () => send({ t: 'gpureset' });
     d.sizes.forEach((s, i) => { if (s) m.sizes[i] = s; });
     net = m.o.net = new Network({ toGuest: (f, raw) => m.netInput(f, raw), relay: d.relay, corsProxy: d.corsProxy, saved: st && st.dev.net, log: s => send({ t: 'netlog', s }) });
     const mod = await WebAssembly.compile(await gunzip(d.kernel));

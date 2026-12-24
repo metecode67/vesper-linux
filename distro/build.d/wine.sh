@@ -22,7 +22,7 @@ if [ "${WINE:-1}" != 0 ]; then
   fi
   for d in usr/lib/wine usr/share/wine root/.wine; do mkdir -p $R/${d%/*}; cp -a $WR/$d $R/$d; done
   cp -a $WR/usr/bin/wineserver $R/usr/bin/
-  install -m 755 distro/wine/wine $R/usr/bin/wine
+  install -m 755 distro/wine/wine $R/usr/bin/wine; install -D -m 644 distro/wine/vesper.reg $R/usr/share/vesper/wine.reg
   # keep.exe, a Windows program without any library but Wine's
   K=$WB/keep; X=${LLVM_SUFFIX:-}; mkdir -p $K $R/usr/lib/vesper
   printf 'LIBRARY user32.dll\nEXPORTS\nGetDesktopWindow\nEnumWindows\nIsWindowVisible\n' > $K/user32.def; printf 'LIBRARY kernel32.dll\nEXPORTS\nSleep\nExitProcess\nGetStdHandle\nWriteFile\nCloseHandle\n' > $K/kernel32.def

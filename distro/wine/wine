@@ -5,7 +5,6 @@ n=${0##*/}
 case $n in wine|wine64) ;; *) set -- "$n" "$@";; esac
 [ $# = 0 ] && { echo "wine PROGRAM.exe [ARGUMENTS]    also: notepad, winecfg, winefile, regedit, wine cmd"; exit 1; }
 case $1 in --warm) ;; -*) exec $W "$@";; *.[mM][sS][iI]) set -- msiexec /i "$@";; esac
-[ -e /dev/dri/renderD128 ] || export WINE_D3D_CONFIG=${WINE_D3D_CONFIG-renderer=no3d}
 export WINEDEBUG=${WINEDEBUG--all} WINEDLLOVERRIDES=${WINEDLLOVERRIDES-winemenubuilder.exe=d} DISPLAY=${DISPLAY-:0}
 P=${WINEPREFIX:-$HOME/.wine} R=/run/vesper/wine
 # What Wine runs in the background is started here, away from the pipes that this program may be part of: they would not
@@ -13,6 +12,9 @@ P=${WINEPREFIX:-$HOME/.wine} R=/run/vesper/wine
 up() { read -r s k at < $R && [ "$at" = "$P" ] && read -r c < /proc/$s/comm && [ $c = wineserver ] && [ -d /proc/$k ]; }
 if ! up 2>/dev/null; then
 	{	wineserver -p300
+		# settings of an older version of Vesper, or none at all in a new drive: distro/wine/vesper.reg
+		REG=/usr/share/vesper/wine.reg; while read -r l; do case $l in '"Settings"'*) break;; esac; done < $REG
+		busybox grep -qF "$l" "$P/user.reg" || $W regedit /S "Z:${REG}"
 		[ -p $R.up ] || mkfifo $R.up
 		setsid $W 'Z:\usr\lib\vesper\keep.exe' > $R.up &
 		read -r n < $R.up		# it says when the desktop is there
@@ -31,4 +33,10 @@ case $1 in
 		else set -- "$n" "$@"; fi
 	fi;;
 esac
+# Without a graphics card the processor draws all 3D, see /etc/vesper/boot.  Games that want nothing but DirectDraw are faster without that
+if [ ! -e /dev/dri/renderD128 ] && [ -f "$1" ]; then
+	if busybox grep -qiE 'd3d([89]|1[01]|im)|opengl32' "$1"; then
+		notify-send "3D is very slow at the moment" "There is no graphics card for programs. Settings, Machine, 3D graphics says why." < /dev/null > /dev/null 2>&1 &
+	elif busybox grep -qi 'ddraw\.dll' "$1"; then export WINE_D3D_CONFIG=${WINE_D3D_CONFIG-renderer=no3d}; fi
+fi
 exec $W "$@"

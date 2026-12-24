@@ -8,8 +8,8 @@ ip link set lo up
 hostname -F /etc/hostname
 [ -e /etc/vesper/first-boot-done ] || { : > /etc/vesper/first-boot-done; }
 sysctl -qw kernel.printk=3 net.ipv4.ping_group_range='0 2147483647' vm.swappiness=0 vm.overcommit_memory=1 2>/dev/null
-# OpenGL, if the page has a graphics card for us
-[ -e /dev/dri/renderD128 ] && ln -sfn /usr/lib/vesper/gl /run/vesper/gl && ln -sfn /usr/lib/vesper/gl64 /run/vesper/gl64 && mkdir -p /run/opengl-driver && ln -sfn /usr/lib/vesper/gl64 /run/opengl-driver/lib && ln -sfn /usr/share /run/opengl-driver/share
+# OpenGL: with the page's graphics card, or without one, when the browser has no WebGL.  Then the processor draws, which is slow
+ln -sfn /usr/lib/vesper/gl /run/vesper/gl && ln -sfn /usr/lib/vesper/gl64 /run/vesper/gl64 && mkdir -p /run/opengl-driver && ln -sfn /usr/lib/vesper/gl64 /run/opengl-driver/lib && ln -sfn /usr/share /run/opengl-driver/share
 # ./program.exe runs like any other program
 mount -t binfmt_misc none /proc/sys/fs/binfmt_misc 2>/dev/null && [ -x /usr/bin/wine ] && printf ':wine:M::MZ::/usr/bin/wine:' > /proc/sys/fs/binfmt_misc/register
 [ -x /usr/bin/java ] && printf ':jar:E::jar::/usr/lib/vesper/jar:' > /proc/sys/fs/binfmt_misc/register

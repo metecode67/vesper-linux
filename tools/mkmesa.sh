@@ -1,7 +1,7 @@
 #!/bin/bash
-# mkmesa.sh: Mesa with nothing but the driver for the page's graphics card (virgl): EGL, OpenGL, GBM.  Twice: build/mesa for musl, like
-# the rest of the system, and build/mesa64 for glibc, for programs from elsewhere.  Each is compiled in a small system of its own,
-# Alpine and Debian, because Mesa wants many programs and libraries.
+# mkmesa.sh: Mesa -- EGL, OpenGL, GBM -- with the driver for the page's graphics card (virgl) and one that draws by itself (softpipe), for
+# browsers without WebGL.  Twice: build/mesa for musl, like the rest of the system, and build/mesa64 for glibc, for programs from elsewhere.
+# Each is compiled in a small system of its own, Alpine and Debian, because Mesa wants many programs and libraries.
 set -e
 cd "$(dirname "$0")/.."; V=26.3.2
 [ -d build/dl/mesa/mesa-$V ] || tar xJf build/dl/mesa/mesa-$V.tar.xz -C build/dl/mesa
@@ -10,10 +10,12 @@ inside() { unshare $U sh -c "mount -t proc proc $1/proc; mount --rbind /dev $1/d
 # build SYSTEM OUT ENV-PROGRAM OPTIONS LDFLAGS
 build() {
   local M=$1 O=$2; mkdir -p $M/{proc,dev,tmp,src,out}; rm -rf $M/out/* $M/src/mesa; cp -a build/dl/mesa/mesa-$V $M/src/mesa
+  # softpipe does it, but does not say so; Direct3D 10 and 11 in Wine want it
+  sed -i 's/^   caps->depth_clip_disable = true;/&\n   caps->polygon_offset_clamp = true;/' $M/src/mesa/src/gallium/drivers/softpipe/sp_screen.c; grep -q polygon_offset_clamp $M/src/mesa/src/gallium/drivers/softpipe/sp_screen.c
   cat > $M/src/build.sh <<X
 set -e
 cd /src/mesa; export CFLAGS="-O2 -msse4.2 -g0 -ffunction-sections -fdata-sections -fno-semantic-interposition" LDFLAGS="-Wl,--gc-sections -Wl,-O1 $5"; export CXXFLAGS="\$CFLAGS"
-meson setup /tmp/b --prefix=/usr --libdir=lib -Dbuildtype=plain -Db_ndebug=true -Db_lto=false -Dgallium-drivers=virgl -Dvulkan-drivers= -Dllvm=disabled -Dplatforms=x11,wayland -Dglx=dri -Degl=enabled -Dgbm=enabled \
+meson setup /tmp/b --prefix=/usr --libdir=lib -Dbuildtype=plain -Db_ndebug=true -Db_lto=false -Dgallium-drivers=virgl,softpipe -Dvulkan-drivers= -Dllvm=disabled -Dplatforms=x11,wayland -Dglx=dri -Degl=enabled -Dgbm=enabled \
   -Dopengl=true -Dgles1=disabled -Dgles2=enabled -Dvideo-codecs= -Dgallium-va=disabled -Dgallium-rusticl=false -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled -Dbuild-tests=false -Dxmlconfig=disabled -Dshader-cache=enabled -Dzstd=enabled -Dspirv-tools=disabled -Dtools= $4
 ninja -C /tmp/b; DESTDIR=/out ninja -C /tmp/b install
 X
@@ -26,7 +28,7 @@ if [ ! build/mesa/done -nt "$0" ]; then
     rm -rf $M.part; o=$(python3 -I tools/apkget.py $M.part busybox bash coreutils findutils build-base meson python3 py3-mako py3-yaml py3-packaging py3-setuptools flex bison pkgconf glslang \
       libdrm-dev wayland-dev wayland-protocols libx11-dev libxext-dev libxfixes-dev libxshmfence-dev libxxf86vm-dev libxrandr-dev libxcb-dev xcb-util-keysyms-dev libxdamage-dev expat-dev zlib-dev zstd-dev); mv $M.part $M; echo "$o" | cut -c1-60
   fi
-  for l in $($M/lib/ld-musl-x86_64.so.1 $M/bin/busybox --list); do [ -e $M/bin/$l ] || [ -e $M/usr/bin/$l ] || ln -s /bin/busybox $M/bin/$l; done
+  for l in $($M/lib/ld-musl-x86_64.so.1 $M/bin/busybox --list); do [ -e $M/bin/$l ] || [ -L $M/bin/$l ] || [ -e $M/usr/bin/$l ] || [ -L $M/usr/bin/$l ] || ln -s /bin/busybox $M/bin/$l; done
   build $M build/mesa "/bin/busybox" "-Dglvnd=disabled" ""
 fi
 if [ ! build/mesa64/done -nt "$0" ]; then

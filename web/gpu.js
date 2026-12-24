@@ -42,7 +42,11 @@ const GpuFormats = gl => {
 
 class Gpu {
   static create(memory, o) {
-    try { const c = new OffscreenCanvas(1, 1), gl = c.getContext('webgl2', { alpha: true, antialias: false, depth: false, stencil: false, premultipliedAlpha: true, preserveDrawingBuffer: false, powerPreference: 'high-performance' }); return gl ? new Gpu(memory, c, gl, o) : null; } catch { return null; }
+    // First the fast card, if there are two.  Gpu.why: what the settings say if there is none
+    for (const powerPreference of ['high-performance', 'default']) try {
+      const c = new OffscreenCanvas(1, 1), gl = c.getContext('webgl2', { alpha: true, antialias: false, depth: false, stencil: false, premultipliedAlpha: true, preserveDrawingBuffer: false, powerPreference }); if (gl) return new Gpu(memory, c, gl, o);
+    } catch (e) { Gpu.why = `${e.name}: ${e.message}`; o.log(`gpu: ${e.stack}`); }
+    return null;
   }
   constructor(memory, canvas, gl, { irq, log }) {
     Object.assign(this, { canvas, gl, irq, log }); this.u8 = new Uint8Array(memory.buffer); this.u16 = new Uint16Array(memory.buffer); this.u32 = new Uint32Array(memory.buffer); this.dv = new DataView(memory.buffer);
