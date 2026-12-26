@@ -199,7 +199,17 @@ class Gpu {
     if (r.gl) for (const k in r.gl) if (r.gl[k].b) { gl.deleteBuffer(r.gl[k].b); this.now.attr = []; this.now.ub = []; } if (r.packs) for (const t of r.packs.values()) gl.deleteBuffer(t.b);
     if (r.tbo) gl.deleteTexture(r.tbo.tex); if (r.turns) for (const t of r.turns.values()) gl.deleteBuffer(t.b);
   }
-  bind(unit, target, tex) { const gl = this.gl, n = this.now; if (n.units[unit] === tex) return; if (n.unit !== unit) { gl.activeTexture(gl.TEXTURE0 + unit); n.unit = unit; } gl.bindTexture(target, tex); n.units[unit] = tex; }
+  active(unit) {
+    if (this.now.unit === unit) return;
+    this.gl.activeTexture(this.gl.TEXTURE0 + unit);
+    this.now.unit = unit;
+  }
+  bind(unit, target, tex) {
+    if (this.now.units[unit] === tex) return;
+    this.active(unit);
+    this.gl.bindTexture(target, tex);
+    this.now.units[unit] = tex;
+  }
   // bytes [off, off + n) of what the machine attached to r; a view if they are in one piece there and `align` fits
   mem(r, off, n, align = 1) {
     const p = r.pages; let lo = 0, hi = p.length - 1; if (hi < 0 || off + n > r.room) { n = Math.max(0, Math.min(n, r.room - off)); if (!n) return new Uint8Array(0); }
@@ -218,7 +228,10 @@ class Gpu {
     if (!box.w || !box.h || !box.d || level >= r.levels) return; const l = this.layout(r, level, box, stride, ls), b = bytes || this.mem(src, off, l.all, 4); if (b.length < l.all) { if (!b.length) return; this.warn('short transfer'); return; } this.write(r, level, box, l, b);
   }
   write(r, level, box, l, b) {
-    this.plain(r, true); const gl = this.gl, f = r.f; r.ver++; this.bind(0, r.t, r.tex); const three = r.t === gl.TEXTURE_3D || r.t === gl.TEXTURE_2D_ARRAY, cube = r.t === gl.TEXTURE_CUBE_MAP; r.gpu = false;
+    this.plain(r, true); const gl = this.gl, f = r.f; r.ver++;
+    // A texture can still be bound to unit zero while a different unit is active.
+    this.active(0); this.bind(0, r.t, r.tex);
+    const three = r.t === gl.TEXTURE_3D || r.t === gl.TEXTURE_2D_ARRAY, cube = r.t === gl.TEXTURE_CUBE_MAP; r.gpu = false;
     if (f.z) {
       for (let z = 0; z < box.d; z++) { const t = l.stride === l.row ? b.subarray(z * l.ls, z * l.ls + l.row * l.by) : this.tight(b, z * l.ls, l), [lw, lh] = Gpu.dims(r, level), w = Math.min(box.w, lw - box.x), h = Math.min(box.h, lh - box.y); this.keep(r, level, box.z + z, box, l, t); if (three) gl.compressedTexSubImage3D(r.t, level, box.x, box.y, box.z + z, w, h, 1, f.i, t); else gl.compressedTexSubImage2D(cube ? gl.TEXTURE_CUBE_MAP_POSITIVE_X + box.z + z : r.t, level, box.x, box.y, w, h, f.i, t); } return;
     }
@@ -261,7 +274,17 @@ class Gpu {
       this.target({ c: [{ r, level, z: box.z + z }], z: null }); gl.readBuffer(gl.COLOR_ATTACHMENT0); const o = out.subarray(at, at + row * by);
       if (f.f === gl.RGBA && (f.t === gl.UNSIGNED_BYTE || f.t === gl.UNSIGNED_INT_2_10_10_10_REV) || f.t === gl.FLOAT && f.b === 16) { gl.readPixels(x, y, w, h, f.f, f.t, this.typed(f.t, o)); continue; }
       const n = f.f === gl.RED || f.f === gl.RED_INTEGER ? 1 : f.f === gl.RG || f.f === gl.RG_INTEGER ? 2 : f.f === gl.RGB ? 3 : 4;
-      if (f.k !== 'f') { const t = f.k === 'u' ? new Uint32Array(w * h * 4) : new Int32Array(w * h * 4), d = this.typed(f.t, o); gl.readPixels(x, y, w, h, gl.RGBA_INTEGER, f.k === 'u' ? gl.UNSIGNED_INT : gl.INT, t); for (let i = 0; i < w * h; i++) for (let c = 0; c < n; c++) d[i * n + c] = t[i * 4 + c]; continue; }
+      if (f.k !== 'f') {
+        const type = f.k === 'u' ? gl.UNSIGNED_INT : gl.INT, d = this.typed(f.t, o);
+        if (n === 4 && f.t === type) { gl.readPixels(x, y, w, h, gl.RGBA_INTEGER, type, d); continue; }
+        const t = f.k === 'u' ? new Uint32Array(w * h * 4) : new Int32Array(w * h * 4);
+        gl.readPixels(x, y, w, h, gl.RGBA_INTEGER, type, t);
+        // RGBA_INTEGER returns four components even when the guest stores a single packed word.
+        if (f.t === gl.UNSIGNED_INT_2_10_10_10_REV) {
+          for (let i = 0, j = 0; i < d.length; i++, j += 4) d[i] = t[j] | t[j + 1] << 10 | t[j + 2] << 20 | t[j + 3] << 30;
+        } else for (let i = 0; i < w * h; i++) for (let c = 0; c < n; c++) d[i * n + c] = t[i * 4 + c];
+        continue;
+      }
       if (f.t === gl.UNSIGNED_BYTE) { const t = new Uint8Array(w * h * 4); gl.readPixels(x, y, w, h, gl.RGBA, gl.UNSIGNED_BYTE, t); for (let i = 0; i < w * h; i++) for (let c = 0; c < n; c++) o[i * n + c] = t[i * 4 + c]; continue; }
       const t = new Float32Array(w * h * 4); gl.readPixels(x, y, w, h, gl.RGBA, f.t === gl.UNSIGNED_SHORT_5_6_5 || f.c ? gl.UNSIGNED_BYTE : gl.FLOAT, f.t === gl.UNSIGNED_SHORT_5_6_5 || f.c ? new Uint8Array(t.buffer, 0, w * h * 4) : t); const b = new Uint8Array(t.buffer), d = new Uint16Array(o.buffer, o.byteOffset, o.length >> 1);
       if (f.n === 7) for (let i = 0; i < w * h; i++) d[i] = (b[i * 4] >> 3) << 11 | (b[i * 4 + 1] >> 2) << 5 | b[i * 4 + 2] >> 3; else if (f.t === gl.UNSIGNED_SHORT_5_5_5_1) for (let i = 0; i < w * h; i++) d[i] = (b[i * 4 + 3] >> 7) << 15 | (b[i * 4] >> 3) << 10 | (b[i * 4 + 1] >> 3) << 5 | b[i * 4 + 2] >> 3; else if (f.t === gl.UNSIGNED_SHORT_4_4_4_4) for (let i = 0; i < w * h; i++) d[i] = (b[i * 4 + 3] >> 4) << 12 | (b[i * 4] >> 4) << 8 | (b[i * 4 + 1] >> 4) << 4 | b[i * 4 + 2] >> 4;
@@ -282,12 +305,28 @@ class Gpu {
   }
   // ------------------------------------------------------------ buffers: a copy here, and one in WebGL for every kind of use, which it does not let us mix
   static padded(n) { return n + 255 & ~255; }       // a block of constants in a shader has a multiple of 16 bytes, the buffer for it need not
-  touch(r, a, b) { r.ver++; for (const k in r.gl) { const g = r.gl[k]; g.lo = Math.min(g.lo, a); g.hi = Math.max(g.hi, Math.min(b, r.w)); } }
+  static dirty(g, a, b) {
+    g.lo = Math.min(g.lo, a);
+    g.hi = Math.max(g.hi, b);
+  }
+  touch(r, a, b) {
+    r.ver++; b = Math.min(b, r.w);
+    if (a >= b) return;
+    for (const k in r.gl) Gpu.dirty(r.gl[k], a, b);
+    if (r.tbo) Gpu.dirty(r.tbo, a, b);
+    if (r.packs) for (const t of r.packs.values()) Gpu.dirty(t, a, b);
+  }
+  // Element bindings belong to the guest VAO. The presentation pass uses a separate VAO.
+  element(b) {
+    if (this.now.element === b) return;
+    this.gl.bindBuffer(this.gl.ELEMENT_ARRAY_BUFFER, b);
+    this.now.element = b;
+  }
   buffer(r, kind) {
     const gl = this.gl, t = kind === 'i' ? gl.ELEMENT_ARRAY_BUFFER : gl.COPY_WRITE_BUFFER; let g = r.gl[kind];
     if (g && g.lo >= g.hi) return g.b;
     if (!g) g = r.gl[kind] = { b: gl.createBuffer(), lo: 0, hi: r.w };
-    gl.bindBuffer(t, g.b);
+    if (kind === 'i') this.element(g.b); else gl.bindBuffer(t, g.b);
     if (g.lo || g.hi !== r.w) gl.bufferSubData(t, g.lo, r.data, g.lo, g.hi - g.lo);
     else if (kind === 'u') { gl.bufferData(t, Gpu.padded(r.w), gl.DYNAMIC_DRAW); gl.bufferSubData(t, 0, r.data); }
     else gl.bufferData(t, r.data, gl.DYNAMIC_DRAW);

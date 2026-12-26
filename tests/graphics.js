@@ -65,6 +65,15 @@ function bench() {
       g.turned(sub, { vs: { ins: [] } }, 5, 0, 32768, 1, 0, 0, true, false, false, 0);
     }
   });
+  g.create(5, { target: 0, w: 65536 * 17 });
+  const buf = g.res.get(5), fmt = g.fmts.vertex.get(31);
+  g.repack(buf, 1, 17, fmt);
+  time('20 single-vertex edits in a 65,536-vertex unaligned buffer', () => {
+    for (let i = 0; i < 20; i++) {
+      const at = i * 17 + 1;
+      buf.data[at] ^= 1; g.touch(buf, at, at + 1); g.repack(buf, 1, 17, fmt);
+    }
+  });
   const a = screen(1280, 720); a.draw();
   time('30 small 720p updates', () => { for (let i = 0; i < 30; i++) { a.data[400000] ^= 255; a.draw(); } });
   time('15 full 720p updates', () => { for (let i = 0; i < 15; i++) { a.data.fill(a.data[0] ^ 255); a.draw(); } });
@@ -115,6 +124,88 @@ else {
     const r = g.res.get(8), v = { fmt: 67, a: 1, b: 8196 };
     g.tbo(r, v, t); g.tbo(r, v, t);
     assert.deepEqual(trace('texSubImage2D').map(a => [a[3],a[4],a[5],a[8].byteOffset,a[8].byteLength]), [[0,4096,2,4,32768],[2,4,1,32772,16]]);
+  });
+  test('indexed draws reuse bindings across presentation and switch after resource replacement', () => {
+    const { g, gl, s, draw, w, trace } = scene();
+    const make = () => g.create(4, { target: 0, w: 6 });
+    make(); s.ib = { r: 4, size: 2, off: 0 }; w[3] = 1;
+    const binds = () => trace('bindBuffer').filter(x => x[0] === gl.ELEMENT_ARRAY_BUFFER);
+    draw(); draw(); g.touch(g.res.get(4), 0, 2); draw();
+    g.quad('vec4(1.)', {}, { fbo: null, w: 128, h: 128 }); draw();
+    assert.equal(binds().length, 1);
+    make(); draw();
+    assert.equal(binds().length, 2);
+    assert.notEqual(binds()[0][1], binds()[1][1]);
+    assert.equal(trace('drawElements').length, 5);
+  });
+  test('raster state refreshes after a clear and on changes to guest state', () => {
+    const { g, gl, sub, s, draw, trace } = scene();
+    const fixed = g.fixedState;
+    let changes = 0;
+    g.fixedState = function (...args) { changes++; return fixed.apply(this, args); };
+    sub.objs.get(4).discard = 1;
+    draw(); draw();
+    assert.equal(changes, 1);
+    g.clear(sub, 0, 12); draw();
+    assert.equal(trace('enable').filter(([v]) => v === gl.RASTERIZER_DISCARD).length, 2);
+    s.ref++; draw();
+    s.bcol = [1, 0, 0, 1]; draw();
+    sub.objs.set(4, { ...sub.objs.get(4), cull: 1 }); draw();
+    assert.equal(changes, 5);
+    assert.deepEqual(trace('cullFace').at(-1), [gl.FRONT]);
+  });
+  test('buffer textures clip partial byte writes to a view and split only at row boundaries', () => {
+    const { g, trace } = scene(), v = { fmt: 67, a: 2, b: 12292 }, t = { unit: 0 };
+    g.create(12, { target: 0, w: 4 * 12300 });
+    const r = g.res.get(12), upload = () => g.tbo(r, v, t);
+    const rects = () => trace('texSubImage2D').map(a => [...a.slice(2, 6), a[8].byteOffset, a[8].byteLength]);
+    upload(); const initial = rects();
+    g.touch(r, 0, 8); upload();
+    g.touch(r, (v.b + 1) * 4, r.w); upload();
+    assert.deepEqual(rects(), initial);
+    g.touch(r, 11, 12); upload();
+    assert.deepEqual(rects().at(-1), [0,0,1,1,8,4]);
+    g.touch(r, 8 + 4095 * 4 + 1, 8 + 4096 * 4);
+    g.touch(r, 8 + 8192 * 4, 8 + 8192 * 4 + 5);
+    upload();
+    assert.deepEqual(rects().slice(-3), [[4095,0,1,1,16388,4], [0,1,4096,1,16392,16384], [0,2,2,1,32776,8]]);
+    g.rebuild(); upload();
+    assert.deepEqual(rects().slice(-initial.length), initial);
+  });
+  test('unaligned attributes update only overlapping vertices and skip stride padding', () => {
+    const { g, gl, trace } = scene(), r = g.res.get(2);
+    const pack = () => g.repack(r, 1, 9, g.fmts.vertex.get(28));
+    const t = pack(); pack();
+    assert.equal(trace('bufferData').length, 1);
+    g.touch(r, 5, 10); pack();
+    assert.equal(trace('bufferSubData').length, 0);
+    r.data[12] = 99; g.touch(r, 12, 13);
+    assert.equal(pack(), t);
+    assert.deepEqual(trace('bufferSubData').at(-1), [gl.ARRAY_BUFFER, 4, r.data.slice(10, 14)]);
+    g.touch(r, 13, 20); pack();
+    assert.deepEqual(trace('bufferSubData').at(-1), [gl.ARRAY_BUFFER, 4, Uint8Array.of(...r.data.slice(10,14), ...r.data.slice(19,23))]);
+  });
+  test('texture writes restore unit zero after sampling another unit', () => {
+    const { g, gl, trace } = scene(), r = g.res.get(1);
+    g.bind(1, r.t, {});
+    const box = { x: 0, y: 0, z: 0, w: 1, h: 1, d: 1 };
+    g.write(r, 0, box, g.layout(r, 0, box, 4, 0), new Uint8Array(4));
+    assert.deepEqual(trace('activeTexture').slice(-2), [[gl.TEXTURE0 + 1], [gl.TEXTURE0]]);
+    assert.equal(trace('bindTexture').length, 2);
+  });
+  test('integer texture readback preserves packed and full-width color channels', () => {
+    const { g, gl } = scene(), box = { x: 0, y: 0, z: 0, w: 2, h: 1, d: 1 };
+    const pixels = [1023, 2, 512, 3, 0, 77, 42, 1];
+    let dest;
+    gl.readPixels = (x, y, w, h, fmt, type, out) => { assert.equal(fmt, gl.RGBA_INTEGER); dest = out; out.set(pixels); };
+    function read(format) {
+      g.create(7, { target: 2, w: 2, h: 1, levels: 1, format });
+      return g.read(g.res.get(7), 0, box);
+    }
+    for (const fmt of [225, 253]) assert.deepEqual([...new Uint32Array(read(fmt).buffer)], [0xe0000bff, 0x42a13400]);
+    const raw = read(196);
+    assert.equal(dest.buffer, raw.buffer);
+    assert.deepEqual([...new Uint32Array(raw.buffer)], pixels);
   });
   test('padded texture layers and packed formats preserve pixels', () => {
     const { g, gl, trace } = scene(), box = { x: 0, y: 0, z: 0, w: 2, h: 2, d: 2 };

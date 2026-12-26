@@ -17,18 +17,27 @@ const pageLoaded = () => document.readyState !== 'loading' ? Promise.resolve() :
 new MutationObserver(checkArrived).observe(document.body, { childList: true }); document.addEventListener('readystatechange', checkArrived);
 
 // ---- files next to the page: loaded once and kept in the browser
-const systemDB = f => new Promise((ok, no) => {
-  const r = indexedDB.open('vesper-system', 1); r.onupgradeneeded = () => r.result.createObjectStore('system'); r.onerror = () => no(r.error);
+// One connection for the duration of a download. The writable guest disk is independent.
+const openSystemDB = () => new Promise((ok, no) => {
+  const r = indexedDB.open('vesper-system', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('system');
+  r.onerror = () => no(r.error);
   r.onsuccess = () => {
     const db = r.result;
-    try {
-      const t = db.transaction('system', 'readwrite', { durability: 'relaxed' }), q = f(t.objectStore('system'));
-      t.oncomplete = () => { db.close(); ok(q && q.result); };
-      t.onabort = () => { db.close(); no(t.error); };
-    } catch (e) { db.close(); no(e); }
+    db.onversionchange = () => db.close();
+    ok(db);
   };
 });
+const systemTx = (db, f, mode = 'readwrite') => new Promise((ok, no) => {
+  const t = db.transaction('system', mode, { durability: 'relaxed' });
+  let q, why;
+  t.oncomplete = () => ok(q && q.result);
+  t.onerror = e => { why ||= e.target.error; };
+  t.onabort = () => no(why || t.error);
+  try { q = f(t.objectStore('system')); } catch (e) { no(e); }
+});
 const remote = {
+  writes: Promise.resolve(), tooLarge: Infinity,
   files: {}, all: [], got: 0, size: 0, tell: () => {}, lost: false, PER: 72,      // 72 pieces are one file of the image
   init() {
     for (const k of ['kernel', 'initrd', 'disk', 'root']) this.files[k] = $('#p-' + k).dataset.src.split(' ').map(x => { const [name, size] = x.split(':'); return { name, size: +size, blob: null, buf: null, got: 0, waiting: new Set() }; });
@@ -38,7 +47,8 @@ const remote = {
   async look() {
     try {
       const files = new Map(this.all.map(f => [f.name, f]));
-      await systemDB(o => {
+      this.db = await openSystemDB();
+      await systemTx(this.db, o => {
         const keys = o.getAllKeys();
         keys.onsuccess = () => {
           for (const k of keys.result) {
@@ -57,34 +67,64 @@ const remote = {
     } catch {}
     this.got = this.all.reduce((n, f) => n + f.got, 0);
   },
-  async ask(f, headers) {
-    const r = await fetch(f.name, headers ? { headers, priority: 'high' } : {}); if (r.ok) return r;
+  async ask(f, headers, signal) {
+    const r = await fetch(f.name, headers ? { headers, signal, priority: 'high' } : {}); if (r.ok) return r;
     if (r.status === 404 || r.status === 410) { stop(); cover('There is a new version', 'Vesper was renewed on the web server while this page was open. Your files are safe.', [['Load it', () => location.reload(), true]]); return new Promise(() => {}); }
     throw new Error(`${f.name}: ${r.status}`);
   },
   // again and again, until the connection is back
-  async insist(f) { for (let n = 1; ; n = Math.min(n * 2, 10)) try { const r = await f(); if (this.lost) { this.lost = false; toast('The connection is back.'); } return r; } catch { if (n > 1 && !this.lost) { this.lost = true; toast('A part of the system cannot be loaded. Programs wait for it until the connection is back.', true); } await wait(n * 1000); } },
-  file(f) {
+  async insist(f, signal) {
+    for (let n = 1; !signal?.aborted; n = Math.min(n * 2, 10)) {
+      try {
+        const r = await f();
+        if (this.lost) { this.lost = false; toast('The connection is back.'); }
+        return r;
+      } catch {
+        if (signal?.aborted) return;
+        if (n > 1 && !this.lost) { this.lost = true; toast('A part of the system cannot be loaded. Programs wait for it until the connection is back.', true); }
+        await wait(n * 1000);
+      }
+    }
+  },
+  async keep(f) {
+    if (!this.db || f.size >= this.tooLarge) { this.unkept = true; return; }
+    try {
+      // Wait for the write to commit before getting a disk-backed handle.
+      try { await systemTx(this.db, o => o.put(f.blob, f.name)); }
+      catch (e) {
+        if (!['DataCloneError', 'UnknownError', 'AbortError', 'DataError'].includes(e?.name)) throw e;
+        const bytes = await f.blob.arrayBuffer();
+        await systemTx(this.db, o => o.put(bytes, f.name));
+        return;
+      }
+      const b = await systemTx(this.db, o => o.get(f.name), 'readonly').catch(() => null);
+      if (b instanceof Blob && b.size === f.size) f.blob = b;
+    } catch (e) {
+      // Do not repeat a failed large write for each subsequent chunk. Small files can still fit.
+      if (e?.name === 'QuotaExceededError') this.tooLarge = f.size;
+      if (!this.unkept) console.warn('Vesper could not cache', f.name, e?.name);
+      this.unkept = true;
+    }
+  },
+  file(f, response) {
     return f.loading ||= f.blob ? Promise.resolve(f) : this.insist(async () => {
-      const r = await this.ask(f), from = r.body.getReader(); this.got -= f.got; f.got = 0; f.buf = new Uint8Array(f.size);
-      for (;;) { const { done, value } = await from.read(); if (done) break; if (f.got + value.length > f.size) throw new Error(`${f.name} is not the file it should be`); f.buf.set(value, f.got); f.got += value.length; this.got += value.length; for (const w of f.waiting) if (f.got >= w.end) { f.waiting.delete(w); w.ok(); } this.tell(); }
+      // A server without range support may have already sent the whole file.
+      const r = response || await this.ask(f);
+      response = null;
+      const from = r.body.getReader();
+      this.got -= f.got; f.got = 0; f.buf = new Uint8Array(f.size);
+      for (;;) {
+        const { done, value } = await from.read();
+        if (done) break;
+        if (f.got + value.length > f.size) throw new Error(`${f.name} is not the file it should be`);
+        f.buf.set(value, f.got); f.got += value.length; this.got += value.length;
+        for (const w of f.waiting) if (f.got >= w.end) { f.waiting.delete(w); w.ok(); }
+        this.tell();
+      }
       if (f.got !== f.size) throw new Error(`${f.name} was cut off`);
       f.blob = new Blob([f.buf]); f.buf = null;
-      try {
-        // Let the write commit before requesting a disk-backed handle to the blob.
-        await systemDB(o => o.put(f.blob, f.name));
-        f.blob = await systemDB(o => o.get(f.name)).catch(() => null) || f.blob;
-      } catch (e) {
-        // Some browsers allow byte buffers in IndexedDB but reject blobs.
-        try {
-          if (!['DataCloneError', 'UnknownError', 'AbortError', 'DataError'].includes(e?.name)) throw e;
-          const bytes = await f.blob.arrayBuffer();
-          await systemDB(o => o.put(bytes, f.name));
-        } catch (err) {
-          if (!this.unkept) console.warn('Vesper could not cache', f.name, e?.name, err?.name);
-          this.unkept = true;
-        }
-      }
+      // The guest can use the bytes immediately. Only the final progress notice waits for storage.
+      f.saving = this.writes = this.writes.then(() => this.keep(f));
       return f;
     });
   },
@@ -96,12 +136,50 @@ const remote = {
     let waiter;
     const stream = new Promise(ok => f.waiting.add(waiter = { end, ok })).then(() => f.blob ? bytesOf(f.blob.slice(from, end)) : f.buf.slice(from, end));
     if (patient || f.buf && end - f.got < 2 << 20) return stream;              // about to arrive anyway
-    const range = this.insist(async () => { if (f.blob) return bytesOf(f.blob.slice(from, end)); const r = await this.ask(f, { Range: `bytes=${from}-${end - 1}` }); if (r.status !== 206) { r.body.cancel(); this.file(f); return stream; } const b = await bytesOf(r); if (b.length !== end - from) throw new Error('cut off'); return b; });
-    try { return await Promise.race([range, stream]); } finally { f.waiting.delete(waiter); }
+    const controller = new AbortController();
+    let cancelRange = true;
+    const range = this.insist(async () => {
+      if (f.blob) return bytesOf(f.blob.slice(from, end));
+      const r = await this.ask(f, { Range: `bytes=${from}-${end - 1}` }, controller.signal);
+      if (r.status !== 206) {
+        if (f.loading) r.body.cancel().catch(() => {});
+        else { cancelRange = false; this.file(f, r); }
+        return stream;
+      }
+      const b = await bytesOf(r);
+      if (b.length !== end - from) throw new Error('cut off');
+      cancelRange = false;
+      return b;
+    }, controller.signal);
+    try { return await Promise.race([range, stream]); }
+    finally {
+      f.waiting.delete(waiter);
+      // The sequential stream can overtake an urgent request, especially on fast links.
+      if (cancelRange) controller.abort();
+    }
   },
   async piece(i, patient) { const f = this.files.root[Math.floor(i / this.PER)], at = i % this.PER * STEP; return this.part(f, at, Math.min(f.size, at + STEP), patient); },
-  // everything, one file after the other, so that what the machine asks for in between comes quickly
-  fill() { return this.filling ||= (async () => { for (const f of this.all) await this.file(f); this.done = true; this.tell(); })(); },
+  fill() {
+    return this.filling ||= (async () => {
+      try {
+        const { kernel, initrd, disk, root } = this.files;
+        // Fetch the boot files together. Overlap one large download with its predecessor's write.
+        const boot = Promise.all([...kernel, ...initrd, ...disk].map(f => this.file(f)));
+        let previous;
+        for (const f of root) {
+          await this.file(f);
+          if (previous) await previous;
+          previous = f.saving;
+        }
+        await boot;
+        await this.writes;
+        this.done = true; this.tell();
+      } finally {
+        this.db?.close();
+        this.db = null;
+      }
+    })();
+  },
 };
 if (REMOTE) remote.init();
 

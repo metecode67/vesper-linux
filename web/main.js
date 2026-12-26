@@ -116,7 +116,7 @@ async function growDisk(free, all) {   // in MiB.  There should always be some G
 let keeping = false, release = null, asked = 0;
 const onworker = {
   out(d) { const t = terms.get(d.port); if (t) { t.term.write(d.b); if (Win.active !== t.win) t.win.task.classList.add('news'); } },
-  rom(d) { const w = worker; if (!guestReady && !firstPieces.has(d.i)) late.push(d.i); pushing.delete(d.i); piece(d.i).then(v => sendPiece(w, d.i, v), broken); },
+  rom(d) { if (reading.has(d.i)) return; const w = worker; if (!guestReady && !firstPieces.has(d.i)) late.push(d.i); pushing.delete(d.i); piece(d.i).then(v => sendPiece(w, d.i, v), broken); },
   compiled() {}, log(d) { console.log('machine:', d.s); }, netlog(d) { console.info('net:', d.s); },
   fb(d) { fbSize = [d.w, d.h]; },
   snd(d) { if (d.on) { sndRate = d.rate; sndCh = d.ch; sndAt = 0; } }, pcm(d) { pcm(d.b); },
@@ -179,32 +179,60 @@ async function haveSystem() {
   await remote.look();
   if (remote.got === remote.size) return;
   const ring = el('button', { class: 'pb', id: 't-load', onclick: () => toast(ring.title) }), show = () => { const p = Math.floor(remote.got / remote.size * 100); ring.style.setProperty('--at', p + '%'); ring.title = `${mb(remote.got)} of ${mb(remote.size)} of the system are in this browser. Vesper can be used while the rest is loading.`; ring.setAttribute('aria-label', `Loading, ${p}%`); };
-  let last = 0; remote.tell = () => { if (remote.done) { ring.remove(); toast(remote.unkept ? 'The system is loaded, but this browser does not keep it for the next visit.' : 'The whole system is in this browser now. The next start needs no download.'); } else if (performance.now() - last > 200) { last = performance.now(); show(); } };
+  let last = 0; remote.tell = () => { if (remote.done) { ring.remove(); toast(remote.unkept ? 'The system is loaded. This browser may need to download some files again next time.' : 'The whole system is in this browser now. The next start needs no download.'); } else if (performance.now() - last > 200) { last = performance.now(); show(); } };
   show(); tray.prepend(ring);
 }
 // The first pieces of the image go to the worker without being asked for.  What the machine wants before its turn is sent at once.
-let pushing = new Set(); const late = [];      // late: what a start wanted besides the first pieces (tests/desktop.js: distro/start.list is out of date then)
+let pushing = new Set(), reading = new Set(); const late = [];      // late: what a start wanted besides the first pieces (tests/desktop.js: distro/start.list is out of date then)
 const sendPiece = (w, i, v) => { if (w !== worker) return; if (typeof v === 'string') w.postMessage({ t: 'rom', i, v }); else w.postMessage({ t: 'rom', i, v }, [v.buffer]); };
 async function pushFirst(w) {
-  const pending = pushing = new Set(firstPieces);
-  if (REMOTE) { const f = remote.files.root.at(-1), n = PIECES - +META.tail, at = (+META.tail % remote.PER) * STEP; if (Math.floor(+META.tail / remote.PER) === remote.files.root.length - 1) remote.part(f, at, f.size).then(b => { for (let k = 0; k < n; k++) if (pending.delete(+META.tail + k)) sendPiece(w, +META.tail + k, b.slice(k * STEP, (k + 1) * STEP)); }); }
-  for (const i of pending) {
-    if (w !== worker) return;
-    if (REMOTE && i >= +META.tail) continue;
-    const v = REMOTE ? await remote.piece(i, true) : await piece(i);
-    if (pending.delete(i)) sendPiece(w, i, v);
+  const pending = pushing = new Set(firstPieces), active = reading = new Set();
+  const tail = +META.tail, files = REMOTE && remote.files.root;
+  async function pushTail(i, f) {
+    // Fetch the inode table in one range per file, even when it straddles a file boundary.
+    const at = i % remote.PER * STEP, n = Math.ceil((f.size - at) / STEP);
+    for (let k = 0; k < n; k++) active.add(i + k);
+    const b = await remote.part(f, at, f.size);
+    for (let k = 0; k < n; k++) {
+      active.delete(i + k);
+      if (pending.delete(i + k)) sendPiece(w, i + k, b.slice(k * STEP, (k + 1) * STEP));
+    }
   }
+  const jobs = [];
+  if (REMOTE) for (let i = tail; i < PIECES;) {
+    const file = Math.floor(i / remote.PER);
+    jobs.push(pushTail(i, files[file]));
+    i = (file + 1) * remote.PER;
+  }
+  const iter = pending.values();
+  async function push() {
+    for (const i of iter) {
+      if (w !== worker) return;
+      if (REMOTE && i >= tail) continue;
+      // The worker may still request a faster range for bytes waiting on a sequential stream.
+      if (REMOTE && files[Math.floor(i / remote.PER)].blob) active.add(i);
+      const v = REMOTE ? await remote.piece(i, true) : await piece(i);
+      active.delete(i);
+      if (pending.delete(i)) sendPiece(w, i, v);
+    }
+  }
+  // Keep a few independent disk reads in flight on a warm start.
+  const lanes = REMOTE && files[0].blob ? 4 : 1;
+  for (let i = 0; i < lanes; i++) jobs.push(push());
+  await Promise.all(jobs);
 }
 async function start() {
   if (typeof WebAssembly !== 'object' || !WebAssembly.Suspending) {
     cover('This browser is missing a piece', 'Vesper runs every Linux process on its own WebAssembly stack, which needs JavaScript Promise Integration (JSPI). Chrome, Edge and other Chromium browsers have it from version 137 on; other browsers may have it, or a setting for it, by now.', [['Try again', () => location.reload(), true]]);
     return;
   }
-  if (REMOTE) { await haveSystem(); remote.file(remote.files.root[0]); remote.fill(); }
+  const system = REMOTE && haveSystem().then(() => { remote.fill(); });
   const blob = URL.createObjectURL(new Blob([(await arrived('p-worker')).textContent], { type: 'text/javascript' }));
-  worker = new Worker(blob); URL.revokeObjectURL(blob); pushFirst(worker).catch(broken);
+  worker = new Worker(blob); URL.revokeObjectURL(blob);
   worker.onmessage = e => { const f = onworker[e.data.t]; if (f) f(e.data); };
   worker.onerror = e => { onworker.crash({ s: `${e.message} (${e.lineno}:${e.colno})` }); };
+  if (REMOTE) await system;
+  pushFirst(worker).catch(broken);
   keeping = false; upgradedDisk = false; let st = given, fresh = false; given = null;
   let blocks = null;
   const kernel = payload('kernel'), initrd = payload('initrd'), shipped = async f => unpackDisk(new Blob([await payload('disk')]), f);

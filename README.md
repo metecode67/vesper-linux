@@ -5,7 +5,8 @@ WebAssembly. It runs ordinary x86_64 programs, for the terminal, Wayland, X11, W
 desktop made of HTML. No server, no installation, works from `file://`.
 
 **Try it: <https://metecode67.github.io/vesper-linux/>.** The page starts downloading immediately. The desktop starts after about 15 MB,
-and the rest of the 233 MB loads in the background. The browser caches it when storage space permits.
+and the rest of the 233 MB loads in the background. Vesper starts using each file as soon as it arrives while the
+browser saves a copy for next time. If storage runs low, the next visit downloads only the missing files.
 
 New installations use the public Wisp relay at `wss://wisp.mercurywork.shop/`. Its operator can see destinations and unencrypted traffic.
 To turn it off, clear *Settings > Network > Relay*. You can also [run your own relay](#a-real-network).
@@ -83,7 +84,8 @@ asks `filesd` in the machine through `/dev/hostfiles`. Their protocols are descr
 **3D graphics** need no driver of ours in the machine: the kernel sees a virtio graphics card (its own `virtio-gpu` driver, with
 `arch/wasm/drivers/gpu.c` as the bus), and Mesa speaks to it with its driver for virtual machines, virgl. The card is `web/gpu.js`: it carries
 out Mesa's command stream with WebGL 2 and translates its shaders from TGSI to GLSL (`web/tgsi.js`). Pictures go from there to the windows
-without a copy. Direct3D is Wine's translation to OpenGL. `tests/gl` draws some 300 small pictures and compares them with those
+without a copy. When a program updates a buffer, the renderer tracks the changed byte range so it can upload just the
+affected texels and repack only the affected vertices. Direct3D is Wine's translation to OpenGL. `tests/gl` draws some 300 small pictures and compares them with those
 of Mesa on a real processor.
 
 **Saving the running machine** means copying its memory, but the WebAssembly stacks of its tasks cannot be copied. So the kernel's own freezer
@@ -207,6 +209,7 @@ checksums in their lists, Alpine's list by its signature; so two builds some wee
 | `node tests/gl/run.js vesper.html` | OpenGL on the page's graphics card, compared with Mesa on a real processor |
 | `node tests/graphics.js` | check WebGL commands, texture uploads, vertex formats and framebuffer updates without a browser |
 | `node tests/graphics.js --bench [path/to/web]` | measure CPU time for draw preparation and screen updates with simulated WebGL calls |
+| `node tests/loader.js` | check startup with slow storage, limited quota, cached files and servers with or without range support |
 | `node tests/runtime.js` | check the HTML encoding, disk reads and writes, and network packets without a build |
 | `node --expose-gc tests/perf.js [path/to/web]` | local timings for decoding, disk I/O, directory dates, software search and HTTP uploads, without a build |
 | `node tests/disk.js SEED` | the kept disk against a plain array, with a store that fails now and then |
