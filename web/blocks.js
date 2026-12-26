@@ -31,6 +31,13 @@ class BlockStore {
   clear() { return this.tx('readwrite', s => s.clear()); }
   count() { return this.read(s => s.count()); }
   keys() { return this.read(s => s.getAllKeys()); }
-  async range(from, to, most) { const q = IDBKeyRange.bound(from, to), [k, v] = await this.read(s => [s.getAllKeys(q, most), s.getAll(q, most)]); return k.map((i, n) => [i, new Uint8Array(v[n])]); }
+  async range(from, to, most) {
+    if (from === to) {
+      const b = await this.read(s => s.get(from));
+      return b ? [[from, new Uint8Array(b)]] : [];
+    }
+    const q = IDBKeyRange.bound(from, to), [k, v] = await this.read(s => [s.getAllKeys(q, most), s.getAll(q, most)]);
+    return k.map((i, n) => [i, new Uint8Array(v[n])]);
+  }
   async *all() { for (let at = 0; ;) { const l = await this.range(at, 2 ** 40, 128); if (!l.length) return; yield l; at = l[l.length - 1][0] + 1; } }
 }

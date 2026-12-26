@@ -22,12 +22,12 @@ class Conn {                           // our end of a TCP connection
     this.una = this.snd;
   }
   send(flags, data, seq = this.snd, opts) { this.st.tcpOut(this, flags, data || new Uint8Array(0), seq, opts); }
-  write(b) { if (this.state === 'closed' || !b.length) return; this.q.push(b); this.qlen += b.length; this.pump(); }
+  write(b) { if (this.state === 'closed' || !b.length) return; this.q.push(b); this.qlen += b.length; this.st.queued += b.length; this.pump(); }
   // resolves once little enough is waiting, so that big downloads do not pile up
   drained() { return this.qlen < 262144 || this.state === 'closed' ? Promise.resolve() : new Promise(r => { this.ondrain = r; }); }
   end() { if (!this.fin) { this.fin = true; this.pump(); } }
   reset() { if (this.state !== 'closed') { this.send(0x14); this.drop(); } }
-  drop() { this.state = 'closed'; this.st.conns.delete(this.key); clearTimeout(this.rto); this.qlen = 0; this.q = []; if (this.ondrain) { this.ondrain(); this.ondrain = null; } }
+  drop() { this.state = 'closed'; this.st.conns.delete(this.key); clearTimeout(this.rto); this.st.queued -= this.qlen; this.qlen = 0; this.q = []; if (this.ondrain) { this.ondrain(); this.ondrain = null; } }
   pump() {
     if (this.state !== 'open' && this.state !== 'closing') return;
     while (this.qlen) {
@@ -36,13 +36,19 @@ class Conn {                           // our end of a TCP connection
       let b = this.q[0];
       if (b.length > room) { this.q[0] = b.subarray(room); b = b.subarray(0, room); } else {
         this.q.shift();
-        while (b.length < room && this.q.length) {      // fill the segment
-          const c = this.q[0], k = Math.min(room - b.length, c.length);
-          b = cat(b, c.subarray(0, k));
-          if (k === c.length) this.q.shift(); else this.q[0] = c.subarray(k);
+        if (b.length < room && this.q.length) {        // coalesce small writes once per segment
+          const segment = new Uint8Array(Math.min(room, this.qlen));
+          segment.set(b);
+          for (let at = b.length; at < segment.length;) {
+            const c = this.q[0], k = Math.min(segment.length - at, c.length);
+            if (k === c.length) segment.set(this.q.shift(), at);
+            else { segment.set(c.subarray(0, k), at); this.q[0] = c.subarray(k); }
+            at += k;
+          }
+          b = segment;
         }
       }
-      this.qlen -= b.length;
+      this.qlen -= b.length; this.st.queued -= b.length;
       this.inflight.push([this.snd, b]);
       this.send(0x18, b);
       this.snd = (this.snd + b.length) >>> 0;
@@ -95,13 +101,19 @@ class Conn {                           // our end of a TCP connection
 const DIRECT = /^(pypi\.org|files\.pythonhosted\.org|registry\.npmjs\.org|cache\.nixos\.org|raw\.githubusercontent\.com|cdn\.jsdelivr\.net|unpkg\.com|(piston-(meta|data)|launcher(meta)?)\.mojang\.com)$/;
 
 class Wisp {                           // https://github.com/MercuryWorkshop/wisp-protocol, version 1
-  constructor(url, { log, backlog, state }) { Object.assign(this, { url: url.replace(/\/*$/, '/'), log, backlog, state, streams: new Map(), next: 1, room: 0, late: [], pause: 1000 }); this.connect(); }
-  stop() { this.stopped = true; if (this.shut) this.shut(); }
+  constructor(url, { log, backlog, state }) { Object.assign(this, { url: url.replace(/\/*$/, '/'), log, backlog, state, streams: new Map(), next: 1, room: 0, pause: 1000 }); this.connect(); }
+  stop() {
+    this.stopped = true;
+    if (this.shut) this.shut();
+    clearTimeout(this.reconnect); this.send = null;
+    for (const s of this.streams.values()) s.over(3);
+  }
   async connect() {
-    if (this.stopped) return; let send; const open = s => { send = s; }, got = b => { this.got(b, d => send(d)); };
+    if (this.stopped) return; let send; const open = s => { send = s; }, got = b => { if (!this.stopped) this.got(b, d => send(d)); };
     try {
       if (typeof WebSocketStream !== 'undefined') {     // this kind can wait when the machine is slower than the network
         const ws = new WebSocketStream(this.url), { readable, writable } = await ws.opened, w = writable.getWriter(), r = readable.getReader();
+        if (this.stopped) { ws.close(); return; }
         this.shut = () => ws.close(); open(b => { w.write(b).catch(() => {}); });
         for (;;) { const { value, done } = await r.read(); if (done) break; if (typeof value !== 'string') got(new Uint8Array(value)); while (this.backlog() > 16777216) await new Promise(r => setTimeout(r, 4)); }
       } else await new Promise((ok, no) => {
@@ -109,15 +121,17 @@ class Wisp {                           // https://github.com/MercuryWorkshop/wis
         ws.onmessage = e => { if (typeof e.data !== 'string') got(new Uint8Array(e.data)); }; ws.onclose = ok; ws.onerror = () => no(new Error('no connection'));
       });
     } catch (e) { this.log('relay: ' + e.message); }
-    if (this.send) this.log('relay: connection lost'); this.send = null; this.state(false); for (const s of [...this.streams.values()]) if (!this.late.includes(s)) s.over(3);
-    if (this.stopped) return; setTimeout(() => this.connect(), this.pause); this.pause = Math.min(this.pause * 2, 30000);
+    if (this.stopped) return;
+    if (this.send) this.log('relay: connection lost'); this.send = null; this.state(false);
+    for (const s of this.streams.values()) if (!s.deadline) s.over(3);
+    this.reconnect = setTimeout(() => this.connect(), this.pause); this.pause = Math.min(this.pause * 2, 30000);
   }
   packet(type, id, ...b) { this.send(cat([type, id & 255, id >> 8 & 255, id >> 16 & 255, id >>> 24], ...b)); }
   got(m, send) {
     if (m.length < 5) return; const v = new DataView(m.buffer, m.byteOffset, m.length), id = v.getUint32(1, true), s = this.streams.get(id), b = m.subarray(5);
     if (m[0] === 3 && !id) {                                    // the greeting
       this.room = v.getUint32(5, true); this.send = send; this.pause = 1000; this.log('relay: connected'); this.state(true);
-      const l = this.late; this.late = []; for (const s of l) if (this.streams.has(s.id)) s.begin();
+      for (const s of this.streams.values()) if (s.deadline) s.begin();
     } else if (!s) return;
     else if (m[0] === 2) s.ondata(b); else if (m[0] === 3) { s.room = v.getUint32(5, true); s.pump(); } else if (m[0] === 4) s.over(b[0]);
   }
@@ -125,10 +139,14 @@ class Wisp {                           // https://github.com/MercuryWorkshop/wis
   open(kind, host, port, ondata, onclose) {
     const w = this, id = w.next++, q = [];
     const s = { id, room: 0, ondata, get waiting() { return q.length; },
-      begin() { s.room = kind === 1 ? w.room : Infinity; w.packet(1, id, [kind, port & 255, port >> 8], enc8(host)); s.pump(); },
+      begin() { clearTimeout(s.deadline); s.deadline = null; s.room = kind === 1 ? w.room : Infinity; w.packet(1, id, [kind, port & 255, port >> 8], enc8(host)); s.pump(); },
       pump() { while (q.length && s.room > 0 && w.send) { const l = [q.shift()]; if (kind === 1) for (let n = l[0].length; q.length && n + q[0].length <= 32768;) { n += q[0].length; l.push(q.shift()); } s.room--; w.packet(2, id, ...l); } },
-      write(b) { q.push(b); if (w.send) s.pump(); }, over(why) { if (w.streams.delete(id)) onclose(why); }, close() { if (w.streams.delete(id) && w.send) w.packet(4, id, [2]); } };
-    w.streams.set(id, s); if (w.send) s.begin(); else { w.late.push(s); setTimeout(() => { const i = w.late.indexOf(s); if (i >= 0) { w.late.splice(i, 1); s.over(0x43); } }, 15000); }
+      write(b) { q.push(b); if (w.send) s.pump(); },
+      over(why) { clearTimeout(s.deadline); if (w.streams.delete(id)) onclose(why); },
+      close() { clearTimeout(s.deadline); if (w.streams.delete(id) && w.send) w.packet(4, id, [2]); } };
+    // Only streams still waiting for the greeting have an active deadline.
+    w.streams.set(id, s);
+    if (w.send) s.begin(); else s.deadline = setTimeout(() => s.over(0x43), 15000);
     return s;
   }
 }
@@ -139,12 +157,17 @@ class Network {
     this.o = opts; this.conns = new Map(); this.names = new Map(); this.byName = new Map(); this.nextIp = 0xc6120001;
     this.out = []; this.guestMac = [255, 255, 255, 255, 255, 255]; this.id = 1; this.sport = 40000; this.tx = 0; this.rx = 0;
     this.certs = new Map(); if (opts.saved) { const { names, byName, nextIp, guestMac } = opts.saved; Object.assign(this, { names, byName, nextIp, guestMac }); }
+    this.queued = 0;                    // sum of TCP send queues for Wisp backpressure
     this.calls = new Map(); this.shy = new Set(); this.setWisp(opts.wisp);
     if (opts.relay) this.openRelay(opts.relay);
     else this.tls = typeof crypto !== 'undefined' && crypto.subtle ? (opts.saved && opts.saved.ca ? loadCA(opts.saved.ca) : makeCA()).catch(e => { this.log('tls: ' + e.message); return null; }) : Promise.resolve(null);
   }
   log(s) { this.o.log && this.o.log(s); }
-  setWisp(url) { if (this.wisp) { this.wisp.stop(); this.wisp = null; } if (url) this.wisp = new Wisp(url, { log: s => this.log(s), backlog: () => { let n = 0; for (const c of this.conns.values()) n += c.qlen; return n; }, state: on => this.o.online && this.o.online(on) }); }
+  setWisp(url) {
+    if (this.o.relay) return;           // Ethernet already handles every frame
+    if (this.wisp) { this.wisp.stop(); this.wisp = null; }
+    if (url) this.wisp = new Wisp(url, { log: s => this.log(s), backlog: () => this.queued, state: on => this.o.online && this.o.online(on) });
+  }
   // for a saved machine: its connections end, but the addresses that its programs know stay good
   async save() { const ca = this.tls && await this.tls; return { ca: ca ? await saveCA(ca) : null, names: this.names, byName: this.byName, nextIp: this.nextIp, guestMac: this.guestMac }; }
   caPem() { return this.tls ? this.tls.then(ca => ca && ca.pem) : Promise.resolve(null); }
@@ -160,11 +183,20 @@ class Network {
 
   // ---- frames
   congested() { return this.out.length > 512; }
-  toGuest(f) { this.rx += f.length; this.out.push(f); this.flush(); }
+  toGuest(f) {
+    this.rx += f.length;
+    if (!this.out.length && this.o.toGuest(f, !!this.ws)) return;
+    this.out.push(f);
+    if (this.out.length > 1) this.flush();
+    else this.retry();
+  }
   flush() {
     let n = 0;
     while (n < this.out.length && this.o.toGuest(this.out[n], !!this.ws)) n++;
-    this.out.splice(0, n);
+    if (n) this.out.splice(0, n);
+    this.retry();
+  }
+  retry() {
     if (this.out.length && !this.timer) this.timer = setTimeout(() => { this.timer = 0; this.flush(); if (!this.out.length) for (const c of this.conns.values()) c.pump(); }, 2);
   }
   fromGuest(f) {
@@ -172,7 +204,7 @@ class Network {
     if (this.ws) { if (this.pend) this.pend.push(f); else if (this.ws.readyState === 1) this.ws.send(f); return; }
     if (f.length < 34) return;
     const v = new DataView(f.buffer, f.byteOffset, f.length), type = v.getUint16(12);
-    this.guestMac = [...f.subarray(6, 12)];
+    for (let i = 0; i < 6; i++) this.guestMac[i] = f[6 + i];
     if (type === 0x806 && v.getUint16(20) === 1) {
       const ip = v.getUint32(38);
       if (ip === v.getUint32(28) || ip === GUEST) return;      // probes for its own address
@@ -185,25 +217,25 @@ class Network {
       else if (f[23] === 1 && p[0] === 8) {
         const r = p.slice(); r[0] = 0;
         const c = (r[2] << 8 | r[3]) + 0x800; r[2] = (c >> 8) + (c >> 16) & 255; r[3] = c + (c >> 16);
-        this.ip(1, dst, src, r);
+        const frame = this.ipFrame(1, dst, src, r.length); frame.set(r, 34); this.toGuest(frame);
       }
     }
   }
-  ip(proto, src, dst, p) {
-    const f = new Uint8Array(34 + p.length), v = new DataView(f.buffer);
+  // Reserve the transport payload in the Ethernet frame, so TCP and UDP only copy the data once.
+  ipFrame(proto, src, dst, n) {
+    const f = new Uint8Array(34 + n), v = new DataView(f.buffer);
     f.set(this.guestMac); f.set(GWMAC, 6); f[12] = 8;
-    f[14] = 0x45; v.setUint16(16, 20 + p.length); v.setUint16(18, this.id++ & 0xffff); f[20] = 0x40; f[22] = 64; f[23] = proto;
+    f[14] = 0x45; v.setUint16(16, 20 + n); v.setUint16(18, this.id++ & 0xffff); f[20] = 0x40; f[22] = 64; f[23] = proto;
     v.setUint32(26, src); v.setUint32(30, dst);
     let s = 0;
     for (let i = 14; i < 34; i += 2) s += v.getUint16(i);
     s = (s & 0xffff) + (s >> 16); v.setUint16(24, ~(s + (s >> 16)) & 0xffff);
-    f.set(p, 34);
-    this.toGuest(f);
+    return f;
   }
   udp(src, sport, dst, dport, data) {
-    const p = new Uint8Array(8 + data.length), v = new DataView(p.buffer);
-    v.setUint16(0, sport); v.setUint16(2, dport); v.setUint16(4, p.length); p.set(data, 8);
-    this.ip(17, src, dst, p);
+    const f = this.ipFrame(17, src, dst, 8 + data.length), v = new DataView(f.buffer, 34);
+    v.setUint16(0, sport); v.setUint16(2, dport); v.setUint16(4, 8 + data.length); f.set(data, 42);
+    this.toGuest(f);
   }
 
   // ---- DHCP, DNS
@@ -262,11 +294,12 @@ class Network {
 
   // ---- TCP
   tcpOut(c, flags, data, seq, opts) {
-    const o = opts || [], p = new Uint8Array(20 + o.length + data.length), v = new DataView(p.buffer);
+    const n = opts ? opts.length : 0, f = this.ipFrame(6, c.lip, GUEST, 20 + n + data.length), v = new DataView(f.buffer, 34);
     v.setUint16(0, c.lport); v.setUint16(2, c.rport); v.setUint32(4, seq); v.setUint32(8, flags & 16 ? c.rcv : 0);
-    p[12] = (5 + o.length / 4) << 4; p[13] = flags; v.setUint16(14, flags & 2 ? 65535 : 32768);      // scale 5: 1 MiB
-    p.set(o, 20); p.set(data, 20 + o.length);
-    this.ip(6, c.lip, GUEST, p);
+    v.setUint8(12, (5 + n / 4) << 4); v.setUint8(13, flags); v.setUint16(14, flags & 2 ? 65535 : 32768);      // scale 5: 1 MiB
+    if (opts) f.set(opts, 54);
+    f.set(data, 54 + n);
+    this.toGuest(f);
   }
   static options(p) {
     const o = { mss: 536, scale: -1 };
@@ -375,7 +408,17 @@ class Network {
         }
       } catch (e) { this.log(`http ${host}: ${e.message}`); c.reset(); } finally { busy = false; }
     };
-    c.ondata = d => { buf = buf.length ? cat(buf, d) : d.slice(); step(); };
+    c.ondata = d => {
+      // A POST may come in thousands of segments. Grow geometrically, copying
+      // only bytes already received, regardless of the advertised length.
+      const at = buf.length, n = at + d.length;
+      if (n > buf.buffer.byteLength) {
+        const next = new Uint8Array(Math.max(n, at * 2));
+        next.set(buf); buf = next;
+      }
+      buf = new Uint8Array(buf.buffer, 0, n);
+      buf.set(d, at); step();
+    };
     c.onend = () => { gone = true; if (!busy) c.end(); };
   }
   async serve(c, r, host, tls, port, gone) {
@@ -388,7 +431,7 @@ class Network {
       if (hh && hh !== ipStr(GW)) host = hh; else if (port === 8080) host += ':8080';
     }
     if (host === 'gateway.vesper' || host === ipStr(GW)) return say(200, 'OK', `Vesper gateway\nto guest ${this.rx} bytes, from guest ${this.tx} bytes, ${this.conns.size} connections\nnames looked up:\n${[...this.names].map(([a, n]) => `  ${ipStr(a)}  ${n}`).join('\n')}\n`);
-    const headers = {}, body = r.parts.length && r.method !== 'GET' && r.method !== 'HEAD' ? cat(...r.parts) : undefined;
+    const headers = {}, body = r.parts.length && r.method !== 'GET' && r.method !== 'HEAD' ? (r.parts.length === 1 ? r.parts[0] : cat(...r.parts)) : undefined;
     for (const k of ['accept', 'accept-language', 'range', 'content-type', 'authorization']) if (r.h[k]) headers[k] = r.h[k];
     const urls = [`https://${host}${url}`];
     if (!tls) urls.push(`http://${host}${url}`);

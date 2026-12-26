@@ -20,7 +20,13 @@ const softTitles = new Map([...SHELF.flatMap(x => x[2]).filter(x => x[1]), ...EL
 const soft = { list: null, by: null, have: new Map(), jobs: new Map(), queue: [], free: 0 };
 async function softIndex() {
   if (soft.list) return; const t = dec.decode(await fs.read('/usr/share/vesper/packages', 32 << 20));
-  soft.list = [...ELSEWHERE.filter(p => !p.if || has[p.if]).map(p => ({ version: '', low: (p.id + ' ' + p.title + ' ' + p.d).toLowerCase(), ...p })), ...t.split('\n').filter(l => l && l[0] !== '#').map(l => { const [id, version, , prog, d] = l.split('\t'); return { id, version, prog, d: d || '', low: (id + ' ' + (d || '')).toLowerCase() }; }).filter(p => !ELSEWHERE.some(x => x.id === p.id))]; soft.by = new Map(soft.list.map(p => [p.id, p]));
+  soft.list = [...ELSEWHERE.filter(p => !p.if || has[p.if]).map(p => ({ version: '', low: (p.id + ' ' + p.title + ' ' + p.d).toLowerCase(), ...p })), ...t.split('\n').filter(l => l && l[0] !== '#').map(l => { const [id, version, , prog, d] = l.split('\t'); return { id, version, prog, d: d || '', low: (id + ' ' + (d || '')).toLowerCase() }; }).filter(p => !ELSEWHERE.some(x => x.id === p.id))];
+  soft.by = new Map();
+  for (const p of soft.list) {
+    p.lowerId = p.id.toLowerCase();
+    p.penalty = /^(python|perl|haskell|lua|ocaml|ruby|emacs|vim)\S*(Packages|Plugins|-)/.test(p.id) ? 10 : 0;
+    soft.by.set(p.id, p);
+  }
 }
 async function softHave() {            // what is installed, and how much room is left
   const r = await fs.call('exec', '/', `vpkg installed; echo =; apk list -I ${ELSEWHERE.filter(p => p.apk).map(p => p.id).join(' ')} 2>/dev/null | cut -d' ' -f1; echo =; webview2 status 2>/dev/null`), [nix, apk, wv] = dec.decode(r.data).split(/^=$/m);
@@ -34,8 +40,17 @@ const softOld = () => soft.by ? [...soft.have].filter(([id, h]) => { const p = s
 const appImages = () => extra.filter(a => /^appimage-/.test(a.id)).map(a => ({ id: a.id, title: a.n, version: '', d: a.d || 'AppImage', app: a, file: (/"([^"]+)"/.exec(a.exec) || [])[1] || '', from: 'a file of yours' }));
 const softApp = id => { const h = soft.have.get(id); return h && extra.find(a => !a.hidden && a.exec && h.programs.includes(a.exec.trim().split(/\s+/)[0].replace(/^"|"$/g, '').split('/').pop())); };
 function softFind(q) {                 // the name counts more than the description
-  const w = q.toLowerCase().split(/\s+/).filter(Boolean), out = [];
-  for (const p of soft.list) { let s = 0; const id = p.id.toLowerCase(); for (const x of w) { const i = p.low.indexOf(x); if (i < 0) { s = -1; break; } s += id === x || p.prog === x ? 100 : id.startsWith(x) ? 40 : id.includes(x) ? 20 : new RegExp('\\b' + x.replace(/[^\w]/g, '\\$&')).test(p.low) ? 8 : 2; } if (s > 0) out.push([s - id.length / 50 - (/^(python|perl|haskell|lua|ocaml|ruby|emacs|vim)\S*(Packages|Plugins|-)/.test(p.id) ? 10 : 0), p]); }
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean), out = [];
+  const boundaries = words.map(x => new RegExp('\\b' + x.replace(/[^\w]/g, '\\$&')));
+  for (const p of soft.list) {
+    let s = 0; const id = p.lowerId;
+    for (let i = 0; i < words.length; i++) {
+      const x = words[i];
+      if (!p.low.includes(x)) { s = -1; break; }
+      s += id === x || p.prog === x ? 100 : id.startsWith(x) ? 40 : id.includes(x) ? 20 : boundaries[i].test(p.low) ? 8 : 2;
+    }
+    if (s > 0) out.push([s - id.length / 50 - p.penalty, p]);
+  }
   return out.sort((a, b) => b[0] - a[0]).map(x => x[1]);
 }
 let softWin = null;

@@ -37,7 +37,7 @@ class Machine {
   }
 
   dv16(p) { return this.u8[p] | this.u8[p + 1] << 8; }
-  str(p, n) { p >>>= 0; return this.dec.decode(this.u8.slice(p, p + n)); }
+  str(p, n) { p >>>= 0; return this.dec.decode(this.u8.subarray(p, p + n)); }
 
   // ---- interrupts ---------------------------------------------------------
   irq(n) {
@@ -193,7 +193,7 @@ class Machine {
   jitCompile(p, n) {
     p >>>= 0;
     try {
-      const mod = new WebAssembly.Module(this.u8.slice(p, p + n));
+      const mod = new WebAssembly.Module(this.u8.subarray(p, p + n));
       const inst = new WebAssembly.Instance(mod, this.jitImports);
       let slot = this.jitFree.pop();
       if (slot === undefined) slot = this.table.grow(64), this.jitFree.push(...Array.from({ length: 63 }, (_, i) => slot + 63 - i));

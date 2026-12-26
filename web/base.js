@@ -23,7 +23,7 @@ const HOME = '/root', DESKTOP = HOME + '/Desktop', TRASH = HOME + '/.local/share
 const pristineHead = document.head.innerHTML, pristineApp = document.getElementById('app').outerHTML;
 
 // ------------------------------------------------------------- settings
-const defaults = { memory: 0, disk: 0, auto: null, keep: true, relay: '', wisp: '', webjs: true, corsProxy: '', font: 14, fb: '1024x768', cmdline: '', crisp: false, wall: 'blue', theme: 'light', look: 0, keys: 'auto', sharp: false, gpu: true, volume: 100, view: 'icons', hidden: false, sort: 'name', down: false, zoom: 2, tree: true };
+const defaults = { memory: 0, disk: 0, auto: null, keep: true, relay: '', wisp: 'wss://wisp.mercurywork.shop/', webjs: true, corsProxy: '', font: 14, fb: '1024x768', cmdline: '', crisp: false, wall: 'blue', theme: 'light', look: 0, keys: 'auto', sharp: false, gpu: true, volume: 100, view: 'icons', hidden: false, sort: 'name', down: false, zoom: 2, tree: true };
 let cfg = { ...defaults };
 try { cfg = { ...defaults, ...JSON.parse(localStorage.getItem('vesper') || '{}') }; } catch {}
 if (cfg.look < 4) { cfg.look = 4; cfg.theme = 'light'; if (cfg.wall === 'dusk') cfg.wall = 'blue'; }        // the desktop of version 4: once, then it is up to the settings
@@ -53,7 +53,12 @@ function packDisk(size, batches) {     // batches: async iterator of [[index, by
   const s = new ReadableStream({ start(c) { c.enqueue(new Uint8Array(head.buffer)); }, async pull(c) {
     for (;;) {
       const { done, value } = await it.next(); if (done) return c.close();
-      const l = value.filter(([, b]) => b.some(x => x)); if (!l.length) continue;
+      const l = value.filter(([, b]) => {
+        const words = new Uint32Array(b.buffer, b.byteOffset, BLOCK / 4);
+        for (let i = 0; i < words.length; i++) if (words[i]) return true;
+        return false;
+      });
+      if (!l.length) continue;
       const r = new Uint8Array(l.length * (4 + BLOCK)), v = new DataView(r.buffer); l.forEach(([i, b], k) => { v.setUint32(k * (4 + BLOCK), i); r.set(b, k * (4 + BLOCK) + 4); });
       return c.enqueue(r);
     }

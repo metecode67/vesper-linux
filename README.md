@@ -4,8 +4,11 @@ A Linux distribution in one HTML file. Open `vesper.html` and a real Linux 6.18 
 WebAssembly. It runs ordinary x86_64 programs, for the terminal, Wayland, X11, Windows and Java, and puts their windows on a
 desktop made of HTML. No server, no installation, works from `file://`.
 
-**Try it: <https://metecode67.github.io/vesper-linux/>.** It starts after about 15 MB; the rest of its
-233 MB loads in the background and stays in the browser.
+**Try it: <https://metecode67.github.io/vesper-linux/>.** The page starts downloading immediately. The desktop starts after about 15 MB,
+and the rest of the 233 MB loads in the background and stays in the browser.
+
+New installations use the public Wisp relay at `wss://wisp.mercurywork.shop/`. Its operator can see destinations and unencrypted traffic.
+To turn it off, clear *Settings > Network > Relay*. You can also [run your own relay](#a-real-network).
 
 The single file is not in this repository, because GitHub takes no files of its size (274 MB). *Settings > Save and load > Save as HTML* on that
 site makes one, or `./build.sh`, the first time in about 25 minutes, see [Building](#building).
@@ -88,12 +91,12 @@ first brings every program to the way back to user mode, and its threads into th
 empty stack (`arch/wasm/kernel/state.c`). In a loaded machine all of them do that once, and go on. The graphics card, the
 certificate of the gateway and the windows of the page are saved as well (`web/gpu.js`, `worker.js`, `state.js`).
 
-**The network** ends in the page. TCP from the guest is answered by a small stack in JavaScript, HTTP and HTTPS go out
-through `fetch`. For HTTPS the page is a gateway with a certificate authority of its own, made new at every boot, that only
-this machine trusts. It prefers ChaCha20-Poly1305 (`web/chacha.c`), which costs the emulated processor a fraction of AES.
+**The network** uses a small TCP stack in JavaScript. The page fetches HTTPS from selected package sites directly.
+With Wisp turned off, it also tries to fetch other HTTP and HTTPS requests itself. For these HTTPS requests the page is a
+gateway with a certificate authority of its own, made new at every boot, that only this machine trusts. It prefers ChaCha20-Poly1305 (`web/chacha.c`), which costs the emulated processor a fraction of AES.
 
-**Another way out** is a relay: a program on your computer that opens TCP and UDP connections for the page, which sends them all through one WebSocket
-(the protocol is Wisp, version 1). Encrypted connections stay encrypted from the program in the machine to the site. *Web* is a window of the page:
+**The Wisp relay** opens TCP and UDP connections for the page through one WebSocket (Wisp version 1).
+The relay can be public or run on your computer. Encrypted connections stay encrypted from the program in the machine to the site. *Web* is a window of the page:
 `webd` in the machine loads what it shows with libcurl, keeps the cookies and checks what a site may read from another, and the page shows it in a
 frame without any rights of its own (`web/browser.js`, `distro/src/webd.c`).
 
@@ -131,9 +134,8 @@ Sounds may not be read by web pages: they come from the `assets` folder of your 
 
 ## Limits
 
-- **Network:** a page may only read from sites that allow it (CORS). PyPI, npm, the Nix cache, jsDelivr and raw GitHub files
-  do; many others, and `git clone` from GitHub, do not, and other TCP and UDP (ssh, for example) does not get out at all. No page can change that.
-  With the relay on your computer all of it works, see below.
+- **Network:** the public relay may be unavailable or limit connections. Without a relay, the page can read only sites that allow it
+  (CORS), including PyPI, npm, the Nix cache, jsDelivr and raw GitHub files. Other traffic, including SSH, needs a relay.
 - **Web** has no video, and scripts of some sites do not run in it. Chromium shows them all but is slow: on a server's processor with 2.1 GHz it needs about
   15 seconds to the first simple page and more than 20 for a large one. Firefox ESR (`apk add firefox-esr`) works and takes three times as long.
 - **WebView2** needs 1 GB of memory and 20 to 30 seconds for the first program. Pages in it are drawn by the processor.
@@ -156,10 +158,15 @@ Sounds may not be read by web pages: they come from the `assets` folder of your 
 
 ## A real network
 
+Change *Settings > Network > Relay* to switch Wisp servers. An empty field disables Wisp. The browser remembers that choice
+across restarts, including any previously saved address. An Ethernet relay takes precedence when configured.
+
+To run your own relay, save `wisp.py` from *Settings > Network* and run
+
     python3 wisp.py
 
-on your computer, with Windows, macOS or Linux, lets Vesper open connections to every address that this computer reaches. *Settings > Network > Save
-wisp.py* gives you the program (`tools/wisp.py`; it needs Python and nothing else, and no rights of an administrator). Paste the address that it prints there.
+on Windows, macOS or Linux. The program (`tools/wisp.py`) only needs Python and runs without administrator rights.
+Paste the address it prints into the Relay field.
 Then `git clone`, `ssh`, all sites in *Web*, Chromium and WebView2 work. The address contains a key: whoever has it can use your connection. The program
 listens only to your own computer unless you say `--listen`, and does not let Vesper into your home network unless you say `--lan`.
 
@@ -196,6 +203,8 @@ checksums in their lists, Alpine's list by its signature; so two builds some wee
 | `node tests/statepage.js vesper.html` or a URL | programs of all kinds, saved with the machine, loaded in another browser, put to sleep and woken |
 | `node tests/state.js` | the same without a browser, three times in a row: timers, signals, pipes, stopped jobs, a server |
 | `node tests/gl/run.js vesper.html` | OpenGL on the page's graphics card, compared with Mesa on a real processor |
+| `node tests/runtime.js` | check the HTML encoding, disk reads and writes, and network packets without a build |
+| `node --expose-gc tests/perf.js [path/to/web]` | local timings for decoding, disk I/O, directory dates, software search and HTTP uploads, without a build |
 | `node tests/disk.js SEED` | the kept disk against a plain array, with a store that fails now and then |
 | `node tests/http.js vesper.html` | check the network gateway against a local web server |
 | `node tests/appimage.js vesper.html` | makes small AppImages and runs them |
