@@ -234,7 +234,8 @@ class Machine {
   async boot(module, cmdline, initrd) {
     const start = this.o.startMB && this.o.startMB * 1048576 < this.bytes ? this.o.startMB * 1048576 : 0; if (start) cmdline += ` memstart=${this.o.startMB}M`;       // the kernel holds the rest back
     await this.link(module); const x = this.x, bi = x.wasm_boot_info(), u32 = this.u32;
-    u32[bi >> 2] = this.bytes;
+    // The boot ABI counts bytes in a u32. Leave the last 4 KiB page out at 4 GiB so the count never wraps to zero.
+    u32[bi >> 2] = Math.min(this.bytes, 0xfffff000);
     if (initrd) {
       const at = Math.floor(((start || this.bytes) - initrd.length - 4096) / 4096) * 4096;
       this.u8.set(initrd, at);

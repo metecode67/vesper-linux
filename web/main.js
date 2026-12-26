@@ -21,7 +21,7 @@ const guest = {
   n(b) { notified(dec.decode(b).split('\0')); },
   s(b) {
     const [total, free, room, disk] = dec.decode(b).split(' ').map(Number); $('#m-ram').textContent = Math.round((total - free) / 1024) + ' MB'; meterText = `, memory ${Math.round((total - free) / 1024)} of ${Math.round(total / 1024)} MB`;
-    if (disk && automatic() && keeping) growDisk(room, disk);
+    if (disk && automatic()) growDisk(room, disk);
   },
   v() { openScreen(true).used = true; },
   V() { if (screenWin && screenWin.used) { screenWin.used = false; const w = screenWin; w.ondestroy = () => { screenWin = null; post({ t: 'show', on: false }); }; w.destroy(); } },
@@ -99,10 +99,16 @@ const wipeAll = () => cover('Wipe all storage?', `Everything that Vesper stored 
 
 
 // ------------------------------------------------------------- a disk that grows
-let grewAt = 0;
+let grewAt = 0, upgradedDisk = false;
 async function growDisk(free, all) {   // in MiB.  There should always be some GB: programs ask before they write
-  if (free > 4096 || all > MAXDISK * 1000 || Date.now() < grewAt) return; grewAt = Date.now() + 4000;
-  const want = Math.min(MAXDISK, Math.ceil(all / 1024) + 8), r = await browserRoom().catch(() => null); if (r && !r.more && r.left < (free + 1024) * 1048576) return;
+  const gb = Math.ceil(all / 1024);
+  // Older stock images have an 8 GB filesystem. Extend it online once, without delaying startup or shrinking larger disks.
+  if (!upgradedDisk && gb === 8 && !META.disk && !META.state) {
+    upgradedDisk = true; grewAt = Date.now() + 4000;
+    ctl('K', String(DEFAULT_DISK_GB)); return;
+  }
+  if (!keeping || free > 4096 || all > MAXDISK * 1000 || Date.now() < grewAt) return; grewAt = Date.now() + 4000;
+  const want = Math.min(MAXDISK, gb + 8), r = await browserRoom().catch(() => null); if (r && !r.more && r.left < (free + 1024) * 1048576) return;
   ctl('K', String(want)); grewAt = Date.now() + 1000;
 }
 
@@ -159,11 +165,11 @@ const lockDisk = () => new Promise(ok => {
 });
 // what is there before the machine runs: how large it is, and its disk
 async function startCard(title, text, go) {
-  let n = 0, gbs = 8; try { n = await store.count(); if (n) gbs = fsGB((await store.range(0, 0))[0][1]) || 8; } catch {}
+  let n = 0, gbs = DEFAULT_DISK_GB; try { n = await store.count(); if (n) gbs = fsGB((await store.range(0, 0))[0][1]) || DEFAULT_DISK_GB; } catch {}
   const room = await browserRoom().catch(() => null), hint = el('small', {}), show = v => { hint.textContent = room && room.left < v * GIB ? `This browser lets the page store ${mb(room.quota)} for now. ${room.more ? 'It may ask you to allow more when you start.' : 'That is the limit, whatever is chosen here.'}` : 'Only what is really used takes up space.'; };
   cover(title, text, [['Start', () => { askRoom(); go(); }, true], ['Load a disk…', () => loadDisk(() => startCard(title, text, go), go)], ['Load a state…', () => loadState(() => startCard(title, text, go), go)], ['Save the disk', () => snapshot('disk')]]);
   const s = slider('Storage', 1, MAXDISK, 1, cfg.disk || gbs, v => v + ' GB', v => { cfg.disk = v === gbs && n ? 0 : v; saveCfg(); show(v); }); s.append(hint); show(cfg.disk || gbs);
-  const m = slider('Memory', 256, 3072, 128, memoryMB(), gb, v => { cfg.memory = v === autoMB ? 0 : v; saveCfg(); }); $('#cover .btns').before(autoSwitch([m, s]), m, s);
+  const m = slider('Memory', 256, MOSTMB, 128, memoryMB(), gb, v => { cfg.memory = v; saveCfg(); }); $('#cover .btns').before(autoSwitch([m, s]), m, s);
   const last = $('#cover .btns').lastChild; last.disabled = !n; last.title = n ? `${mb(n * BLOCK)} are stored in this browser` : 'Nothing is stored in this browser yet';
 }
 const powerOff = () => { const kept = keeping; stop(); startCard('Vesper is off', kept ? 'Your files are safe in this browser.' : 'Nothing was kept, the next start is a fresh one.', () => { cover(); start(); }); };
@@ -199,7 +205,7 @@ async function start() {
   worker = new Worker(blob); URL.revokeObjectURL(blob); pushFirst(worker).catch(broken);
   worker.onmessage = e => { const f = onworker[e.data.t]; if (f) f(e.data); };
   worker.onerror = e => { onworker.crash({ s: `${e.message} (${e.lineno}:${e.colno})` }); };
-  keeping = false; let st = given, fresh = false; given = null;
+  keeping = false; upgradedDisk = false; let st = given, fresh = false; given = null;
   let blocks = null;
   const kernel = payload('kernel'), initrd = payload('initrd'), shipped = async f => unpackDisk(new Blob([await payload('disk')]), f);
   if (cfg.keep) try {

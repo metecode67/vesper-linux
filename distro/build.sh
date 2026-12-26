@@ -53,6 +53,6 @@ START=distro/start.list BS=${BS:-262144} tools/mksq.sh $R build/root.sqfs ${ZL:-
 python3 -I tools/mkcpio.py build/initrd.cpio build/vesper=init
 
 # ---- the empty disk
-rm -f build/disk.img; truncate -s ${DISK:-8G} build/disk.img
+rm -f build/disk.img; truncate -s ${DISK:-10G} build/disk.img
 tools/hostrun mke2fs -q -t ext4 -L vesper -m 0 -b 4096 -i 32768 -J size=32 -O ^resize_inode,metadata_csum -E lazy_itable_init=0,lazy_journal_init=0,nodiscard build/disk.img
 ls -la build/root.sqfs build/initrd.cpio | awk '{print $9, int($5/1024) "K"}'; du -k build/disk.img

@@ -14,6 +14,13 @@ const { chromium } = require('playwright'), path = require('path');
   check('public Wisp relay by default', await js(() => vesper.cfg.wisp === 'wss://wisp.mercurywork.shop/'));
   { const l = await js(() => vesper.late); check('with the first pieces of the image', !l.length, `distro/start.list lacks something: ${l}`); }
 
+  const mem = parseInt((await sh("awk '/^MemTotal:/ {print $2}' /proc/meminfo")).trim(), 10);
+  check('4 GB memory with space for the kernel', mem > 3900 * 1024 && mem < 4096 * 1024, mem);
+  check('10 GB initial filesystem', await until(async () => {
+    const space = await vesper.fs.call('space', '/');
+    return Math.ceil(Number(space.text.split(' ')[1]) / 2 ** 30) === 10;
+  }));
+
   // ---- files
   const item = n => p.locator('.filewin .fileview:not([hidden]) .item', { hasText: n }).first(), names = () => js(() => [...document.querySelectorAll('.filewin .fileview:not([hidden]) .item .n')].map(x => x.textContent).join()), dialog = async (v, b) => { if (v !== null) await p.locator('.dialog input[type=text]').first().fill(v); await p.locator('.dialog .btn', { hasText: b }).click(); };
   const shows = s => until(s => [...document.querySelectorAll('.filewin .fileview:not([hidden]) .item .n')].map(x => x.textContent).join() === s, s, 8000);
@@ -38,5 +45,13 @@ const { chromium } = require('playwright'), path = require('path');
   await launch('wine notepad'); w = await win('notepad'); check('Windows program', !!w); if (w) { await wait(1500); await p.mouse.click(w.x + 20, w.y + 10); check('its menu', await until(() => document.querySelectorAll('#free .guest').length, null, 8000)); await p.keyboard.press('Escape'); await p.locator('.win.active .wb.x').click(); check('closes', await closed('notepad')); }
   if (!(await sh('command -v java'))) console.log('no Java in this one'); else { await sh('cd /tmp; javac -d . /usr/share/vesper/examples/Clock.java'); await js(() => vesper.launch('java -cp /tmp Clock')); w = await win('clock'); check('Java', !!w && Math.abs(w.w - 280) < 3, JSON.stringify(w)); if (w) { await p.locator('.win.active .wb.x').click(); check('closes', await closed('clock')); } }
   check('nothing broke in the compositor', !/Assert|SEGV/.test(await sh('cat /var/log/desktop.log')) && errors.length === 0, errors.join());
+  if (await js(() => !!document.querySelector('#p-root').dataset.src)) {
+    check('system image finished loading', await until(() => !document.querySelector('#t-load')));
+    const downloads = [];
+    p.on('request', r => { if (new URL(r.url()).pathname.includes('/machine/')) downloads.push(r.url()); });
+    await p.reload();
+    check('boots again from the browser cache', await until(() => document.body.dataset.ready));
+    check('no system files requested on reload', !downloads.length, downloads.join());
+  }
   console.log(bad ? `${bad} failed` : 'all good'); await b.close(); process.exit(bad ? 1 : 0);
 })().catch(e => { console.log('FAILED', e.message.slice(0, 700)); process.exit(1); });

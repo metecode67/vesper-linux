@@ -23,10 +23,9 @@ const systemDB = f => new Promise((ok, no) => {
     const db = r.result;
     try {
       const t = db.transaction('system', 'readwrite', { durability: 'relaxed' }), q = f(t.objectStore('system'));
-      t.oncomplete = () => ok(q && q.result);
-      t.onabort = () => no(t.error);
-    } catch (e) { no(e); }
-    finally { db.close(); }            // closes once this transaction ends
+      t.oncomplete = () => { db.close(); ok(q && q.result); };
+      t.onabort = () => { db.close(); no(t.error); };
+    } catch (e) { db.close(); no(e); }
   };
 });
 const remote = {
@@ -46,7 +45,12 @@ const remote = {
             const f = files.get(k);
             if (!f) { o.delete(k); continue; }
             const q = o.get(k);
-            q.onsuccess = () => { const b = q.result; if (b && b.size === f.size) { f.blob = b; f.got = f.size; } };
+            q.onsuccess = () => {
+              const b = q.result;
+              if (b instanceof Blob && b.size === f.size) f.blob = b;
+              else if (b instanceof ArrayBuffer && b.byteLength === f.size) f.blob = new Blob([b]);
+              if (f.blob) f.got = f.size;
+            };
           }
         };
       });
@@ -65,7 +69,22 @@ const remote = {
       const r = await this.ask(f), from = r.body.getReader(); this.got -= f.got; f.got = 0; f.buf = new Uint8Array(f.size);
       for (;;) { const { done, value } = await from.read(); if (done) break; if (f.got + value.length > f.size) throw new Error(`${f.name} is not the file it should be`); f.buf.set(value, f.got); f.got += value.length; this.got += value.length; for (const w of f.waiting) if (f.got >= w.end) { f.waiting.delete(w); w.ok(); } this.tell(); }
       if (f.got !== f.size) throw new Error(`${f.name} was cut off`);
-      f.blob = new Blob([f.buf]); f.buf = null; try { f.blob = await systemDB(o => { o.put(f.blob, f.name); return o.get(f.name); }) || f.blob; } catch { this.unkept = true; }      // the stored one takes no memory
+      f.blob = new Blob([f.buf]); f.buf = null;
+      try {
+        // Let the write commit before requesting a disk-backed handle to the blob.
+        await systemDB(o => o.put(f.blob, f.name));
+        f.blob = await systemDB(o => o.get(f.name)).catch(() => null) || f.blob;
+      } catch (e) {
+        // Some browsers allow byte buffers in IndexedDB but reject blobs.
+        try {
+          if (!['DataCloneError', 'UnknownError', 'AbortError', 'DataError'].includes(e?.name)) throw e;
+          const bytes = await f.blob.arrayBuffer();
+          await systemDB(o => o.put(bytes, f.name));
+        } catch (err) {
+          if (!this.unkept) console.warn('Vesper could not cache', f.name, e?.name, err?.name);
+          this.unkept = true;
+        }
+      }
       return f;
     });
   },

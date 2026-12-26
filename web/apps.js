@@ -221,7 +221,7 @@ function openSettings(page = 'look') {
   const note = (...t) => el('p', { class: 'note' }, ...t);
   const changed = el('div', { class: 'btns', hidden: true }, el('button', { class: 'btn main', onclick: () => restart() }, 'Restart with these sizes'));
   const sizes = () => { const m = memorySlider(), d = diskSlider(); return [autoSwitch([m, d], () => { changed.hidden = false; }), m, d]; };
-  const memorySlider = () => slider('Memory', 256, 3072, 128, memoryMB(), gb, v => { cfg.memory = v === autoMB ? 0 : v; saveCfg(); changed.hidden = false; }, `What all programs together can use. ${gb(autoMB)} is right for most.`);
+  const memorySlider = () => slider('Memory', 256, MOSTMB, 128, memoryMB(), gb, v => { cfg.memory = v; saveCfg(); changed.hidden = false; }, `What all programs together can use. The default is ${gb(MOSTMB)}.`);
   const diskSlider = () => {
     const box = el('div', {}), full = 'As much as this machine may store in the browser. Only what is really used takes up space.';
     fs.call('space', '/').then(async r => {
