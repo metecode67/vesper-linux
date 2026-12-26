@@ -1,0 +1,37 @@
+# Tests for every change: the page in real browsers, with the system of the website, and with the kernel of this change.
+# "Run workflow" builds everything from nothing as well (./build.sh, about half an hour) and keeps the page as a file to look at.
+name: Test
+on:
+  pull_request:
+  push:
+    branches: ['claude/**']
+  workflow_dispatch:
+    inputs:
+      full: { description: 'Build everything from nothing', type: boolean, default: true }
+permissions:
+  contents: read
+concurrency: { group: 'test-${{ github.ref }}', cancel-in-progress: true }
+env: { NODE: node }
+jobs:
+  page:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { ref: gh-pages, path: build/site }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Tests without a machine
+        run: node tests/runtime.js && node tests/disk.js 1 && node tests/tls.js
+      - name: Browsers
+        run: npm install --no-save --no-package-lock playwright@1.63 && npx playwright install --with-deps chromium firefox
+      - name: The page of this change with the system of the website
+        run: tools/fetch.sh page && FROM=build/site node tools/mkhtml.js vesper.html && ls -la vesper.html
+      - { name: Desktop, if: always(), run: node tests/desktop.js vesper.html }
+      - { name: Web, if: always(), run: node tests/web.js vesper.html }
+      - { name: Gateway, if: always(), run: node tests/http.js vesper.html }
+      - { name: Saved states, if: always(), run: node tests/statepage.js vesper.html }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: pictures, path: build/shots, if-no-files-found: ignore }

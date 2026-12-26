@@ -1,14 +1,11 @@
 #!/bin/sh
-# fetch.sh: everything that is not written here, into build/dl (checked), and unpack it
+# fetch.sh: everything that is not written here, into build/dl (checked), and unpack it; "fetch.sh page": only what the page needs
 set -eu
 cd "$(dirname "$0")/.."; T=$PWD/tools; mkdir -p build/dl/npm build/dl/doom build/dl/nix build/dl/wl build/dl/apk build/dl/idx build/dl/mesa build/dl/minecraft; cd build/dl
 get() { # SHA256 FILE URL
   [ -f "$2" ] || { echo "  $2"; curl -fsSL --retry 3 -o "$2.part" "$3"; mv "$2.part" "$2"; }
   echo "$1  $2" | sha256sum -c --quiet
 }
-DEB=https://deb.debian.org/debian/pool
-get 92226180b2aebb92a50e71842f84d94d032ac5bbca38adbb9fd975ddeba4c31c linux-6.18.70.tar.xz https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.70.tar.xz
-get 2f3e3d9edc56751499571da073a8a81943ca3fcbc08a945d2c619a7a1d4eb88b binaryen_133.orig.tar.gz $DEB/main/b/binaryen/binaryen_133.orig.tar.gz
 xterm() { get "$1" "npm/_xterm_$2.tgz" "https://registry.npmjs.org/@xterm/$2/-/$2-$3.tgz"; [ -d "npm/_xterm_$2" ] || { mkdir "npm/_xterm_$2"; tar xzf "npm/_xterm_$2.tgz" -C "npm/_xterm_$2" --strip-components=1; }; }
 xterm 908e66e04af6c8dc6b00dd3b54de088e2e81e5ed866284fd6c2fb3c2d1c7a3f6 xterm 6.0.0
 xterm 26003b4517a132b64e4ff228fd88a5fda3fff5e606c76093f6dcff772e9ecec0 addon-fit 0.11.0
@@ -16,7 +13,10 @@ xterm b665667792f916873fe946ba98cc98a1a742af08e163fb66e1c0809c120ca42e addon-uni
 xterm bf463cfff1af4bb1903509830c62ed06bcd0589039f15ea5fba71d7bae5a86da addon-web-links 0.12.0
 xterm b51c9ca08dfd1b35e1f1b833334497a9a8412110569b26e03cb6e1ab7341fb61 addon-webgl 0.19.0
 xterm f9a290923dc9c6178446e3fc082c29812a7096a1664fd7bf904022c141c5bbfb addon-serialize 0.14.0
-
+[ "${1:-}" != page ] || exit 0		# all that the page itself needs
+DEB=https://deb.debian.org/debian/pool
+get 92226180b2aebb92a50e71842f84d94d032ac5bbca38adbb9fd975ddeba4c31c linux-6.18.70.tar.xz https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.70.tar.xz
+get 2f3e3d9edc56751499571da073a8a81943ca3fcbc08a945d2c619a7a1d4eb88b binaryen_133.orig.tar.gz $DEB/main/b/binaryen/binaryen_133.orig.tar.gz
 # wlroots, the library under the desktop's compositor
 get 80c567d2ed4efb2cfa6b077f22c7a710d9c78ba4e185a75e8694001114af0733 wl/wlroots-0.20.2.tar.gz https://gitlab.freedesktop.org/wlroots/wlroots/-/releases/0.20.2/downloads/wlroots-0.20.2.tar.gz
 
