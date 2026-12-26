@@ -66,7 +66,7 @@ const win = {
 // ---- the screen
 let fb = null, img = null, prev = null, still = 0, drawing = false;
 function setupFb(base, w, h, stride) {
-  fb = { base, w, h, stride }; prev = null;
+  fb = { base, w, h, stride, pitch: stride / 4 }; prev = null;
   if (screen) { screen.width = w; screen.height = h; }
   img = new ImageData(w, h);
   send({ t: 'fb', w, h });
@@ -74,18 +74,36 @@ function setupFb(base, w, h, stride) {
 const raf = typeof requestAnimationFrame === 'function' ? f => requestAnimationFrame(f) : f => setTimeout(f, 16);
 function draw() {
   if (!visible || !fb || !ctx) { drawing = false; return; }
-  const n = fb.w * fb.h, src = new Uint32Array(m.memory.buffer, fb.base, n), dst = new Uint32Array(img.data.buffer);
-  if (!prev) { prev = new Uint32Array(n); prev.fill(1); }
-  let y0 = -1, y1 = 0;
-  for (let y = 0, i = 0; y < fb.h; y++) {
-    let ch = false;
-    for (const e = i + fb.w; i < e; i++) {
-      const v = src[i];
-      if (v !== prev[i]) { prev[i] = v; dst[i] = 0xff000000 | (v & 0xff) << 16 | v & 0xff00 | v >> 16 & 0xff; ch = true; }
-    }
-    if (ch) { if (y0 < 0) y0 = y; y1 = y + 1; }
+  const { w, h, pitch } = fb, first = !prev;
+  if (first) {
+    fb.src = new Uint32Array(m.memory.buffer, fb.base, (h - 1) * pitch + w);
+    fb.dst = new Uint32Array(img.data.buffer);
+    prev = new Uint32Array(w * h);
   }
-  if (y0 >= 0) { ctx.putImageData(img, 0, 0, 0, y0, fb.w, y1 - y0); still = 0; } else still++;
+  const { src, dst } = fb, shadow = prev;
+  let x0 = w, x1 = 0, y0 = h, y1 = 0;
+  for (let y = 0; y < h; y++) {
+    const a = y * pitch, b = y * w;
+    let left = 0, right = w;
+    if (!first) {
+      // Skip four unchanged pixels at a time. Handle odd widths and the final group individually.
+      while (left + 4 <= w) {
+        const i = a + left, j = b + left;
+        if ((src[i] ^ shadow[j]) | (src[i + 1] ^ shadow[j + 1]) |
+            (src[i + 2] ^ shadow[j + 2]) | (src[i + 3] ^ shadow[j + 3])) break;
+        left += 4;
+      }
+      while (left < w && src[a + left] === shadow[b + left]) left++;
+      if (left === w) continue;
+      while (right > left + 1 && src[a + right - 1] === shadow[b + right - 1]) right--;
+    }
+    x0 = Math.min(x0, left); x1 = Math.max(x1, right); y0 = Math.min(y0, y); y1 = y + 1;
+    for (let x = left; x < right; x++) {
+      const v = src[a + x]; shadow[b + x] = v;
+      dst[b + x] = 0xff000000 | (v & 0xff) << 16 | v & 0xff00 | v >> 16 & 0xff;
+    }
+  }
+  if (y1) { ctx.putImageData(img, 0, 0, x0, y0, x1 - x0, y1 - y0); still = 0; } else still++;
   // looking at all of it takes a while: less often when nothing moves (input() starts over)
   if (still > 2) setTimeout(() => raf(draw), still > 90 ? 60 : 25); else raf(draw);
 }

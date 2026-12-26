@@ -203,6 +203,8 @@ checksums in their lists, Alpine's list by its signature; so two builds some wee
 | `node tests/statepage.js vesper.html` or a URL | programs of all kinds, saved with the machine, loaded in another browser, put to sleep and woken |
 | `node tests/state.js` | the same without a browser, three times in a row: timers, signals, pipes, stopped jobs, a server |
 | `node tests/gl/run.js vesper.html` | OpenGL on the page's graphics card, compared with Mesa on a real processor |
+| `node tests/graphics.js` | check WebGL commands, texture uploads, vertex formats and framebuffer updates without a browser |
+| `node tests/graphics.js --bench [path/to/web]` | measure CPU time for draw preparation and screen updates with simulated WebGL calls |
 | `node tests/runtime.js` | check the HTML encoding, disk reads and writes, and network packets without a build |
 | `node --expose-gc tests/perf.js [path/to/web]` | local timings for decoding, disk I/O, directory dates, software search and HTTP uploads, without a build |
 | `node tests/disk.js SEED` | the kept disk against a plain array, with a store that fails now and then |
