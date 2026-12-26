@@ -647,10 +647,10 @@ let cfg = { ...defaults };
 try { cfg = { ...defaults, ...JSON.parse(localStorage.getItem('vesper') || '{}') }; } catch {}
 if (cfg.look < 4) { cfg.look = 4; cfg.theme = 'light'; if (cfg.wall === 'dusk') cfg.wall = 'blue'; }        // the desktop of version 4: once, then it is up to the settings
 const saveCfg = () => { try { localStorage.setItem('vesper', JSON.stringify(cfg)); } catch {} };
-const autoMB = navigator.deviceMemory && navigator.deviceMemory < 4 ? 512 : 1024, memoryMB = () => cfg.memory || autoMB;
 // Automatic: the machine may have up to MOSTMB, but takes them bit by bit (kernel/arch/wasm/mm/grow.c), and its disk grows when it fills up
-const MOSTMB = !navigator.deviceMemory || navigator.deviceMemory >= 8 ? 3072 : navigator.deviceMemory >= 4 ? 2048 : 1024, STARTMB = 512, automatic = () => cfg.auto ?? !cfg.memory;
-const GIB = 2 ** 30, MAXDISK = 64;        // the device always has that many GB; the file system on it has the size that was asked for
+const MOSTMB = 4096, STARTMB = 512, automatic = () => cfg.auto ?? !cfg.memory;
+const memoryMB = () => cfg.memory || MOSTMB;
+const GIB = 2 ** 30, DEFAULT_DISK_GB = 10, MAXDISK = 64;        // the device always has that many GB; the file system on it has the size that was asked for
 const gb = m => m < 1024 ? m + ' MB' : (m / 1024).toFixed(m % 1024 ? 2 : 0).replace(/0$/, '') + ' GB';
 
 const save = (name, parts, type = 'application/octet-stream') => { const a = el('a', { href: URL.createObjectURL(new Blob(parts, { type })), download: name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); return true; };
@@ -787,7 +787,10 @@ const remote = {
           if (!['DataCloneError', 'UnknownError', 'AbortError', 'DataError'].includes(e?.name)) throw e;
           const bytes = await f.blob.arrayBuffer();
           await systemDB(o => o.put(bytes, f.name));
-        } catch { this.unkept = true; }
+        } catch (err) {
+          if (!this.unkept) console.warn('Vesper could not cache', f.name, e?.name, err?.name);
+          this.unkept = true;
+        }
       }
       return f;
     });
@@ -1401,7 +1404,7 @@ function openSettings(page = 'look') {
   const note = (...t) => el('p', { class: 'note' }, ...t);
   const changed = el('div', { class: 'btns', hidden: true }, el('button', { class: 'btn main', onclick: () => restart() }, 'Restart with these sizes'));
   const sizes = () => { const m = memorySlider(), d = diskSlider(); return [autoSwitch([m, d], () => { changed.hidden = false; }), m, d]; };
-  const memorySlider = () => slider('Memory', 256, 3072, 128, memoryMB(), gb, v => { cfg.memory = v === autoMB ? 0 : v; saveCfg(); changed.hidden = false; }, `What all programs together can use. ${gb(autoMB)} is right for most.`);
+  const memorySlider = () => slider('Memory', 256, MOSTMB, 128, memoryMB(), gb, v => { cfg.memory = v; saveCfg(); changed.hidden = false; }, `What all programs together can use. The default is ${gb(MOSTMB)}.`);
   const diskSlider = () => {
     const box = el('div', {}), full = 'As much as this machine may store in the browser. Only what is really used takes up space.';
     fs.call('space', '/').then(async r => {
@@ -2885,7 +2888,7 @@ const guest = {
   n(b) { notified(dec.decode(b).split('\0')); },
   s(b) {
     const [total, free, room, disk] = dec.decode(b).split(' ').map(Number); $('#m-ram').textContent = Math.round((total - free) / 1024) + ' MB'; meterText = `, memory ${Math.round((total - free) / 1024)} of ${Math.round(total / 1024)} MB`;
-    if (disk && automatic() && keeping) growDisk(room, disk);
+    if (disk && automatic()) growDisk(room, disk);
   },
   v() { openScreen(true).used = true; },
   V() { if (screenWin && screenWin.used) { screenWin.used = false; const w = screenWin; w.ondestroy = () => { screenWin = null; post({ t: 'show', on: false }); }; w.destroy(); } },
@@ -2963,10 +2966,16 @@ const wipeAll = () => cover('Wipe all storage?', `Everything that Vesper stored 
 
 
 // ------------------------------------------------------------- a disk that grows
-let grewAt = 0;
+let grewAt = 0, upgradedDisk = false;
 async function growDisk(free, all) {   // in MiB.  There should always be some GB: programs ask before they write
-  if (free > 4096 || all > MAXDISK * 1000 || Date.now() < grewAt) return; grewAt = Date.now() + 4000;
-  const want = Math.min(MAXDISK, Math.ceil(all / 1024) + 8), r = await browserRoom().catch(() => null); if (r && !r.more && r.left < (free + 1024) * 1048576) return;
+  const gb = Math.ceil(all / 1024);
+  // Older stock images have an 8 GB filesystem. Extend it online once, without delaying startup or shrinking larger disks.
+  if (!upgradedDisk && gb === 8 && !META.disk && !META.state) {
+    upgradedDisk = true; grewAt = Date.now() + 4000;
+    ctl('K', String(DEFAULT_DISK_GB)); return;
+  }
+  if (!keeping || free > 4096 || all > MAXDISK * 1000 || Date.now() < grewAt) return; grewAt = Date.now() + 4000;
+  const want = Math.min(MAXDISK, gb + 8), r = await browserRoom().catch(() => null); if (r && !r.more && r.left < (free + 1024) * 1048576) return;
   ctl('K', String(want)); grewAt = Date.now() + 1000;
 }
 
@@ -3023,11 +3032,11 @@ const lockDisk = () => new Promise(ok => {
 });
 // what is there before the machine runs: how large it is, and its disk
 async function startCard(title, text, go) {
-  let n = 0, gbs = 8; try { n = await store.count(); if (n) gbs = fsGB((await store.range(0, 0))[0][1]) || 8; } catch {}
+  let n = 0, gbs = DEFAULT_DISK_GB; try { n = await store.count(); if (n) gbs = fsGB((await store.range(0, 0))[0][1]) || DEFAULT_DISK_GB; } catch {}
   const room = await browserRoom().catch(() => null), hint = el('small', {}), show = v => { hint.textContent = room && room.left < v * GIB ? `This browser lets the page store ${mb(room.quota)} for now. ${room.more ? 'It may ask you to allow more when you start.' : 'That is the limit, whatever is chosen here.'}` : 'Only what is really used takes up space.'; };
   cover(title, text, [['Start', () => { askRoom(); go(); }, true], ['Load a disk…', () => loadDisk(() => startCard(title, text, go), go)], ['Load a state…', () => loadState(() => startCard(title, text, go), go)], ['Save the disk', () => snapshot('disk')]]);
   const s = slider('Storage', 1, MAXDISK, 1, cfg.disk || gbs, v => v + ' GB', v => { cfg.disk = v === gbs && n ? 0 : v; saveCfg(); show(v); }); s.append(hint); show(cfg.disk || gbs);
-  const m = slider('Memory', 256, 3072, 128, memoryMB(), gb, v => { cfg.memory = v === autoMB ? 0 : v; saveCfg(); }); $('#cover .btns').before(autoSwitch([m, s]), m, s);
+  const m = slider('Memory', 256, MOSTMB, 128, memoryMB(), gb, v => { cfg.memory = v; saveCfg(); }); $('#cover .btns').before(autoSwitch([m, s]), m, s);
   const last = $('#cover .btns').lastChild; last.disabled = !n; last.title = n ? `${mb(n * BLOCK)} are stored in this browser` : 'Nothing is stored in this browser yet';
 }
 const powerOff = () => { const kept = keeping; stop(); startCard('Vesper is off', kept ? 'Your files are safe in this browser.' : 'Nothing was kept, the next start is a fresh one.', () => { cover(); start(); }); };
@@ -3063,7 +3072,7 @@ async function start() {
   worker = new Worker(blob); URL.revokeObjectURL(blob); pushFirst(worker).catch(broken);
   worker.onmessage = e => { const f = onworker[e.data.t]; if (f) f(e.data); };
   worker.onerror = e => { onworker.crash({ s: `${e.message} (${e.lineno}:${e.colno})` }); };
-  keeping = false; let st = given, fresh = false; given = null;
+  keeping = false; upgradedDisk = false; let st = given, fresh = false; given = null;
   let blocks = null;
   const kernel = payload('kernel'), initrd = payload('initrd'), shipped = async f => unpackDisk(new Blob([await payload('disk')]), f);
   if (cfg.keep) try {
@@ -4982,7 +4991,8 @@ class Machine {
   async boot(module, cmdline, initrd) {
     const start = this.o.startMB && this.o.startMB * 1048576 < this.bytes ? this.o.startMB * 1048576 : 0; if (start) cmdline += ` memstart=${this.o.startMB}M`;       // the kernel holds the rest back
     await this.link(module); const x = this.x, bi = x.wasm_boot_info(), u32 = this.u32;
-    u32[bi >> 2] = this.bytes;
+    // The boot ABI counts bytes in a u32. Leave the last 4 KiB page out at 4 GiB so the count never wraps to zero.
+    u32[bi >> 2] = Math.min(this.bytes, 0xfffff000);
     if (initrd) {
       const at = Math.floor(((start || this.bytes) - initrd.length - 4096) / 4096) * 4096;
       this.u8.set(initrd, at);
@@ -5419,7 +5429,7 @@ const handlers = {
         ctl: (b, ch) => send({ t: 'ctl', ch, b }, [b.buffer]), win, gpu: d.gpu ? Gpu.create : null, save: saveState,
       });
       break;
-    } catch (e) { if (d.start && d.memory > 512) { d.memory -= 512; continue; } send({ t: 'crash', s: `${d.memory} MB of memory could not be allocated: ${e.message}` }); return; }
+    } catch (e) { if (!st && d.start && d.memory > 512) { d.memory -= 512; continue; } send({ t: 'crash', s: `${d.memory} MB of memory could not be allocated: ${e.message}` }); return; }
     send({ t: 'gpu', name: m.gpu ? m.gpu.name : '', why: Gpu.why }); if (m.gpu) m.gpu.onreset = () => send({ t: 'gpureset' });
     d.sizes.forEach((s, i) => { if (s) m.sizes[i] = s; });
     net = m.o.net = new Network({ toGuest: (f, raw) => m.netInput(f, raw), relay: d.relay, wisp: d.wisp, corsProxy: d.corsProxy, online: on => send({ t: 'relay', on }), blocked: (host, port) => send({ t: 'blocked', host, port }), saved: st && st.dev.net, log: s => send({ t: 'netlog', s }) });
