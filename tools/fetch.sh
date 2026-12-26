@@ -1,5 +1,6 @@
 #!/bin/sh
-# fetch.sh: everything that is not written here, into build/dl (checked), and unpack it; "fetch.sh page": only what the page needs
+# fetch.sh: everything that is not written here, into build/dl (checked), and unpack it; "fetch.sh page|kernel|programs": only what the page needs,
+# the kernel as well, or what tools/again.sh compiles with
 set -eu
 cd "$(dirname "$0")/.."; T=$PWD/tools; mkdir -p build/dl/npm build/dl/doom build/dl/nix build/dl/wl build/dl/apk build/dl/idx build/dl/mesa build/dl/minecraft; cd build/dl
 get() { # SHA256 FILE URL
@@ -13,10 +14,21 @@ xterm b665667792f916873fe946ba98cc98a1a742af08e163fb66e1c0809c120ca42e addon-uni
 xterm bf463cfff1af4bb1903509830c62ed06bcd0589039f15ea5fba71d7bae5a86da addon-web-links 0.12.0
 xterm b51c9ca08dfd1b35e1f1b833334497a9a8412110569b26e03cb6e1ab7341fb61 addon-webgl 0.19.0
 xterm f9a290923dc9c6178446e3fc082c29812a7096a1664fd7bf904022c141c5bbfb addon-serialize 0.14.0
-[ "${1:-}" != page ] || exit 0		# all that the page itself needs
+W=${1:-all}; [ $W != page ] || exit 0
 DEB=https://deb.debian.org/debian/pool
+linux() {
 get 92226180b2aebb92a50e71842f84d94d032ac5bbca38adbb9fd975ddeba4c31c linux-6.18.70.tar.xz https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.70.tar.xz
 get 2f3e3d9edc56751499571da073a8a81943ca3fcbc08a945d2c619a7a1d4eb88b binaryen_133.orig.tar.gz $DEB/main/b/binaryen/binaryen_133.orig.tar.gz
+if [ ! -d ../linux ]; then
+  echo "  unpacking Linux"; tar xf linux-6.18.70.tar.xz -C ..; mv ../linux-6.18.70 ../linux
+  patch -s -d ../linux -p1 < ../../kernel/generic.patch
+  ln -s ../../../kernel/arch/wasm ../linux/arch/wasm
+fi
+[ -d ../binaryen-version_133 ] || tar xzf binaryen_133.orig.tar.gz -C ..
+}
+[ $W = programs ] || linux; [ $W != kernel ] || exit 0
+
+if [ $W != programs ]; then
 # wlroots, the library under the desktop's compositor
 get 80c567d2ed4efb2cfa6b077f22c7a710d9c78ba4e185a75e8694001114af0733 wl/wlroots-0.20.2.tar.gz https://gitlab.freedesktop.org/wlroots/wlroots/-/releases/0.20.2/downloads/wlroots-0.20.2.tar.gz
 
@@ -47,6 +59,8 @@ mc d312147c3999b868fd649887f45203a4195bc10fc563cee4c4f8d22761421f94 org/lwjgl/lw
 C=https://channels.nixos.org/nixos-25.11
 for f in store-paths.xz packages.json.br; do [ -f nix/$f ] || { echo "  nix/$f"; curl -fsSL --retry 3 -o nix/$f $C/$f; }; done
 
+fi
+
 # the lists of Alpine's packages: they move, too, but are signed, and have the checksums of the packages
 for r in main community; do
   [ -f idx/$r/APKINDEX ] && continue
@@ -66,15 +80,9 @@ apkget build/host squashfs-tools e2fsprogs zstd
 apkget build/sysroot musl-dev linux-headers alsa-lib-dev libx11-dev libxft-dev curl-dev xz-dev zstd-dev openssl-dev \
   wayland-dev wayland-protocols libxkbcommon-dev pixman-dev libdrm-dev xcb-util-wm-dev libxcb-dev
 apkget build/dbus dbus-dev
+[ $W != programs ] || exit 0
 # only the headers: what Wine itself needs is a lot and comes with distro/build.d/wine.sh
 [ "${WINE:-1}" = 0 ] || SKIP="$(python3 -I tools/apkq.py wine-dev | grep -o 'closure.*' | cut -d: -f2)" apkget build/winehdr wine-dev
 [ -d build/dl/wl/wlroots-0.20.2 ] || tar xzf build/dl/wl/wlroots-0.20.2.tar.gz -C build/dl/wl
 [ -d build/glibc ] || python3 -I tools/getglibc.py build/glibc
 [ -f build/packages.idx ] || python3 -I tools/mkindex.py build/packages.idx
-
-if [ ! -d build/linux ]; then
-  echo "  unpacking Linux"; tar xf build/dl/linux-6.18.70.tar.xz -C build; mv build/linux-6.18.70 build/linux
-  patch -s -d build/linux -p1 < kernel/generic.patch
-  ln -s ../../../kernel/arch/wasm build/linux/arch/wasm
-fi
-[ -d build/binaryen-version_133 ] || tar xzf build/dl/binaryen_133.orig.tar.gz -C build

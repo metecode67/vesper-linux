@@ -1,37 +1,83 @@
-# Tests for every change: the page in real browsers, with the system of the website, and with the kernel of this change.
-# "Run workflow" builds everything from nothing as well (./build.sh, about half an hour) and keeps the page as a file to look at.
+# Tests for every change.  The page is put together from this change and the finished system of the website (tools/mkhtml.js, FROM);
+# the kernel and the image are made anew only if the change touches them.  "Run workflow" builds everything from nothing instead.
 name: Test
 on:
   pull_request:
   push:
     branches: ['claude/**']
   workflow_dispatch:
-    inputs:
-      full: { description: 'Build everything from nothing', type: boolean, default: true }
 permissions:
   contents: read
-concurrency: { group: 'test-${{ github.ref }}', cancel-in-progress: true }
+concurrency: { group: 'test-${{ github.head_ref || github.ref_name }}', cancel-in-progress: true }
 env: { NODE: node }
 jobs:
-  page:
+  build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with: { ref: gh-pages, path: build/site }
+        with: { fetch-depth: 0 }
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
-      - name: Tests without a machine
-        run: node tests/runtime.js && node tests/disk.js 1 && node tests/tls.js
-      - name: Browsers
-        run: npm install --no-save --no-package-lock playwright@1.63 && npx playwright install --with-deps chromium firefox
-      - name: The page of this change with the system of the website
-        run: tools/fetch.sh page && FROM=build/site node tools/mkhtml.js vesper.html && ls -la vesper.html
-      - { name: Desktop, if: always(), run: node tests/desktop.js vesper.html }
-      - { name: Web, if: always(), run: node tests/web.js vesper.html }
-      - { name: Gateway, if: always(), run: node tests/http.js vesper.html }
-      - { name: Saved states, if: always(), run: node tests/statepage.js vesper.html }
+      - name: What has changed
+        id: what
+        run: |
+          changed() { git diff --quiet origin/main...HEAD -- "$@" && echo no || echo yes; }
+          if [ $GITHUB_EVENT_NAME = workflow_dispatch ]; then echo full=yes; else
+          echo kernel=$(changed kernel tools/kernel.sh tools/kmake tools/wlink.cc); echo image=$(changed distro); fi | tee -a $GITHUB_OUTPUT
+      - run: node tests/runtime.js && node tests/disk.js 1
+      - uses: actions/checkout@v4
+        if: steps.what.outputs.full != 'yes'
+        with: { ref: gh-pages, path: site }
+      - if: steps.what.outputs.full != 'yes'
+        run: mv site "$RUNNER_TEMP/site"
+      - name: Tools
+        if: steps.what.outputs.full == 'yes' || steps.what.outputs.kernel == 'yes' || steps.what.outputs.image == 'yes'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq flex bison bc lld-18 clang-18 llvm-18 clang lld llvm ninja-build cmake
+      - uses: actions/cache@v4
+        if: steps.what.outputs.full == 'yes' || steps.what.outputs.kernel == 'yes'
+        with: { path: build/binaryen-version_133/out/bin, key: wasm-opt-133 }
+      - uses: actions/cache@v4
+        if: steps.what.outputs.full == 'yes' || steps.what.outputs.kernel == 'yes' || steps.what.outputs.image == 'yes'
+        with: { path: build/dl, key: 'downloads-${{ steps.what.outputs.full }}-${{ steps.what.outputs.kernel }}-${{ steps.what.outputs.image }}-${{ hashFiles(''tools/fetch.sh'') }}' }
+      - name: Kernel
+        if: steps.what.outputs.kernel == 'yes'
+        run: |
+          W=build/binaryen-version_133/out; [ ! -x $W/bin/wasm-opt ] || mv $W/bin /tmp/wasm-opt-bin; rm -rf build/binaryen-version_133
+          tools/fetch.sh kernel; mkdir -p $W
+          if [ -d /tmp/wasm-opt-bin ]; then mv /tmp/wasm-opt-bin $W/bin; else cmake -G Ninja -S build/binaryen-version_133 -B $W -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF -DBUILD_STATIC_LIB=ON -DENABLE_WERROR=OFF > /dev/null; ninja -C $W wasm-opt | tail -1; fi
+          tools/kernel.sh
+          (cd tests/emu && make -s && for s in 1 2; do ../../build/emutest/diff $s; ./r.sh $s 1500 all; ./r.sh $s 1000 32all; done; NOSIMD=1 ./r.sh 3 1000 all)
+      - name: Image
+        if: steps.what.outputs.image == 'yes'
+        run: tools/fetch.sh programs && tools/again.sh "$RUNNER_TEMP/site"
+      - name: Page
+        if: steps.what.outputs.full != 'yes'
+        run: |
+          tools/fetch.sh page; W=; [ '${{ steps.what.outputs.kernel }}' != yes ] || W=$W,kernel; [ '${{ steps.what.outputs.image }}' != yes ] || W=$W,root,initrd,disk
+          FAST=1 FROM="$RUNNER_TEMP/site" WITH=$W node tools/mkhtml.js vesper.html
+      - name: Everything
+        if: steps.what.outputs.full == 'yes'
+        run: ./build.sh
+      - run: node tests/tls.js
       - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: pictures, path: build/shots, if-no-files-found: ignore }
+        with: { name: page, path: vesper.html, retention-days: 3, compression-level: 0 }
+  browser:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{ test: desktop }, { test: desktop, old: 1 }, { test: web }, { test: http }, { test: statepage }, { test: appimage }]
+    name: ${{ matrix.test }}${{ matrix.old && ' without SIMD' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: actions/download-artifact@v4
+        with: { name: page }
+      - run: npm install --no-save --no-package-lock playwright@1.63 && npx playwright install --with-deps chromium
+      - run: sudo apt-get install -y -qq squashfs-tools > /dev/null
+      - run: node tests/${{ matrix.test }}.js vesper.html
+        env: { OLD: '${{ matrix.old }}', T: 400 }
