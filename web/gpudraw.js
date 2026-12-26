@@ -1,7 +1,7 @@
 // The command stream of the graphics card (see gpu.js): what Mesa's virgl driver sends for every OpenGL context.  All state is
 // plain numbers and handles, as they come, so that a saved machine can take it along.
 Object.assign(Gpu.prototype, {
-  newSub() { return { objs: new Map(), st: { blend: 0, rs: 0, dsa: 0, ve: 0, sh: [0, 0, 0, 0, 0, 0], fb: { c: [], z: 0 }, vb: [], ib: null, cb: [[], []], views: [[], []], samp: [[], []], vp: [0, 0, 1, 0, 0, 0], sc: [0, 0, 65535, 65535], ref: 0, bcol: [0, 0, 0, 0], clip: new Array(32).fill(0) }, cver: 1 }; },
+  newSub() { return { objs: new Map(), st: { blend: 0, rs: 0, dsa: 0, ve: 0, sh: [0, 0, 0, 0, 0, 0], fb: { c: [], z: 0 }, vb: [], ib: null, cb: [[], []], views: [[], []], samp: [[], []], vp: [0, 0, 1, 0, 0, 0], sc: [0, 0, 65535, 65535], ref: 0, bcol: [0, 0, 0, 0], clip: new Array(32).fill(0) } }; },
   submit(id, w) {
     const ctx = this.ctxs.get(id); if (!ctx || this.lost) return; const f = new Float32Array(w.buffer, w.byteOffset, w.length); let sub = ctx.subs.get(ctx.sub); this.w = w; this.f = f;
     for (let p = 0; p < w.length;) {
@@ -17,12 +17,12 @@ Object.assign(Gpu.prototype, {
         case 5: s.fb = { z: w[a + 1], c: Array.from(w.subarray(a + 2, a + 2 + w[a])) }; sub.fbd = null; break;
         case 6: { const l = []; for (let i = 0; i < n; i += 3) l.push({ stride: w[a + i], off: w[a + i + 1], r: w[a + i + 2] }); s.vb = l; break; }
         case 7: this.clear(sub, w[a], a + 1); break;
-        case 8: this.draw(sub, a, n); break;
+        case 8: p = this.draw(sub, a, n, p) || p; break;
         case 9: { const r = this.res.get(w[a]), box = { x: w[a + 5], y: w[a + 6], z: w[a + 7], w: w[a + 8], h: w[a + 9], d: w[a + 10] }; if (r) this.upload(r, w[a + 1], box, w[a + 3], w[a + 4], null, 0, new Uint8Array(w.buffer, w.byteOffset + (a + 11) * 4, (n - 11) * 4)); break; }
         case 10: { const v = s.views[w[a]]; if (v) for (let i = 0; i < n - 2; i++) v[w[a + 1] + i] = w[a + 2 + i]; break; }
         case 11: s.ib = w[a] ? { r: w[a], size: w[a + 1], off: w[a + 2] } : null; break;
-        case 12: { const c = s.cb[w[a]]; if (c) { c[w[a + 1]] = n > 2 ? { d: f.slice(a + 2, a + n) } : null; c.ver = ++sub.cver; } break; }
-        case 27: { const c = s.cb[w[a]]; if (c) { c[w[a + 1]] = w[a + 4] ? { off: w[a + 2], n: w[a + 3], r: w[a + 4] } : null; c.ver = ++sub.cver; } break; }
+        case 12: { const c = s.cb[w[a]]; if (c) c[w[a + 1]] = n > 2 ? { d: f.slice(a + 2, a + n) } : null; break; }
+        case 27: { const c = s.cb[w[a]]; if (c) c[w[a + 1]] = w[a + 4] ? { off: w[a + 2], n: w[a + 3], r: w[a + 4] } : null; break; }
         case 13: s.ref = w[a]; break; case 14: s.bcol = Array.from(f.subarray(a, a + 4)); break;
         case 15: if (!w[a]) s.sc = [w[a + 1] & 65535, w[a + 1] >>> 16, w[a + 2] & 65535, w[a + 2] >>> 16]; break;
         case 16: this.blit(a); break; case 17: this.copy(a); break;
@@ -172,7 +172,7 @@ Object.assign(Gpu.prototype, {
     if (p) { sub.pipeline = pipeline; return p; }
     const consts = Math.min(this.lim.uvec - 40, 480), t0 = performance.now(), src = TGSI.link(vs, fs, { swz, attr, outs, alpha, flat, two, points, sprites, upper: rs.upper, clip, consts, src: src1 }); if (src.missing.length) this.warn('instructions', src.missing.join()); p = this.build(src.vs, src.fs); this.programs.set(k, p); pipeline.program = p; sub.pipeline = pipeline; this.compiled = (this.compiled || 0) + 1; if (p.bad) return p;
     const gl = this.gl, u = n => gl.getUniformLocation(p.o, n); gl.useProgram(p.o); this.now.prog = p; Object.assign(p, { vs, fs, flat: src.flat, writes: src.writes, u: { vp: u('u_vp'), z: u('u_z'), base: u('u_base'), clip: u('u_clip'), fs: u('u_fs') }, last: {}, c: [[], []], blocks: [], texs: [], vid: vs.text.includes('VERTEXID') || vs.text.includes('BASEVERTEX') });
-    let unit = 0; for (let g = 1; g >= 0; g--) { const sh = g ? fs : vs, l = g ? 'f' : 'v'; for (const i in sh.samps) if (sh.samps[i].used) { const loc = u(`${l}s${i}`); if (loc) { gl.uniform1i(loc, unit); p.texs.push({ g, i: +i, unit: unit++, s: sh.samps[i], size: u(`${l}s${i}n`) }); } } for (const b in sh.consts) if (!src.ubo[l].includes(b)) p.c[g][b] = { loc: u(`${l}c${b}[0]`), n: sh.consts[b] * 4, ver: -1 }; for (const b of src.ubo[l]) { const x = gl.getUniformBlockIndex(p.o, `${l.toUpperCase()}C${b}`); if (x !== gl.INVALID_INDEX) { gl.uniformBlockBinding(p.o, x, p.blocks.length); p.blocks.push({ g, b: +b, n: sh.consts[b] * 16 }); } } }
+    let unit = 0; for (let g = 1; g >= 0; g--) { const sh = g ? fs : vs, l = g ? 'f' : 'v'; for (const i in sh.samps) if (sh.samps[i].used) { const loc = u(`${l}s${i}`); if (loc) { gl.uniform1i(loc, unit); p.texs.push({ g, i: +i, unit: unit++, s: sh.samps[i], size: u(`${l}s${i}n`) }); } } for (const b in sh.consts) if (!src.ubo[l].includes(b)) p.c[g][b] = { loc: u(`${l}c${b}[0]`), n: sh.consts[b] * 4, input: null }; for (const b of src.ubo[l]) { const x = gl.getUniformBlockIndex(p.o, `${l.toUpperCase()}C${b}`); if (x !== gl.INVALID_INDEX) { gl.uniformBlockBinding(p.o, x, p.blocks.length); p.blocks.push({ g, b: +b, n: sh.consts[b] * 16 }); } } }
     p.ms = performance.now() - t0; return p;
   },
   textures(sub, p, rs) {
@@ -240,20 +240,72 @@ Object.assign(Gpu.prototype, {
         if (!x.loc || !c) continue;
         const r = c.r && this.res.get(c.r);
         if (c.r && (!r || !r.data)) continue;
-        if (x.ver === cb.ver && x.sub === sub && (!r || x.serial === r.serial && x.dataVer === r.ver)) continue;
+        if (x.input === c && (!r || x.serial === r.serial && x.dataVer === r.ver)) continue;
         let d = c.d;
         if (r) d = new Float32Array(r.data.buffer, c.off, Math.min(c.n, r.w - c.off) >> 2);
         if (d.length < x.n) { const e = new Float32Array(x.n); e.set(d); d = e; }
         gl.uniform4fv(x.loc, d, 0, x.n);
-        x.ver = cb.ver; x.sub = sub; x.serial = r?.serial; x.dataVer = r?.ver;
+        x.input = c; x.serial = r?.serial; x.dataVer = r?.ver;
       }
     }
-    p.blocks.forEach((x, i) => {
-      const cb = st.cb[x.g], c = cb[x.b]; if (!c) { gl.bindBufferBase(gl.UNIFORM_BUFFER, i, this.zero ||= (() => { const b = gl.createBuffer(); gl.bindBuffer(gl.UNIFORM_BUFFER, b); gl.bufferData(gl.UNIFORM_BUFFER, 65536, gl.STATIC_DRAW); return b; })()); this.now.ub[i] = null; return; }
-      if (c.r) { const r = this.res.get(c.r); if (r && r.data && !(c.off & this.lim.uoff - 1) && c.off + x.n <= Gpu.padded(r.w)) { const b = this.buffer(r, 'u'), k = c.r + ':' + c.off + ':' + x.n; if (this.now.ub[i] !== k) { gl.bindBufferRange(gl.UNIFORM_BUFFER, i, b, c.off, x.n); this.now.ub[i] = k; } return; } if (!r) return; if (c.like !== r.ver || c.source !== r.serial) { c.source = r.serial; c.like = r.ver; c.gl = null; c.d = new Float32Array(Math.max(x.n, c.n) >> 2); new Uint8Array(c.d.buffer).set(r.data.subarray(c.off, Math.min(r.w, c.off + c.n))); } }
-      // constants that came with the command: a buffer of their own for every version
-      const o = c.gl ||= {}, l = this.ring ||= []; if (!o.b || o.n < x.n) { const d = c.d.byteLength >= x.n ? c.d : (() => { const e = new Float32Array(x.n >> 2); e.set(c.d); return e; })(); if (l.length > 256) { const x = l.shift(); o.b = x.b; x.b = null; } else o.b = gl.createBuffer(); gl.bindBuffer(gl.UNIFORM_BUFFER, o.b); gl.bufferData(gl.UNIFORM_BUFFER, d, gl.STREAM_DRAW); o.n = d.byteLength; l.push(o); } gl.bindBufferBase(gl.UNIFORM_BUFFER, i, o.b); this.now.ub[i] = null;
-    });
+    if (!p.blocks.length) return;
+    // Keep each indexed binding across draws, including inline and empty blocks.
+    // Only a change of buffer, range or binding kind requires another driver call.
+    const ring = this.ring ||= [];
+    const epoch = ring.epoch = (ring.epoch || 0) + 1;
+    for (let i = 0; i < p.blocks.length; i++) {
+      const x = p.blocks[i], c = st.cb[x.g][x.b], bound = this.now.ub[i] ||= {};
+      let b;
+      if (!c) {
+        if (!this.zero) {
+          this.zero = gl.createBuffer();
+          gl.bindBuffer(gl.UNIFORM_BUFFER, this.zero);
+          gl.bufferData(gl.UNIFORM_BUFFER, 65536, gl.STATIC_DRAW);
+        }
+        b = this.zero;
+      } else {
+        if (c.r) {
+          const r = this.res.get(c.r);
+          if (!r || !r.data) continue;
+          if (!(c.off & this.lim.uoff - 1) && c.off + x.n <= Gpu.padded(r.w)) {
+            b = this.buffer(r, 'u');
+            if (bound.b !== b || bound.off !== c.off || bound.n !== x.n) {
+              gl.bindBufferRange(gl.UNIFORM_BUFFER, i, b, c.off, x.n);
+              bound.b = b; bound.off = c.off; bound.n = x.n;
+            }
+            continue;
+          }
+          if (c.like !== r.ver || c.source !== r.serial) {
+            c.source = r.serial; c.like = r.ver; c.gl = null;
+            c.d = new Float32Array(Math.max(x.n, c.n) >> 2);
+            new Uint8Array(c.d.buffer).set(r.data.subarray(c.off, Math.min(r.w, c.off + c.n)));
+          }
+        }
+        const o = c.gl ||= {};
+        if (!o.b || o.n < x.n) {
+          let data = c.d;
+          if (data.byteLength < x.n) { data = new Float32Array(x.n >> 2); data.set(c.d); }
+          if (!o.b) {
+            if (ring.length < Math.max(256, p.blocks.length)) { o.b = gl.createBuffer(); ring.push(o); }
+            else {
+              // Never recycle a block already selected by another slot of this draw.
+              let at = ring.next || 0;
+              while (ring[at].epoch === epoch) at = (at + 1) % ring.length;
+              o.b = ring[at].b; ring[at].b = null;
+              ring[at] = o; ring.next = (at + 1) % ring.length;
+            }
+          }
+          gl.bindBuffer(gl.UNIFORM_BUFFER, o.b);
+          gl.bufferData(gl.UNIFORM_BUFFER, data, gl.STREAM_DRAW);
+          o.n = data.byteLength;
+        }
+        o.epoch = epoch; b = o.b;
+      }
+      if (bound.b !== b || bound.n) {
+        gl.bindBufferBase(gl.UNIFORM_BUFFER, i, b);
+        bound.b = b; bound.n = 0;
+      }
+    }
   },
   indices(r, off, size, count) {
     const A = size === 1 ? Uint8Array : size === 2 ? Uint16Array : Uint32Array;
@@ -395,24 +447,82 @@ Object.assign(Gpu.prototype, {
     gl.viewport(x0, y0, vw, vh); gl.depthRange(Math.max(0, Math.min(1, n)), Math.max(0, Math.min(1, f)));
     return now.vp = { input: st.vp, w: d.w, h: d.h, halfz: rs.halfz, vp: [2 * sx / vw, 2 * sy / vh, (tx - x0) * 2 / vw - 1, (ty - y0) * 2 / vh - 1], z: [zs, zt] };
   },
-  draw(sub, a, len) {
+  // Direct draws with unchanged state can share one setup. Only consume an index
+  // offset change if we also consume the following draw. Never cross other commands.
+  drawRun(st, a, len, mode, ib, indexType, indexBytes) {
+    const { w, gl } = this, header = w[a - 1];
+    const batch = this.batch ||= { first: new Int32Array(256), count: new Int32Array(256) };
+    const { first, count } = batch;
+    const group = mode === 4 ? 3 : mode === 1 ? 2 : mode === 0 ? 1 : 0;
+    let pos = a - 1, offset = ib ? ib.off : 0, used = 0, total = 0, join = !ib && !!group;
+    while (used < first.length) {
+      let draw = pos, begin = offset;
+      if (ib && w[draw] === (3 << 16 | 11)) {
+        if (w[draw + 1] !== ib.r || w[draw + 2] !== ib.size) break;
+        begin = w[draw + 3]; draw += 4;
+      }
+      if (w[draw] !== header || draw + 1 + len > w.length) break;
+      const q = draw + 1, n = w[q + 1];
+      if (!n || n > 0x7fffffff || w[q + 2] !== mode || w[q + 3] !== w[a + 3] ||
+          w[q + 4] !== 1 || w[q + 5] !== w[a + 5] || w[q + 6] || w[q + 7]) break;
+      if (ib) {
+        if (begin % ib.size || begin > 0x7fffffff || begin + n * ib.size > indexBytes) break;
+        offset = begin;
+      } else {
+        begin = w[q];
+        if (begin + n > 0x7fffffff) break;
+        // Strips, fans and incomplete primitives must retain the original boundaries.
+        if (join && (n % group || used && begin !== first[0] + total)) join = false;
+      }
+      first[used] = begin; count[used++] = n;
+      total += n; pos = q + len;
+    }
+    if (used < 2) return null;
+    if (join) gl.drawArrays(mode, first[0], total);
+    else if (this.multi && ib) this.multi.multiDrawElementsWEBGL(mode, count, 0, indexType, first, 0, used);
+    else if (this.multi) this.multi.multiDrawArraysWEBGL(mode, first, 0, count, 0, used);
+    else if (ib) for (let i = 0; i < used; i++) gl.drawElements(mode, count[i], indexType, first[i]);
+    else for (let i = 0; i < used; i++) gl.drawArrays(mode, first[i], count[i]);
+    if (ib && ib.off !== offset) st.ib = { r: ib.r, size: ib.size, off: offset };
+    batch.next = pos; batch.used = used;
+    return batch;
+  },
+  draw(sub, a, len, next) {
     const { w, gl } = this, { st } = sub; let start = w[a], count = w[a + 1], n = w[a + 4], bias = w[a + 5] | 0, inst = w[a + 6]; const mode = w[a + 2], indexed = w[a + 3], restart = w[a + 7], ri = w[a + 8], indirect = len > 14 && !!w[a + 14];
     if (indirect) {        // the numbers are in a buffer
       const r = this.res.get(w[a + 14]); if (!r || !r.data) return; const o = w[a + 15]; if (o + (indexed ? 20 : 16) > r.w) return; const d = new DataView(r.data.buffer, o); count = d.getUint32(0, true); n = d.getUint32(4, true); start = d.getUint32(8, true); if (indexed) { bias = d.getInt32(12, true); inst = d.getUint32(16, true); } else inst = d.getUint32(12, true);
     }
     if (!count || !n || mode > 6 && mode !== 9) { if (mode > 6) this.warn('primitives ' + mode); return; }
     const frame = this.look(sub);
-    { const { rs } = frame; for (const l of st.views) for (const h of l) { const v = h && sub.objs.get(h), r = v && this.res.get(v.res); if (!r || !r.tex) continue; if (r.rb || r.part) this.plain(r); if (rs.includes(r)) this.reflect(r); } }
+    let batch = null, canBatch = next < w.length && (len === 12 || len === 14) && mode <= 6 &&
+      n === 1 && !inst && !restart && !frame.small && !this.debug &&
+      (w[next] === w[a - 1] || indexed && w[next] === (3 << 16 | 11));
+    { const { rs } = frame; for (const l of st.views) for (const h of l) { const v = h && sub.objs.get(h), r = v && this.res.get(v.res); if (!r || !r.tex) continue; if (r.rb || r.part) this.plain(r); if (rs.includes(r)) { canBatch = false; this.reflect(r); } } }
     const d = this.frame(sub, frame), rs = sub.objs.get(st.rs), dsa = sub.objs.get(st.dsa), bl = sub.objs.get(st.blend);
     if (!rs || !dsa || !bl || d.none) return; const fb = this.target(d.at); if (!fb.ok) return;
     const p = this.program(sub, d, rs, dsa, mode === 0, bl); if (!p || p.bad) return; if (st.sh[2]) this.warn('geometry shader');
     this.drawBuffers(fb, p.writes, d.c.length); const v = this.raster(sub, d, rs, dsa, bl); if (!v) return; if (this.now.prog !== p) { gl.useProgram(p.o); this.now.prog = p; }
-    const L = p.last, U = (loc, k, x) => { if (!loc) return; const o = L[k]; if (o && o[0] === x[0] && o[1] === x[1] && o[2] === x[2] && o[3] === x[3]) return; L[k] = x; gl.uniform4f(loc, ...x); }; U(p.u.vp, 'vp', v.vp); U(p.u.z, 'z', [v.z[0], v.z[1], Math.max(1, rs.psize), rs.psv]); U(p.u.fs, 'fs', [dsa.ref, d.h, 0, 0]); if (p.u.clip && L.clip !== st.clip) { gl.uniform4fv(p.u.clip, st.clip); L.clip = st.clip; }
+    const L = p.last, u = p.u;
+    if (u.vp && L.vp !== v.vp) { gl.uniform4f(u.vp, ...v.vp); L.vp = v.vp; }
+    const size = Math.max(1, rs.psize);
+    if (u.z && (L.z !== v.z || L.size !== size || L.psv !== rs.psv)) {
+      gl.uniform4f(u.z, v.z[0], v.z[1], size, rs.psv);
+      L.z = v.z; L.size = size; L.psv = rs.psv;
+    }
+    if (u.fs && (L.ref !== dsa.ref || L.height !== d.h)) {
+      gl.uniform4f(u.fs, dsa.ref, d.h, 0, 0); L.ref = dsa.ref; L.height = d.h;
+    }
+    if (u.clip && L.clip !== st.clip) { gl.uniform4fv(u.clip, st.clip); L.clip = st.clip; }
     const base = indexed ? bias : 0;
     if (p.vid && p.u.base && L.base !== base) { gl.uniform1i(p.u.base, base); L.base = base; }
     this.constants(sub, p); this.textures(sub, p, d.rs); if (sub.qs && sub.qs.length) this.count(sub); else if (this.now.q) this.uncount(); const M = mode === 9 ? gl.TRIANGLE_FAN : mode;
     if (p.flat && rs.first && !this.pv && M !== 0) { this.turned(sub, p, M, start, count, n, bias, inst, indexed, indirect, restart, ri); }
-    else if (!indexed) { this.vertices(sub, p, 0, start, inst); if (n > 1 || inst) gl.drawArraysInstanced(M, start, count, n); else gl.drawArrays(M, start, count); }
+    else if (!indexed) {
+      this.vertices(sub, p, 0, start, inst);
+      if (canBatch) batch = this.drawRun(st, a, len, M);
+      if (n > 1 || inst) gl.drawArraysInstanced(M, start, count, n);
+      else if (!batch) gl.drawArrays(M, start, count);
+    }
     else {
       const ib = st.ib, r = ib && this.res.get(ib.r); if (!r || !r.data) return; let off = ib.off + (indirect ? start * ib.size : 0), buf;     // else Mesa has put the start into the offset
       const T = ib.size === 1 ? gl.UNSIGNED_BYTE : ib.size === 2 ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT, all = ib.size === 1 ? 255 : ib.size === 2 ? 65535 : 0xffffffff; this.vertices(sub, p, bias, 0, inst);
@@ -431,8 +541,18 @@ Object.assign(Gpu.prototype, {
         if (n > 1 || inst) gl.drawElementsInstanced(M, count, gl.UNSIGNED_INT, 0, n);
         else gl.drawElements(M, count, gl.UNSIGNED_INT, 0);
       }
-      else { buf = this.buffer(r, 'i'); this.element(buf); if (n > 1 || inst) gl.drawElementsInstanced(M, count, T, off, n); else gl.drawElements(M, count, T, off); }
+      else {
+        buf = this.buffer(r, 'i'); this.element(buf);
+        if (canBatch) batch = this.drawRun(st, a, len, M, ib, T, r.w);
+        if (n > 1 || inst) gl.drawElementsInstanced(M, count, T, off, n);
+        else if (!batch) gl.drawElements(M, count, T, off);
+      }
     }
-    for (const c of d.c) if (c) c.r.ver++; if (d.at.z && !d.small && (dsa.z && dsa.zw || dsa.st[0].on)) d.at.z.r.ver++; this.draws = (this.draws || 0) + 1; if (this.debug) { const e = gl.getError(); if (e) this.warn(`GL error ${e.toString(16)} in a draw`, JSON.stringify({ mode, count, indexed, vs: p.vs.text, fs: p.fs.text }).slice(0, 3000)); }
+    const draws = batch ? batch.used : 1;
+    for (const c of d.c) if (c) c.r.ver += draws;
+    if (d.at.z && !d.small && (dsa.z && dsa.zw || dsa.st[0].on)) d.at.z.r.ver += draws;
+    this.draws = (this.draws || 0) + draws;
+    if (this.debug) { const e = gl.getError(); if (e) this.warn(`GL error ${e.toString(16)} in a draw`, JSON.stringify({ mode, count, indexed, vs: p.vs.text, fs: p.fs.text }).slice(0, 3000)); }
+    return batch?.next;
   },
 });

@@ -8,6 +8,7 @@ function openMonitor() {
   const css = n => getComputedStyle(document.documentElement).getPropertyValue(n);
   const card = (name, hue) => { const c = { hue, num: el('b', {}, '–'), sub: el('small', {}), can: el('canvas') }; c.root = el('div', { class: 'mcard' }, el('span', {}, name), c.num, c.sub, c.can); return c; };
   const cpu = card('Processor', '--sea'), mem = card('Memory', '--amber'), net = card('Network', '--rose'), disk = card('Disk', '--dim');
+  cpu.sub.title = 'WebGL frames sent to the busiest window each second. Software rendering is not counted.';
   const graph = (c, lines, top) => {
     const { can } = c, r = devicePixelRatio, w = can.clientWidth, h = can.clientHeight; if (!w) return; if (can.width !== Math.round(w * r) || can.height !== Math.round(h * r)) { can.width = Math.round(w * r); can.height = Math.round(h * r); }
     const x = can.getContext('2d'); x.setTransform(r, 0, 0, r, 0, 0); x.clearRect(0, 0, w, h); x.strokeStyle = x.fillStyle = css(c.hue); x.lineWidth = 1.5; x.lineJoin = 'round';
@@ -34,6 +35,7 @@ function openMonitor() {
     endBtn.disabled = !list.some(p => p.pid === chosen); stat.textContent = note;
   };
   const cards = () => {
+    cpu.sub.textContent = frameText;
     const l = history.load, v = l[l.length - 1] || 0; cpu.num.textContent = Math.round(v * 100) + '%'; graph(cpu, [l], 1);
     const rx = history.rx[history.rx.length - 1] || 0, tx = history.tx[history.tx.length - 1] || 0; net.num.textContent = mb(rx + tx) + '/s'; net.sub.textContent = `${mb(rx)} in, ${mb(tx)} out`; graph(net, [history.rx, history.tx], Math.max(1e5, ...history.rx, ...history.tx) * 1.1);
     if (info) { mem.num.textContent = mb((info.total - info.avail) * 1024); mem.sub.textContent = `of ${mb(info.total * 1024)}${info.swap ? `, ${mb((info.swap - info.swapFree) * 1024)} swapped` : ''}`; graph(mem, [history.mem], 1); }

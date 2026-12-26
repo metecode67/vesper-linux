@@ -57,6 +57,7 @@ class Gpu {
     const gl = this.gl; this.fmts = GpuFormats(gl);
     const info = gl.getExtension('WEBGL_debug_renderer_info'), g = p => gl.getParameter(p); this.name = String(g(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)).replace(/^ANGLE \((.*)\)$/, '$1');
     this.lim = { tex: g(gl.MAX_TEXTURE_SIZE), t3: g(gl.MAX_3D_TEXTURE_SIZE), cube: g(gl.MAX_CUBE_MAP_TEXTURE_SIZE), layers: g(gl.MAX_ARRAY_TEXTURE_LAYERS), draw: Math.min(8, g(gl.MAX_DRAW_BUFFERS), g(gl.MAX_COLOR_ATTACHMENTS)), attr: Math.min(16, g(gl.MAX_VERTEX_ATTRIBS)), vtex: g(gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS), ftex: Math.min(16, g(gl.MAX_TEXTURE_IMAGE_UNITS)), units: g(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS), ubo: g(gl.MAX_UNIFORM_BLOCK_SIZE), uoff: Math.max(256, g(gl.UNIFORM_BUFFER_OFFSET_ALIGNMENT)), uvec: Math.min(g(gl.MAX_VERTEX_UNIFORM_VECTORS), g(gl.MAX_FRAGMENT_UNIFORM_VECTORS)), point: g(gl.ALIASED_POINT_SIZE_RANGE)[1], line: g(gl.ALIASED_LINE_WIDTH_RANGE)[1], vary: g(gl.MAX_VARYING_VECTORS) };
+    this.multi = gl.getExtension('WEBGL_multi_draw');
     const an = gl.getExtension('EXT_texture_filter_anisotropic'); this.aniso = an ? g(an.MAX_TEXTURE_MAX_ANISOTROPY_EXT) : 1; this.anisoP = an && an.TEXTURE_MAX_ANISOTROPY_EXT; this.idb = gl.getExtension('OES_draw_buffers_indexed'); this.pmode = gl.getExtension('WEBGL_polygon_mode'); this.clampZ = gl.getExtension('EXT_depth_clamp'); this.poc = gl.getExtension('EXT_polygon_offset_clamp'); this.pv = gl.getExtension('WEBGL_provoking_vertex');
     this.shaders = new Map(); this.programs = new Map(); this.fbos = new Map(); this.samplers = new Map(); this.reset();
   }
@@ -85,7 +86,7 @@ class Gpu {
   load(x) {
     this.q = x.q.map(q => q || undefined);
     for (const { pages, room, data, tex, ...o } of x.res) { this.create(o.id, o); const r = this.res.get(o.id); r.pages = pages; r.room = room; if (data) r.data.set(data); if (tex) { let i = 0; Gpu.levels(r, (l, box) => { if (tex[i]) this.write(r, l, box, this.layout(r, l, box, 0, 0), tex[i]); i++; }); } }
-    for (const c of x.ctxs) this.ctxs.set(c.id, { sub: c.sub, subs: new Map(c.subs.map(s => { const n = this.newSub(); Object.assign(n.st, s.st); for (const l of n.st.cb) l.ver = ++n.cver; for (const o of s.objs) n.objs.set(o.id, o); return [s.k, n]; })) });
+    for (const c of x.ctxs) this.ctxs.set(c.id, { sub: c.sub, subs: new Map(c.subs.map(s => { const n = this.newSub(); Object.assign(n.st, s.st); for (const o of s.objs) n.objs.set(o.id, o); return [s.k, n]; })) });
   }
   // ------------------------------------------------------------ what the machine has to wait for
   // The card does its work later than we ask for it.  Where that matters -- answers to questions, too many pictures on their way --
@@ -118,16 +119,44 @@ class Gpu {
   }
   done(i, head, n) { const q = this.q[i], { u16, u32 } = this; if (!q) return; const at = q.used + 4 + (u16[q.used + 2 >>> 1] & q.size - 1) * 8; u32[at >>> 2] = head; u32[at + 4 >>> 2] = n; u16[q.used + 2 >>> 1]++; }
   reply(wr, rd, type) { const w = wr[0] >>> 2, r = rd[0] >>> 2; if (!wr.length) return 0; this.u32[w] = type; const f = this.u32[r + 1]; this.u32[w + 1] = f & 3; this.u32[w + 2] = this.u32[r + 2]; this.u32[w + 3] = this.u32[r + 3]; this.u32[w + 4] = this.u32[r + 4]; this.u32[w + 5] = this.u32[r + 5]; return 24; }
-  gather(rd, skip) {                   // the bytes behind the first `skip`, in one piece
-    let i = 0; while (i < rd.length && skip >= rd[i + 1]) { skip -= rd[i + 1]; i += 2; }
-    if (i >= rd.length) return new Uint8Array(0); if (i + 2 >= rd.length) return this.u8.subarray(rd[i] + skip, rd[i] + rd[i + 1]);
-    let n = -skip; for (let k = i; k < rd.length; k += 2) n += rd[k + 1]; const r = new Uint8Array(n); let o = 0; for (let k = i; k < rd.length; k += 2) { r.set(this.u8.subarray(rd[k] + skip, rd[k] + rd[k + 1]), o); o += rd[k + 1] - skip; skip = 0; } return r;
+  gather(rd, skip) {                   // consumed synchronously by command() and submit()
+    let i = 0;
+    while (i < rd.length && skip >= rd[i + 1]) { skip -= rd[i + 1]; i += 2; }
+    if (i >= rd.length) return new Uint8Array(0);
+    const start = rd[i] + skip;
+    let size = rd[i + 1] - skip, contiguous = true;
+    if (start + size > this.u8.length) throw new Error('invalid GPU descriptor');
+    for (let k = i + 2; k < rd.length; k += 2) {
+      if (rd[k] + rd[k + 1] > this.u8.length) throw new Error('invalid GPU descriptor');
+      if (rd[k] !== start + size) contiguous = false;
+      size += rd[k + 1];
+    }
+    if (contiguous && !(start & 3)) return this.u8.subarray(start, start + size);
+    // Keep command bytes separate from the scratch area used by texture transfers inside a draw.
+    let buf = this.commands;
+    if (size > 1048576) buf = new Uint8Array(size);
+    else if (!buf || buf.length < size) buf = this.commands = new Uint8Array(Math.min(1048576, Math.max(4096, size * 2)));
+    let at = 0;
+    for (let k = i; k < rd.length; k += 2) {
+      buf.set(this.u8.subarray(rd[k] + skip, rd[k] + rd[k + 1]), at);
+      at += rd[k + 1] - skip; skip = 0;
+    }
+    return buf.subarray(0, size);
   }
   command(rd, wr) {
-    let h = rd[0] >>> 2, u = this.u32; if (rd[1] < 64 && rd.length > 2 && u[h] !== 0x207) { const a = this.gather(rd, 0); this.tmp ||= 0; if (a.byteOffset % 4 === 0 && a.buffer !== u.buffer) { u = new Uint32Array(a.buffer, a.byteOffset, a.length >> 2); h = 0; } }
+    let h = rd[0] >>> 2, u = this.u32;
+    if (rd[0] & 3 || rd[1] < 64 && rd.length > 2 && (rd[1] < 32 || u[h] !== 0x207)) {
+      const a = this.gather(rd, 0);
+      u = new Uint32Array(a.buffer, a.byteOffset, a.length >> 2); h = 0;
+    }
     const type = u[h], ctx = u[h + 4], p = h + 6;
     switch (type) {
-      case 0x207: { const n = u[p], b = this.gather(rd, 32); const w = b.byteOffset % 4 ? new Uint32Array(b.slice(0, n).buffer) : new Uint32Array(b.buffer, b.byteOffset, n >> 2); this.submit(ctx, w); break; }
+      case 0x207: {
+        const n = u[p], bytes = this.gather(rd, 32);
+        if (n == null || n > bytes.length || n % 4) throw new Error('invalid 3D command size');
+        this.submit(ctx, new Uint32Array(bytes.buffer, bytes.byteOffset, n / 4));
+        break;
+      }
       case 0x204: this.create(u[p], { target: u[p + 1], format: u[p + 2], bind: u[p + 3], w: u[p + 4], h: u[p + 5], d: u[p + 6], layers: u[p + 7], levels: u[p + 8] + 1, samples: u[p + 9] }); break;
       case 0x101: this.create(u[p], { target: 2, format: u[p + 1], bind: 2, w: u[p + 2], h: u[p + 3], d: 1, layers: 1, levels: 1 }); break;
       case 0x102: this.destroy(u[p]); break;
