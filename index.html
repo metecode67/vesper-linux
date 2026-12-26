@@ -560,30 +560,62 @@ class BlockStore {
   clear() { return this.tx('readwrite', s => s.clear()); }
   count() { return this.read(s => s.count()); }
   keys() { return this.read(s => s.getAllKeys()); }
-  async range(from, to, most) { const q = IDBKeyRange.bound(from, to), [k, v] = await this.read(s => [s.getAllKeys(q, most), s.getAll(q, most)]); return k.map((i, n) => [i, new Uint8Array(v[n])]); }
+  async range(from, to, most) {
+    if (from === to) {
+      const b = await this.read(s => s.get(from));
+      return b ? [[from, new Uint8Array(b)]] : [];
+    }
+    const q = IDBKeyRange.bound(from, to), [k, v] = await this.read(s => [s.getAllKeys(q, most), s.getAll(q, most)]);
+    return k.map((i, n) => [i, new Uint8Array(v[n])]);
+  }
   async *all() { for (let at = 0; ;) { const l = await this.range(at, 2 ** 40, 128); if (!l.length) return; yield l; at = l[l.length - 1][0] + 1; } }
 }
 
-// seven bits to a character, see text7() in tools/mkhtml.js
+// Seven bits per character. HTML cannot carry NUL, CR or '<' literally here,
+// so they are U+0080..U+0082. Read the code units directly, including escapes.
+// Keep this function self-contained: payloadParts sends it to a worker.
 function unpack(t, n) {
-  const enc = new TextEncoder(), r = new Uint8Array(n), C = 1 << 19, b = new Uint8Array(2 * C); let o = 0, acc = 0, bits = 0;
-  for (let at = 0; at < t.length; at += C) {
-    const l = enc.encodeInto(t.slice(at, at + C), b).written; let i = 0;
-    while (i < l) {
-      if (!bits && i + 8 <= l) {        // eight characters are seven bytes
-        const c = b[i], d = b[i + 1], e = b[i + 2], f = b[i + 3], g = b[i + 4], h = b[i + 5], j = b[i + 6], k = b[i + 7];
-        if ((c | d | e | f | g | h | j | k) < 128) {
-          const x = c << 21 | d << 14 | e << 7 | f, y = g << 21 | h << 14 | j << 7 | k;
-          r[o] = x >> 20; r[o + 1] = x >> 12; r[o + 2] = x >> 4; r[o + 3] = x << 4 | y >> 24; r[o + 4] = y >> 16; r[o + 5] = y >> 8; r[o + 6] = y; o += 7; i += 8; continue;
-        }
-      }
-      let c = b[i++]; if (c === 0xc2) { c = b[i++]; c = c === 0x80 ? 0 : c === 0x81 ? 13 : 60; }
-      acc = (acc & 127) << 7 | c; bits += 7;
-      if (bits >= 8) { bits -= 8; r[o++] = acc >> bits; }
-    }
+  const r = new Uint8Array(n), code = new Uint8Array(131);
+  for (let i = 0; i < 128; i++) code[i] = i;
+  code[129] = 13; code[130] = 60;
+  let i = 0, o = 0;
+  for (; i + 8 <= t.length; i += 8) {
+    const x = code[t.charCodeAt(i)] << 21 | code[t.charCodeAt(i + 1)] << 14 | code[t.charCodeAt(i + 2)] << 7 | code[t.charCodeAt(i + 3)];
+    const y = code[t.charCodeAt(i + 4)] << 21 | code[t.charCodeAt(i + 5)] << 14 | code[t.charCodeAt(i + 6)] << 7 | code[t.charCodeAt(i + 7)];
+    r[o] = x >> 20; r[o + 1] = x >> 12; r[o + 2] = x >> 4; r[o + 3] = x << 4 | y >> 24;
+    r[o + 4] = y >> 16; r[o + 5] = y >> 8; r[o + 6] = y; o += 7;
+  }
+  let acc = 0, bits = 0;
+  for (; i < t.length; i++) {
+    acc = acc << 7 | code[t.charCodeAt(i)]; bits += 7;
+    if (bits >= 8) { bits -= 8; r[o++] = acc >> bits; }
   }
   return r;
 }
+
+// UTF-8 for the HTML file. In the worst case every character needs two bytes.
+function pack(b) {
+  const r = new Uint8Array(Math.ceil(b.length * 8 / 7) * 2);
+  let i = 0, o = 0;
+  const put = c => {
+    if (c === 0 || c === 13 || c === 60) { r[o++] = 0xc2; r[o++] = c === 0 ? 128 : c === 13 ? 129 : 130; }
+    else r[o++] = c;
+  };
+  for (; i + 7 <= b.length; i += 7) {
+    const x = b[i] << 20 | b[i + 1] << 12 | b[i + 2] << 4 | b[i + 3] >> 4;
+    const y = (b[i + 3] & 15) << 24 | b[i + 4] << 16 | b[i + 5] << 8 | b[i + 6];
+    put(x >> 21); put(x >> 14 & 127); put(x >> 7 & 127); put(x & 127);
+    put(y >> 21); put(y >> 14 & 127); put(y >> 7 & 127); put(y & 127);
+  }
+  let acc = 0, bits = 0;
+  for (; i < b.length; i++) {
+    acc = acc << 8 | b[i]; bits += 8;
+    while (bits >= 7) { bits -= 7; put(acc >> bits & 127); }
+  }
+  if (bits) put(acc << 7 - bits & 127);
+  return r.slice(0, o);
+}
+if (typeof module !== 'undefined') module.exports = { pack, unpack };
 
 // Small helpers, the settings, and where the disk is kept.
 const $ = (s, r = document) => r.querySelector(s);
@@ -610,7 +642,7 @@ const HOME = '/root', DESKTOP = HOME + '/Desktop', TRASH = HOME + '/.local/share
 const pristineHead = document.head.innerHTML, pristineApp = document.getElementById('app').outerHTML;
 
 // ------------------------------------------------------------- settings
-const defaults = { memory: 0, disk: 0, auto: null, keep: true, relay: '', wisp: '', webjs: true, corsProxy: '', font: 14, fb: '1024x768', cmdline: '', crisp: false, wall: 'blue', theme: 'light', look: 0, keys: 'auto', sharp: false, gpu: true, volume: 100, view: 'icons', hidden: false, sort: 'name', down: false, zoom: 2, tree: true };
+const defaults = { memory: 0, disk: 0, auto: null, keep: true, relay: '', wisp: 'wss://wisp.mercurywork.shop/', webjs: true, corsProxy: '', font: 14, fb: '1024x768', cmdline: '', crisp: false, wall: 'blue', theme: 'light', look: 0, keys: 'auto', sharp: false, gpu: true, volume: 100, view: 'icons', hidden: false, sort: 'name', down: false, zoom: 2, tree: true };
 let cfg = { ...defaults };
 try { cfg = { ...defaults, ...JSON.parse(localStorage.getItem('vesper') || '{}') }; } catch {}
 if (cfg.look < 4) { cfg.look = 4; cfg.theme = 'light'; if (cfg.wall === 'dusk') cfg.wall = 'blue'; }        // the desktop of version 4: once, then it is up to the settings
@@ -640,7 +672,12 @@ function packDisk(size, batches) {     // batches: async iterator of [[index, by
   const s = new ReadableStream({ start(c) { c.enqueue(new Uint8Array(head.buffer)); }, async pull(c) {
     for (;;) {
       const { done, value } = await it.next(); if (done) return c.close();
-      const l = value.filter(([, b]) => b.some(x => x)); if (!l.length) continue;
+      const l = value.filter(([, b]) => {
+        const words = new Uint32Array(b.buffer, b.byteOffset, BLOCK / 4);
+        for (let i = 0; i < words.length; i++) if (words[i]) return true;
+        return false;
+      });
+      if (!l.length) continue;
       const r = new Uint8Array(l.length * (4 + BLOCK)), v = new DataView(r.buffer); l.forEach(([i, b], k) => { v.setUint32(k * (4 + BLOCK), i); r.set(b, k * (4 + BLOCK) + 4); });
       return c.enqueue(r);
     }
@@ -675,7 +712,7 @@ const fsGB = b => { if (!b) return 0; const v = new DataView(b.buffer, b.byteOff
 // everything is, and then its beginning, where the files that every start needs are (distro/start.list).
 const META = $('#p-root').dataset, STEP = 458752, PIECES = Math.ceil(+META.n / STEP);
 const REMOTE = !!META.src;
-const firstPieces = () => [...Array.from({ length: PIECES - +META.tail }, (_, i) => +META.tail + i), ...Array.from({ length: Math.min(+META.first, +META.tail) }, (_, i) => i)];
+const firstPieces = new Set([...Array.from({ length: PIECES - +META.tail }, (_, i) => +META.tail + i), ...Array.from({ length: Math.min(+META.first, +META.tail) }, (_, i) => i)]);
 const bytesOf = async b => new Uint8Array(await b.arrayBuffer());
 
 // ---- elements that are still to come
@@ -689,18 +726,39 @@ new MutationObserver(checkArrived).observe(document.body, { childList: true }); 
 // ---- files next to the page: loaded once and kept in the browser
 const systemDB = f => new Promise((ok, no) => {
   const r = indexedDB.open('vesper-system', 1); r.onupgradeneeded = () => r.result.createObjectStore('system'); r.onerror = () => no(r.error);
-  r.onsuccess = () => { const t = r.result.transaction('system', 'readwrite', { durability: 'relaxed' }), q = f(t.objectStore('system')); t.oncomplete = () => { r.result.close(); ok(q.result); }; t.onerror = t.onabort = () => { r.result.close(); no(t.error); }; };
+  r.onsuccess = () => {
+    const db = r.result;
+    try {
+      const t = db.transaction('system', 'readwrite', { durability: 'relaxed' }), q = f(t.objectStore('system'));
+      t.oncomplete = () => ok(q && q.result);
+      t.onabort = () => no(t.error);
+    } catch (e) { no(e); }
+    finally { db.close(); }            // closes once this transaction ends
+  };
 });
 const remote = {
   files: {}, all: [], got: 0, size: 0, tell: () => {}, lost: false, PER: 72,      // 72 pieces are one file of the image
   init() {
-    for (const k of ['kernel', 'initrd', 'disk', 'root']) this.files[k] = $('#p-' + k).dataset.src.split(' ').map(x => { const [name, size] = x.split(':'); return { name, size: +size, blob: null, buf: null, got: 0, waiting: [] }; });
+    for (const k of ['kernel', 'initrd', 'disk', 'root']) this.files[k] = $('#p-' + k).dataset.src.split(' ').map(x => { const [name, size] = x.split(':'); return { name, size: +size, blob: null, buf: null, got: 0, waiting: new Set() }; });
     this.all = Object.values(this.files).flat(); this.size = this.all.reduce((n, f) => n + f.size, 0);
   },
-  // what is here from an earlier visit -> whether anything is
+  // Read the cached blobs and drop obsolete versions in one transaction.
   async look() {
-    try { const names = new Set(this.all.map(f => f.name)), keys = await systemDB(o => o.getAllKeys()); for (const k of keys) if (!names.has(k)) await systemDB(o => o.delete(k)); for (const f of this.all) if (keys.includes(f.name)) { const b = await systemDB(o => o.get(f.name)); if (b && b.size === f.size) { f.blob = b; f.got = f.size; } } } catch {}
-    this.got = this.all.reduce((n, f) => n + f.got, 0); return this.got > 0;
+    try {
+      const files = new Map(this.all.map(f => [f.name, f]));
+      await systemDB(o => {
+        const keys = o.getAllKeys();
+        keys.onsuccess = () => {
+          for (const k of keys.result) {
+            const f = files.get(k);
+            if (!f) { o.delete(k); continue; }
+            const q = o.get(k);
+            q.onsuccess = () => { const b = q.result; if (b && b.size === f.size) { f.blob = b; f.got = f.size; } };
+          }
+        };
+      });
+    } catch {}
+    this.got = this.all.reduce((n, f) => n + f.got, 0);
   },
   async ask(f, headers) {
     const r = await fetch(f.name, headers ? { headers, priority: 'high' } : {}); if (r.ok) return r;
@@ -712,21 +770,22 @@ const remote = {
   file(f) {
     return f.loading ||= f.blob ? Promise.resolve(f) : this.insist(async () => {
       const r = await this.ask(f), from = r.body.getReader(); this.got -= f.got; f.got = 0; f.buf = new Uint8Array(f.size);
-      for (;;) { const { done, value } = await from.read(); if (done) break; if (f.got + value.length > f.size) throw new Error(`${f.name} is not the file it should be`); f.buf.set(value, f.got); f.got += value.length; this.got += value.length; for (const w of f.waiting) if (f.got >= w.end) w.ok(); f.waiting = f.waiting.filter(w => f.got < w.end); this.tell(); }
+      for (;;) { const { done, value } = await from.read(); if (done) break; if (f.got + value.length > f.size) throw new Error(`${f.name} is not the file it should be`); f.buf.set(value, f.got); f.got += value.length; this.got += value.length; for (const w of f.waiting) if (f.got >= w.end) { f.waiting.delete(w); w.ok(); } this.tell(); }
       if (f.got !== f.size) throw new Error(`${f.name} was cut off`);
-      f.blob = new Blob([f.buf]); f.buf = null; try { await systemDB(o => o.put(f.blob, f.name)); f.blob = await systemDB(o => o.get(f.name)) || f.blob; } catch { this.unkept = true; }      // the stored one takes no memory
+      f.blob = new Blob([f.buf]); f.buf = null; try { f.blob = await systemDB(o => { o.put(f.blob, f.name); return o.get(f.name); }) || f.blob; } catch { this.unkept = true; }      // the stored one takes no memory
       return f;
     });
   },
-  async bytes(k) { const l = await Promise.all(this.files[k].map(f => this.file(f))); return bytesOf(new Blob(l.map(f => f.blob))); },
+  async bytes(k) { const l = await Promise.all(this.files[k].map(f => this.file(f))); return bytesOf(l.length === 1 ? l[0].blob : new Blob(l.map(f => f.blob))); },
   // bytes from..end of a file, by whatever comes first
   async part(f, from, end, patient) {
     if (f.blob) return bytesOf(f.blob.slice(from, end));
     if (f.buf && f.got >= end) return f.buf.slice(from, end);
-    const stream = new Promise(ok => f.waiting.push({ end, ok })).then(() => f.blob ? bytesOf(f.blob.slice(from, end)) : f.buf.slice(from, end));
+    let waiter;
+    const stream = new Promise(ok => f.waiting.add(waiter = { end, ok })).then(() => f.blob ? bytesOf(f.blob.slice(from, end)) : f.buf.slice(from, end));
     if (patient || f.buf && end - f.got < 2 << 20) return stream;              // about to arrive anyway
     const range = this.insist(async () => { if (f.blob) return bytesOf(f.blob.slice(from, end)); const r = await this.ask(f, { Range: `bytes=${from}-${end - 1}` }); if (r.status !== 206) { r.body.cancel(); this.file(f); return stream; } const b = await bytesOf(r); if (b.length !== end - from) throw new Error('cut off'); return b; });
-    return Promise.race([range, stream]);
+    try { return await Promise.race([range, stream]); } finally { f.waiting.delete(waiter); }
   },
   async piece(i, patient) { const f = this.files.root[Math.floor(i / this.PER)], at = i % this.PER * STEP; return this.part(f, at, Math.min(f.size, at + STEP), patient); },
   // everything, one file after the other, so that what the machine asks for in between comes quickly
@@ -745,14 +804,6 @@ async function payloadParts(k) {
   const jobs = Array.from({ length: c - 1 }, (_, i) => new Promise((ok, no) => { const w = new Worker(src), [a, l] = part(i + 1); w.onmessage = e => { ok(e.data); w.terminate(); }; w.onerror = no; w.postMessage({ t: a, n: l }); }));
   await wait(0); const r = [unpack(...part(0)), ...await Promise.all(jobs)]; URL.revokeObjectURL(src); return r;
 }
-// the reverse, for "Save as HTML"; the same as text7() in tools/mkhtml.js.  Seven bytes are eight characters, so pieces of 7n can stand in a row.
-function pack(b) {
-  const r = new Uint8Array(Math.ceil(b.length * 8 / 7) * 2); let o = 0, acc = 0, bits = 0;
-  const put = c => { if (c === 0 || c === 13 || c === 60) { r[o++] = 0xc2; r[o++] = c === 0 ? 0x80 : c === 13 ? 0x81 : 0x82; } else r[o++] = c; };
-  for (let i = 0; i < b.length; i++) { acc = acc << 8 | b[i]; bits += 8; while (bits >= 7) { bits -= 7; put(acc >> bits & 127); } acc &= 127; }
-  if (bits) put(acc << 7 - bits & 127);
-  return r.slice(0, o);
-}
 // the whole page again as one file, with this disk (a Blob) and perhaps a running machine in it -> the parts of a Blob
 async function vesperHTML(disk, state) {
   await pageLoaded(); if (REMOTE) await remote.fill();
@@ -762,7 +813,7 @@ async function vesperHTML(disk, state) {
   const put = async (k, blob) => { parts.push(open('p-' + k, ` data-n="${blob.size}"`)); for (let i = 0; i < blob.size; i += 7 << 20) parts.push(pack(await bytesOf(blob.slice(i, i + (7 << 20))))); parts.push(close); };
   parts.push($('#p-worker').outerHTML, '\n'); for (const k of ['kernel', 'initrd']) if (REMOTE) await put(k, new Blob([await payload(k)])); else parts.push($('#p-' + k).outerHTML, '\n');
   await put('disk', disk); if (state) await put('state', state);
-  for (const i of new Set([...firstPieces(), ...Array(PIECES).keys()])) if (REMOTE) parts.push(open('r-' + i), pack(await piece(i)), close); else parts.push($('#r-' + i).outerHTML, '\n');
+  for (const i of new Set([...firstPieces, ...Array(PIECES).keys()])) if (REMOTE) parts.push(open('r-' + i), pack(await piece(i)), close); else parts.push($('#r-' + i).outerHTML, '\n');
   parts.push('</body>\n</html>\n'); return parts;
 }
 
@@ -1319,7 +1370,7 @@ async function openViewer(path, view) {
 let settingsWin = null, gpuName = '', gpuWhy = '';
 const RELAYPY = "#!/usr/bin/env python3\n\"\"\"wisp.py [--listen 127.0.0.1:8771] [--lan] [--key KEY]\n\nLets a Vesper machine open connections of any kind: ssh, git, every web site.  A page cannot do that itself; this small program\ndoes it for the page, on your own computer.  It needs Python 3.8, no rights and no packages, and runs on Linux, macOS and Windows.\nIt speaks Wisp 1 (https://github.com/MercuryWorkshop/wisp-protocol): TCP and UDP streams over one WebSocket.\n\nPut the address it prints into Settings > Network of Vesper.  It contains a key: whoever has that can use your connection, so do not\nhand it around.  The key is kept in ~/.vesper-relay, so the address stays the same.  Addresses of your own network are refused unless you say --lan.  If HTTPS_PROXY is set, TCP goes through that.\n\"\"\"\nimport argparse, asyncio, base64, hashlib, hmac, ipaddress, os, secrets, socket, struct, sys, urllib.parse\n\na = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)\na.add_argument('--listen', default='127.0.0.1:8771'); a.add_argument('--lan', action='store_true', help='allow addresses of the local network and of this computer')\na.add_argument('--key', default=os.environ.get('VESPER_RELAY_KEY')); a.add_argument('--proxy', default=os.environ.get('HTTPS_PROXY') or os.environ.get('https_proxy') or '')\na.add_argument('--name', action='append', default=[], metavar='NAME=ADDRESS', help='a name of your own'); a.add_argument('--quiet', action='store_true')\na = a.parse_args()\nif not a.key:\n    at = os.path.join(os.path.expanduser('~'), '.vesper-relay')\n    try: a.key = open(at).read().strip()\n    except OSError: pass\n    if not a.key:\n        a.key = secrets.token_urlsafe(18)\n        try:\n            with os.fdopen(os.open(at, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f: f.write(a.key + '\\n')\n        except OSError: pass\nCONNECT, DATA, CONTINUE, CLOSE = 1, 2, 3, 4\nNAMES = dict(x.split('=', 1) for x in a.name)\nROOM = 256                                              # packets that may wait for a stream\nsay = (lambda *x: None) if a.quiet else (lambda *x: print(*x, file=sys.stderr, flush=True))\n\nclass Refused(Exception): pass\n\ndef fine(ip):\n    ip = ipaddress.ip_address(ip.split('%')[0]); ip = getattr(ip, 'ipv4_mapped', None) or ip\n    return a.lan or ip.is_global and not ip.is_multicast\n\nasync def addresses(host, port, kind):\n    \"\"\"Looks a name up and checks what comes out of it; whoever connects has to use these, not the name again.\"\"\"\n    l = await asyncio.get_running_loop().getaddrinfo(NAMES.get(host, host), port, type=kind)\n    l = [x for x in l if fine(x[4][0])]\n    if not l: raise Refused(host)\n    return sorted(l, key=lambda x: x[0] != socket.AF_INET)\n\nasync def dial(host, port):\n    if a.proxy and host not in NAMES:\n        try:\n            if not fine(host): raise Refused(host)\n        except ValueError: pass                         # a name: the proxy looks it up\n        u = urllib.parse.urlsplit(a.proxy); r, w = await asyncio.open_connection(u.hostname, u.port or 80)\n        auth = 'Proxy-Authorization: Basic ' + base64.b64encode(f'{urllib.parse.unquote(u.username)}:{urllib.parse.unquote(u.password or \"\")}'.encode()).decode() + '\\r\\n' if u.username else ''\n        at = f'[{host}]:{port}' if ':' in host else f'{host}:{port}'\n        w.write(f'CONNECT {at} HTTP/1.1\\r\\nHost: {at}\\r\\n{auth}\\r\\n'.encode()); head = await r.readuntil(b'\\r\\n\\r\\n')\n        if head.split(b' ', 2)[1] != b'200': w.close(); raise Refused(host)\n        return r, w\n    last = None\n    for _, _, _, _, at in await addresses(host, port, socket.SOCK_STREAM):\n        try: return await asyncio.wait_for(asyncio.open_connection(at[0], at[1]), 12)\n        except (OSError, asyncio.TimeoutError) as e: last = e\n    raise last\n\nclass Datagrams(asyncio.DatagramProtocol):\n    def __init__(self, got, lost): self.got, self.lost = got, lost\n    def datagram_received(self, d, _): self.got(d)\n    def error_received(self, e): self.lost()\n\nclass Client:\n    def __init__(self, r, w): self.r, self.w, self.streams = r, w, {}\n\n    def frame(self, b, op=2):\n        n = len(b); self.w.write(bytes([0x80 | op]) + (bytes([n]) if n \x3c 126 else struct.pack('>BH', 126, n) if n \x3c 65536 else struct.pack('>BQ', 127, n)) + b)\n    def packet(self, kind, sid, b=b''): self.frame(struct.pack('\x3cBI', kind, sid) + b)\n\n    async def messages(self):\n        whole = b''\n        while True:\n            h, n = await self.r.readexactly(2); op = h & 15\n            if not n & 128: return                      # what a browser sends is masked\n            n &= 127\n            if n == 126: n, = struct.unpack('>H', await self.r.readexactly(2))\n            elif n == 127: n, = struct.unpack('>Q', await self.r.readexactly(8))\n            if n > 1 \x3c\x3c 24: return\n            mask, b = await self.r.readexactly(4), await self.r.readexactly(n)\n            if n: b = (int.from_bytes(b, 'little') ^ int.from_bytes((mask * (n // 4 + 1))[:n], 'little')).to_bytes(n, 'little')\n            if op == 8: return\n            if op == 9: self.frame(b, 10); continue\n            if op == 10: continue\n            whole += b\n            if h & 128: yield whole; whole = b''\n\n    async def run(self):\n        self.packet(CONTINUE, 0, struct.pack('\x3cI', ROOM))\n        try:\n            async for m in self.messages():\n                if len(m) \x3c 5: continue\n                kind, sid = struct.unpack_from('\x3cBI', m); b = m[5:]\n                if kind == CONNECT and len(b) > 3 and sid not in self.streams:\n                    how, port = struct.unpack_from('\x3cBH', b); q = asyncio.Queue(); q.tcp = how != 2; q.left = ROOM; self.streams[sid] = q\n                    q.task = asyncio.ensure_future((self.udp if how == 2 else self.tcp)(sid, b[3:].decode('utf-8', 'replace'), port, q))\n                elif kind == DATA and sid in self.streams: q = self.streams[sid]; q.put_nowait(b); q.left -= 1; self.more(sid, q)\n                elif kind == CLOSE and sid in self.streams: self.streams.pop(sid).task.cancel()\n        except (asyncio.IncompleteReadError, ConnectionError): pass\n        finally:\n            for q in self.streams.values(): q.task.cancel()\n            self.w.close()\n\n    def more(self, sid, q):\n        \"\"\"New room only once all of the old is used up: then nothing is on its way that has not been counted.\"\"\"\n        if q.tcp and q.left \x3c -4 * ROOM: q.task.cancel(); self.over(sid, 0x49)\n        elif q.left \x3c= 0 and q.qsize() \x3c= ROOM // 2 and q.tcp: q.left = ROOM - q.qsize(); self.packet(CONTINUE, sid, struct.pack('\x3cI', q.left))\n\n    def over(self, sid, why):\n        if self.streams.pop(sid, None): self.packet(CLOSE, sid, bytes([why]))\n\n    def reason(self, e): return 0x48 if isinstance(e, Refused) else 0x42 if isinstance(e, socket.gaierror) else 0x43 if isinstance(e, asyncio.TimeoutError) else 0x44 if isinstance(e, ConnectionRefusedError) else 3\n\n    async def tcp(self, sid, host, port, q):\n        w = up = None; why = 3\n        try:\n            r, w = await dial(host, port); say(f'{host}:{port}')\n            async def send():\n                while True: w.write(await q.get()); await w.drain(); self.more(sid, q)\n            up = asyncio.ensure_future(send())\n            while True:\n                b = await r.read(32768)\n                if not b: why = 2; break\n                self.packet(DATA, sid, b); await self.w.drain()\n        except asyncio.CancelledError: raise\n        except Exception as e: why = self.reason(e); say(f'{host}:{port} failed: {e or type(e).__name__}')\n        finally:\n            if up: up.cancel()\n            if w: w.close()\n            self.over(sid, why)\n\n    async def udp(self, sid, host, port, q):\n        t = None; why = 2\n        try:\n            f, _, _, _, at = (await addresses(host, port, socket.SOCK_DGRAM))[0]; lost = asyncio.get_running_loop().create_future()\n            t, _ = await asyncio.get_running_loop().create_datagram_endpoint(lambda: Datagrams(lambda d: self.packet(DATA, sid, d), lambda: lost.done() or lost.set_result(1)), remote_addr=at[:2], family=f)\n            while True: t.sendto(await asyncio.wait_for(q.get(), 120))\n        except asyncio.CancelledError: raise\n        except Exception as e: why = self.reason(e)\n        finally:\n            if t: t.close()\n            self.over(sid, why)\n\nasync def visit(r, w):\n    try: head = (await asyncio.wait_for(r.readuntil(b'\\r\\n\\r\\n'), 15)).decode('latin1').split('\\r\\n')\n    except Exception: w.close(); return\n    path = head[0].split(' ')[1] if head[0].count(' ') == 2 else ''; h = {k.strip().lower(): v.strip() for k, _, v in (l.partition(':') for l in head[1:])}\n    if not hmac.compare_digest(path.strip('/').encode(), a.key.encode()) or 'sec-websocket-key' not in h:\n        w.write(b'HTTP/1.1 403 Forbidden\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n'); w.close(); return\n    ok = base64.b64encode(hashlib.sha1((h['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()\n    w.write(f'HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Accept: {ok}\\r\\n\\r\\n'.encode())\n    say('a page has connected'); await Client(r, w).run(); say('a page has left')\n\nasync def main():\n    host, _, port = a.listen.rpartition(':'); s = await asyncio.start_server(visit, host.strip('[]'), int(port), limit=1 \x3c\x3c 20)\n    port = s.sockets[0].getsockname()[1]\n    print(f'The relay runs until you press Ctrl+C.  Its address, for Settings > Network in Vesper:\\n\\n    ws://{host}:{port}/{a.key}/\\n', flush=True)\n    async with s: await s.serve_forever()\n\ntry: asyncio.run(main())\nexcept KeyboardInterrupt: pass\n";
 let relayUp = false, blockedAt = 0; const blockedHosts = new Set();
-const relayShown = () => { const e = $('#relaystate'); if (!e) return; const s = cfg.relay ? 'on' : !cfg.wisp ? 'off' : relayUp ? 'on' : 'wait'; e.dataset.s = s; e.textContent = cfg.relay ? 'This machine is on the Ethernet relay.' : { off: 'No relay: only sites that allow it can be reached.', on: 'The relay is connected: everything can be reached.', wait: 'The relay does not answer. Is the program running?' }[s]; };
+const relayShown = () => { const e = $('#relaystate'); if (!e) return; const s = cfg.relay ? 'on' : !cfg.wisp ? 'off' : relayUp ? 'on' : 'wait'; e.dataset.s = s; e.textContent = cfg.relay ? 'This machine is on the Ethernet relay.' : { off: 'No relay: only sites that allow it can be reached.', on: 'Connected to the Wisp relay.', wait: 'Waiting for the Wisp relay to connect.' }[s]; };
 function blocked(host, port) {         // something in the machine wanted more than a page can do
   if (cfg.relay || blockedHosts.has(host + port) || Date.now() < blockedAt) return; blockedHosts.add(host + port); blockedAt = Date.now() + 20000;
   const t = toast([el('b', {}, cfg.wisp ? 'The relay does not answer' : 'This takes a relay'), el('p', {}, `${host}${port === 443 || port === 80 ? ' does not let web pages read it' : `, port ${port}, cannot be reached from a web page`}. With a small program on your computer everything can be reached.`), el('div', { class: 'btns' }, el('button', { class: 'btn main', onclick: () => { t.remove(); openSettings('net'); } }, 'Network settings'), el('button', { class: 'btn', onclick: () => t.remove() }, 'Not now'))], true); t.classList.add('stay');
@@ -1362,9 +1413,9 @@ function openSettings(page = 'look') {
     net: ['Network', 'globe', () => {
       const address = el('input', { type: 'text', value: cfg.wisp, placeholder: 'ws://127.0.0.1:8771/…/', spellcheck: false, onchange: () => { const u = address.value.trim(); if (u && !/^wss?:\/\/[^/]+/.test(u)) { toast('The address of a relay begins with ws:// or wss://', true); return; } cfg.wisp = u; saveCfg(); relayUp = false; post({ t: 'relay', url: u }); relayShown(); } });
       setTimeout(relayShown);
-      return [el('p', { class: 'relay', id: 'relaystate' }), note('By itself, a page reaches only sites that allow it: installing software, pip and npm work, but not every web site, and neither git over ssh nor mail. A relay lifts that. It is a small program on your own computer that opens the connections for this page.'),
-        el('h3', {}, 'Your own relay'), el('ol', { class: 'note' }, el('li', {}, 'Save the relay program. It is one file and needs Python 3.8 or newer. ', el('button', { class: 'btn', onclick: () => save('wisp.py', [RELAYPY], 'text/x-python') }, 'Save wisp.py')), el('li', {}, 'Run it in a terminal of your computer: ', el('code', {}, 'python3 wisp.py')), el('li', {}, 'Copy the address that it prints into this field.')),
-        field('Relay', address, 'Counts at once. Encrypted connections stay encrypted from the program to the site; whoever runs a relay sees only where they go. Any relay that speaks Wisp will do.'),
+      return [el('p', { class: 'relay', id: 'relaystate' }), note(`Vesper uses the public Wisp relay at ${defaults.wisp} by default. The operator can see destinations and unencrypted traffic. You can use your own relay or leave the field empty to use only the browser’s network access.`),
+        field('Relay', address, 'Changes take effect immediately. An Ethernet relay takes precedence while active.'),
+        el('h3', {}, 'Your own relay'), el('ol', { class: 'note' }, el('li', {}, 'Save the relay program. It is one file and needs Python 3.8 or newer. ', el('button', { class: 'btn', onclick: () => save('wisp.py', [RELAYPY], 'text/x-python') }, 'Save wisp.py')), el('li', {}, 'Run it in a terminal of your computer: ', el('code', {}, 'python3 wisp.py')), el('li', {}, 'Paste the address it prints into the Relay field above.')),
         el('h3', {}, 'Others'), field('Ethernet relay', text('relay', 'wss://relay.example'), 'A server that puts this machine on a real network: tools/relay.py in the source.'), field('CORS proxy', text('corsProxy', 'https://proxy.example/?url={url}'), 'Used when there is no relay and a site refuses the page. The proxy sees everything in those requests.'), note('These two count from the next start on.')];
     }],
     about: ['About', 'star', () => [el('div', { class: 'about', html: LOGO + `<h2>Vesper Linux ${VERSION}</h2><p>Linux ${KERNEL}, compiled to WebAssembly</p>` }), note('A whole computer in one web page: a real Linux kernel, an x86 processor that translates programs to WebAssembly, and a desktop whose windows are part of the page. Nothing is sent anywhere except what programs in it send.'), note('Built from Linux, musl, glibc, BusyBox, wlroots, Xwayland, Mesa, Wine, OpenJDK and many more free programs. Their licences are in ', el('code', {}, '/usr/share/licenses'), ', the source of Vesper itself is in ', el('code', {}, '/usr/src/vesper'), '.')]],
@@ -1428,7 +1479,17 @@ const kindOf = e => e.type === 'd' ? 'dir' : e.type !== '-' ? 'odd' : /\.so(\.[\
 const picOf = (e, path) => { const k = kindOf(e); return k === 'dir' ? pic('d' + (SPECIAL[path] || ''), () => folderIcon(SPECIAL[path])) : k === 'odd' ? pic('odd', () => sheetIcon(e.type === 'l' ? 'x' : 'chip')) : k === 'bin' ? pic('bin', () => sheetIcon('terminal', 'moss')) : k === 'data' ? pic('data', () => sheetIcon('', 'ash')) : pic(k, () => sheetIcon(TYPES[k][1], TYPES[k][2])); };
 const typeName = e => { const k = kindOf(e); return (e.link !== null ? (e.type === 'l' ? 'broken link' : 'link to ') : '') + (e.type === 'l' ? '' : k === 'dir' ? 'folder' : k === 'odd' ? ({ c: 'character device', b: 'block device', p: 'pipe', s: 'socket' })[e.type] : k === 'bin' ? 'program' : k === 'data' ? 'file' : TYPES[k][0]); };
 const rwx = m => [6, 3, 0].map(s => (m >> s & 4 ? 'r' : '-') + (m >> s & 2 ? 'w' : '-') + (m >> s & 1 ? 'x' : '-')).join('');
-const when = t => { const d = new Date(t), n = new Date(); return d.toDateString() === n.toDateString() ? 'Today ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' }) + (n - d < 3e10 ? ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''); };
+// One pair of formatters per list, with the same 'today' for every row.
+function fileDates() {
+  const now = new Date(), today = now.toDateString();
+  const date = new Intl.DateTimeFormat([], { year: 'numeric', month: 'short', day: 'numeric' });
+  const time = new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit' });
+  return t => {
+    const d = new Date(t);
+    if (isNaN(d)) return d.toString();
+    return d.toDateString() === today ? 'Today ' + time.format(d) : date.format(d) + (now - d < 3e10 ? ' ' + time.format(d) : '');
+  };
+}
 
 // small pictures of pictures
 const thumbs = new Map(), thumbQueue = []; let thumbing = 0;
@@ -1438,11 +1499,13 @@ function thumb(img, path, e) {
   if (e.size > 16 << 20 || !e.size) return;
   thumbQueue.push(async () => {
     if (!img.isConnected) return;
+    let b;
     try {
-      const b = await createImageBitmap(await loadImage(await fs.read(path), extOf(path))), s = Math.min(1, 192 / Math.max(b.width, b.height)), c = el('canvas', { width: Math.max(1, b.width * s | 0), height: Math.max(1, b.height * s | 0) });
+      b = await createImageBitmap(await loadImage(await fs.read(path), extOf(path)));
+      const s = Math.min(1, 192 / Math.max(b.width, b.height)), c = el('canvas', { width: Math.max(1, b.width * s | 0), height: Math.max(1, b.height * s | 0) });
       const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(b, 0, 0, c.width, c.height);
       const u = c.toDataURL('image/webp', .85); thumbs.set(key, u); if (thumbs.size > 400) thumbs.delete(thumbs.keys().next().value); img.src = u; img.classList.add('thumb');
-    } catch {}
+    } catch {} finally { if (b) b.close(); }
   });
   const next = async () => { if (thumbing >= 2) return; thumbing++; while (thumbQueue.length) await thumbQueue.shift()(); thumbing--; }; next();
 }
@@ -1540,7 +1603,7 @@ const cols = { name: ['Name', (a, b) => collate(a.name, b.name)], size: ['Size',
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }), collate = (a, b) => collator.compare(a, b);
 class FileView {
   constructor(o) {                     // { el, go, changed, desktop }
-    Object.assign(this, { path: null, entries: [], sel: new Set(), shown: [], find: '', asked: 0, going: 0, got: 0 }, o);
+    Object.assign(this, { path: null, entries: [], byName: new Map(), sel: new Set(), shown: [], nodes: [], rows: new Map(), marked: new Set(), find: '', asked: 0, going: 0, got: 0 }, o);
     const b = this.el; b.classList.add('fileview'); b.tabIndex = 0;
     b.addEventListener('pointerdown', e => this.down(e)); 
     // Twice on the same name.  The browser's own dblclick wants the same element, and the list may be drawn anew in between
@@ -1558,38 +1621,62 @@ class FileView {
     });
     dropTarget(b, ev => { const i = this.itemOf(ev.target), e = i && this.get(i.dataset.n); if (e && e.type === 'd' && !this.sel.has(e.name)) return [this.pathOf(e.name), i]; return this.path ? [this.path, b] : null; });
   }
-  get(n) { return this.entries.find(e => e.name === n); }
+  get(n) { return this.byName.get(n); }
   pathOf(n) { return this.special && this.special[n] || join(this.path, n); }
   paths() { return [...this.sel].map(n => this.pathOf(n)); }
   itemOf(t) { return t.closest && t.closest('.item'); }
-  items() { return [...this.el.querySelectorAll('.item')]; }
+  items() { return this.nodes; }
   async load(path, keep) {               // keep: only look again.  -> false if the answer came too late to matter
     const at = keep ? this.el.scrollTop : 0, me = ++this.asked; if (!keep) this.going = me;
     const r = await fs.list(path); if (keep ? path !== this.path || me < this.got : me !== this.going) return false;
     this.got = me;
     if (this.path !== r.path) { if (this.unwatch) this.unwatch(); this.unwatch = null; this.path = r.path; this.sel.clear(); if (!this.dead) this.unwatch = fs.watch(r.path, () => this.load(r.path, true).catch(() => { if (this.go && this.path === r.path && r.path !== '/') this.go(dirOf(r.path)); })); }
-    this.entries = r.entries; for (const n of this.sel) if (!this.get(n)) this.sel.delete(n);
+    this.entries = r.entries; this.byName.clear();
+    for (const e of r.entries) this.byName.set(e.name, e);
+    for (const n of this.sel) if (!this.get(n)) this.sel.delete(n);
     this.draw(); this.el.scrollTop = at; return true;
   }
-  close() { this.dead = true; if (this.unwatch) this.unwatch(); }
+  close() { this.dead = true; if (this.io) this.io.disconnect(); if (this.unwatch) this.unwatch(); }
   draw() {
     const v = this.desktop ? 'icons' : cfg.view, f = cols[cfg.sort][1], s = cfg.down && !this.desktop ? -1 : 1, find = this.find.toLowerCase();
     let l = this.entries.filter(e => (cfg.hidden && !this.desktop || e.name[0] !== '.') && (!find || e.name.toLowerCase().includes(find)));
     l.sort((a, b) => (b.type === 'd') - (a.type === 'd') || s * f(a, b) || collate(a.name, b.name));
     if (this.pinned) l = [...this.pinned, ...l];
     this.shown = l; this.el.dataset.view = v === 'thumbs' ? 'icons' : v; this.el.style.setProperty('--ic', (v === 'thumbs' ? [80, 96, 128, 160, 192] : v === 'compact' ? [16, 18, 20, 24, 32] : [32, 40, 48, 64, 96])[cfg.zoom] + 'px');
-    const cell = (e, big) => { const p = this.pathOf(e.name), i = el('img', { alt: '', draggable: false, loading: 'lazy', src: picOf(e, p) }); if (kindOf(e) === 'image') this.seen(i, p, e); return el('span', { class: 'ico' + (e.link !== null ? ' link' : '') + (clip.mode === 'move' && clip.paths.includes(p) ? ' cut' : '') }, i); };
+    if (this.io) this.io.disconnect();
+    const cut = clip.mode === 'move' ? new Set(clip.paths) : null;
+    const cell = e => { const p = this.pathOf(e.name), i = el('img', { alt: '', draggable: false, loading: 'lazy', src: picOf(e, p) }); if (kindOf(e) === 'image') this.seen(i, p, e); return el('span', { class: 'ico' + (e.link !== null ? ' link' : '') + (cut && cut.has(p) ? ' cut' : '') }, i); };
     const label = e => this.desktop && e.name.endsWith('.desktop') ? e.name.slice(0, -8) : e.name;
     if (v === 'list') {
+      const when = fileDates();
       this.el.replaceChildren(el('div', { class: 'row head', role: 'row' }, Object.entries(cols).map(([k, [n]]) => el('button', { class: 'c-' + k, onclick: () => { cfg.down = cfg.sort === k ? !cfg.down : false; cfg.sort = k; saveCfg(); redrawFiles(); } }, n, cfg.sort === k ? (cfg.down ? ' ▾' : ' ▴') : ''))),
         ...l.map(e => el('div', { class: 'item row', draggable: true, 'data-n': e.name }, el('span', { class: 'c-name' }, cell(e), el('span', { class: 'n' }, e.name)), el('span', { class: 'c-size' }, e.type === 'd' ? '' : mb(e.size)), el('span', { class: 'c-type' }, typeName(e)), el('span', { class: 'c-mtime' }, when(e.mtime)), el('span', { class: 'c-mode' }, rwx(e.mode)), el('span', { class: 'c-user' }, e.user))));
-    } else this.el.replaceChildren(...l.map(e => el('div', { class: 'item', draggable: true, 'data-n': e.name, title: e.name.length > 24 ? e.name : '' }, cell(e, true), el('span', { class: 'n' }, label(e)))));
+    } else this.el.replaceChildren(...l.map(e => el('div', { class: 'item', draggable: true, 'data-n': e.name, title: e.name.length > 24 ? e.name : '' }, cell(e), el('span', { class: 'n' }, label(e)))));
     if (!l.length && !this.desktop) this.el.append(el('p', { class: 'empty' }, find ? 'Nothing with this name here.' : this.path === TRASH ? 'The trash is empty.' : 'This folder is empty.'));
+    this.nodes = [...this.el.querySelectorAll('.item')];
+    this.marked.clear(); this.rows.clear();
+    for (let i = 0; i < l.length; i++) this.rows.set(l[i].name, i);
     this.mark();
   }
   seen(img, p, e) { if (!this.io) this.io = new IntersectionObserver(l => { for (const x of l) if (x.isIntersecting) { this.io.unobserve(x.target); thumb(x.target, x.target.path, x.target.entry); } }, { root: this.el, rootMargin: '100px' }); img.path = p; img.entry = e; this.io.observe(img); }
-  mark() { for (const i of this.items()) i.classList.toggle('sel', this.sel.has(i.dataset.n)); if (this.changed) this.changed(this); }
-  select(names, scroll) { this.sel = new Set(names); this.mark(); if (names.length === 1) this.at = names[0]; if (scroll) { const i = this.items().find(x => this.sel.has(x.dataset.n)); if (i) i.scrollIntoView({ block: 'nearest' }); } }
+  mark() {
+    // Pinned desktop icons may share a name with a file. Folder names are unique.
+    if (this.pinned) for (const i of this.nodes) i.classList.toggle('sel', this.sel.has(i.dataset.n));
+    else {
+      for (const n of this.marked) if (!this.sel.has(n)) this.nodes[this.rows.get(n)]?.classList.remove('sel');
+      for (const n of this.sel) if (!this.marked.has(n)) this.nodes[this.rows.get(n)]?.classList.add('sel');
+      this.marked = new Set(this.sel);
+    }
+    if (this.changed) this.changed(this);
+  }
+  select(names, scroll) {
+    this.sel = new Set(names); this.mark(); if (names.length === 1) this.at = names[0];
+    if (scroll) {
+      let first = Infinity;
+      for (const n of this.sel) first = Math.min(first, this.rows.get(n) ?? Infinity);
+      this.nodes[first]?.scrollIntoView({ block: 'nearest' });
+    }
+  }
   open(n) { const e = this.get(n) || (this.pinned || []).find(x => x.name === n); if (e) openPath(this.pathOf(n), e, this); }
   down(e) {
     if (e.target.closest('.head')) return;
@@ -1620,7 +1707,7 @@ class FileView {
   key(e) {
     if (e.target !== this.el) return;
     const c = e.ctrlKey || e.metaKey, l = this.shown, k = e.key, one = this.sel.size === 1 ? [...this.sel][0] : null;
-    const move = d => { const i = l.findIndex(x => x.name === this.at), j = clamp(i < 0 ? 0 : i + d, 0, l.length - 1); if (!l[j]) return; if (e.shiftKey) { this.sel.add(l[j].name); this.at = l[j].name; this.mark(); } else this.select([l[j].name], true); };
+    const move = d => { const i = this.rows.get(this.at) ?? -1, j = clamp(i < 0 ? 0 : i + d, 0, l.length - 1); if (!l[j]) return; if (e.shiftKey) { this.sel.add(l[j].name); this.at = l[j].name; this.mark(); } else this.select([l[j].name], true); };
     const across = () => { const it = this.items(); if (cfg.view === 'list' && !this.desktop || !it[0]) return 1; const t = it[0].offsetTop, n = it.findIndex(x => x.offsetTop !== t); return n < 0 ? it.length : n; };
     const acts = { ArrowDown: () => move(across()), ArrowUp: () => e.altKey ? this.up() : move(-across()), ArrowRight: () => move(1), ArrowLeft: () => e.altKey ? this.back && this.back() : move(-1), Home: () => move(-1e6), End: () => move(1e6), PageDown: () => move(across() * 5), PageUp: () => move(-across() * 5),
       Enter: () => { if (e.altKey) this.act('props'); else for (const n of [...this.sel].slice(0, 8)) this.open(n); }, Backspace: () => this.up(), F2: () => this.act('rename'), Delete: () => this.act(e.shiftKey ? 'delete' : 'trash'), F5: () => this.load(this.path, true), F4: () => termAt(this.path), Escape: () => { clip.mode = null; this.select([]); this.draw(); }, ContextMenu: () => { const i = this.items().find(x => x.dataset.n === one), r = (i || this.el).getBoundingClientRect(); this.menu(r.left + 40, r.top + 40, !!i); } };
@@ -1628,7 +1715,7 @@ class FileView {
     if (acts[k]) { e.preventDefault(); acts[k](); return; }
     if (k.length === 1 && !c && !e.altKey) {       // typing goes to the first name that starts like this
       e.preventDefault(); const t = Date.now(); this.typed = t - (this.typedAt || 0) < 900 ? this.typed + k : k; this.typedAt = t;
-      const x = l.find(x => x.name.toLowerCase().startsWith(this.typed.toLowerCase())); if (x) this.select([x.name], true);
+      const prefix = this.typed.toLowerCase(), x = l.find(x => x.name.toLowerCase().startsWith(prefix)); if (x) this.select([x.name], true);
     }
   }
   up() { if (this.go && this.path !== '/') { const from = baseOf(this.path); Promise.resolve(this.go(dirOf(this.path))).then(() => this.select([from], true)); } }
@@ -1756,7 +1843,7 @@ class FileWin {
   }
   editPath() { if (cfg.crumbs) this.bar.replaceChildren(this.typed = this.pathField()); this.typed.focus(); this.typed.select(); }
   async count() {
-    const v = this.view, l = v.shown, s = v.sel.size ? l.filter(e => v.sel.has(e.name)) : l, files = s.filter(e => e.type !== 'd'), size = files.reduce((n, e) => n + e.size, 0), dirs = s.length - files.length;
+    const v = this.view, l = v.shown, s = v.sel.size ? [...v.sel].map(n => l[v.rows.get(n)]).filter(Boolean) : l, files = s.filter(e => e.type !== 'd'), size = files.reduce((n, e) => n + e.size, 0);
     const what = s.length === 1 && v.sel.size ? `“${s[0].name}” ${s[0].type === 'd' ? typeName(s[0]) : `(${mb(s[0].size)}) ${typeName(s[0])}`}` : v.sel.size ? `${s.length} items selected${files.length ? ` (${mb(size)})` : ''}` : `${l.length} item${l.length === 1 ? '' : 's'}${v.entries.length > l.length && !v.find ? ` (${v.entries.length - l.length} hidden)` : ''}${files.length ? `, ${mb(size)}` : ''}`;
     this.stat1.textContent = what; this.stat2.textContent = v.free ? `Free space: ${mb(v.free)}${v.all ? ` (Total: ${mb(v.all)})` : ''}` : '';
     if (v.freeOf !== v.path) { v.freeOf = v.path; try { [v.free, v.all] = (await fs.call('space', v.path)).text.split(' ').map(Number); if (this.view === v) this.count(); } catch {} }
@@ -2011,7 +2098,7 @@ class WebTab {
       if (this.run !== run || x.message === 'Stopped') return; this.busy(false, ''); if (!old) this.hist.splice(++this.h, 1e9, { url, title: '' }); this.win.typed(this, url); this.setTitle('');
       const mine = ['Open in your own browser', () => window.open(url, '_blank', 'noopener')], again = ['Try again', () => this.go(url, { old: true })], host = new URL(url).host;
       if (x.message === 'no relay' || !(cfg.wisp || cfg.relay) && !inside(new URL(url))) this.message(`${host} does not let web pages read it`, ['Vesper lives in a web page, and those may only read sites that allow it. A relay lifts that: a small program on your own computer.'], [['Set up a relay', () => openSettings('net')], again, mine]);
-      else this.message(`${host} cannot be reached`, [x.message + '.', ...(LOCAL.test(new URL(url).hostname) ? ['Does a server listen on that port in the machine?'] : cfg.wisp && !relayUp ? ['The relay does not answer. Is the program running?'] : [])], [again, ...(inside(new URL(url)) ? [] : [mine])]);
+      else this.message(`${host} cannot be reached`, [x.message + '.', ...(LOCAL.test(new URL(url).hostname) ? ['Does a server listen on that port in the machine?'] : cfg.wisp && !relayUp ? ['The relay is unavailable. Check Settings > Network.'] : [])], [again, ...(inside(new URL(url)) ? [] : [mine])]);
     }
   }
   back(n) { if (this.hist[this.h + n]) { this.h += n; this.go(this.url, { old: true }); } }
@@ -2503,7 +2590,13 @@ const softTitles = new Map([...SHELF.flatMap(x => x[2]).filter(x => x[1]), ...EL
 const soft = { list: null, by: null, have: new Map(), jobs: new Map(), queue: [], free: 0 };
 async function softIndex() {
   if (soft.list) return; const t = dec.decode(await fs.read('/usr/share/vesper/packages', 32 << 20));
-  soft.list = [...ELSEWHERE.filter(p => !p.if || has[p.if]).map(p => ({ version: '', low: (p.id + ' ' + p.title + ' ' + p.d).toLowerCase(), ...p })), ...t.split('\n').filter(l => l && l[0] !== '#').map(l => { const [id, version, , prog, d] = l.split('\t'); return { id, version, prog, d: d || '', low: (id + ' ' + (d || '')).toLowerCase() }; }).filter(p => !ELSEWHERE.some(x => x.id === p.id))]; soft.by = new Map(soft.list.map(p => [p.id, p]));
+  soft.list = [...ELSEWHERE.filter(p => !p.if || has[p.if]).map(p => ({ version: '', low: (p.id + ' ' + p.title + ' ' + p.d).toLowerCase(), ...p })), ...t.split('\n').filter(l => l && l[0] !== '#').map(l => { const [id, version, , prog, d] = l.split('\t'); return { id, version, prog, d: d || '', low: (id + ' ' + (d || '')).toLowerCase() }; }).filter(p => !ELSEWHERE.some(x => x.id === p.id))];
+  soft.by = new Map();
+  for (const p of soft.list) {
+    p.lowerId = p.id.toLowerCase();
+    p.penalty = /^(python|perl|haskell|lua|ocaml|ruby|emacs|vim)\S*(Packages|Plugins|-)/.test(p.id) ? 10 : 0;
+    soft.by.set(p.id, p);
+  }
 }
 async function softHave() {            // what is installed, and how much room is left
   const r = await fs.call('exec', '/', `vpkg installed; echo =; apk list -I ${ELSEWHERE.filter(p => p.apk).map(p => p.id).join(' ')} 2>/dev/null | cut -d' ' -f1; echo =; webview2 status 2>/dev/null`), [nix, apk, wv] = dec.decode(r.data).split(/^=$/m);
@@ -2517,8 +2610,17 @@ const softOld = () => soft.by ? [...soft.have].filter(([id, h]) => { const p = s
 const appImages = () => extra.filter(a => /^appimage-/.test(a.id)).map(a => ({ id: a.id, title: a.n, version: '', d: a.d || 'AppImage', app: a, file: (/"([^"]+)"/.exec(a.exec) || [])[1] || '', from: 'a file of yours' }));
 const softApp = id => { const h = soft.have.get(id); return h && extra.find(a => !a.hidden && a.exec && h.programs.includes(a.exec.trim().split(/\s+/)[0].replace(/^"|"$/g, '').split('/').pop())); };
 function softFind(q) {                 // the name counts more than the description
-  const w = q.toLowerCase().split(/\s+/).filter(Boolean), out = [];
-  for (const p of soft.list) { let s = 0; const id = p.id.toLowerCase(); for (const x of w) { const i = p.low.indexOf(x); if (i < 0) { s = -1; break; } s += id === x || p.prog === x ? 100 : id.startsWith(x) ? 40 : id.includes(x) ? 20 : new RegExp('\\b' + x.replace(/[^\w]/g, '\\$&')).test(p.low) ? 8 : 2; } if (s > 0) out.push([s - id.length / 50 - (/^(python|perl|haskell|lua|ocaml|ruby|emacs|vim)\S*(Packages|Plugins|-)/.test(p.id) ? 10 : 0), p]); }
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean), out = [];
+  const boundaries = words.map(x => new RegExp('\\b' + x.replace(/[^\w]/g, '\\$&')));
+  for (const p of soft.list) {
+    let s = 0; const id = p.lowerId;
+    for (let i = 0; i < words.length; i++) {
+      const x = words[i];
+      if (!p.low.includes(x)) { s = -1; break; }
+      s += id === x || p.prog === x ? 100 : id.startsWith(x) ? 40 : id.includes(x) ? 20 : boundaries[i].test(p.low) ? 8 : 2;
+    }
+    if (s > 0) out.push([s - id.length / 50 - p.penalty, p]);
+  }
   return out.sort((a, b) => b[0] - a[0]).map(x => x[1]);
 }
 let softWin = null;
@@ -2774,7 +2876,16 @@ const guest = {
 };
 let exporting = false, synced = null, frozen = null, waking = null;     // waking: the page's part of a machine that is being loaded
 // the blocks in the store, with those that are not in it yet (null: deleted), or only these
-async function* diskBlocks(more) { const m = new Map(more); if (keeping) for await (const l of store.all()) yield l.filter(([i]) => !m.has(i)); yield* [...m].filter(([, b]) => b).map(x => [x]); }
+async function* diskBlocks(more) {
+  const m = new Map(more);
+  if (keeping) for await (const l of store.all()) yield m.size ? l.filter(([i]) => !m.has(i)) : l;
+  let batch = [];
+  for (const block of m) if (block[1]) {
+    batch.push(block);
+    if (batch.length === 128) { yield batch; batch = []; }
+  }
+  if (batch.length) yield batch;
+}
 // The disk the way it is now, as a Blob.  The guest writes everything out first, and what is stored then does not change until it is read.
 async function diskCopy() {
   if (!worker) return packDisk(MAXDISK * GIB, store.all());
@@ -2847,7 +2958,7 @@ async function growDisk(free, all) {   // in MiB.  There should always be some G
 let keeping = false, release = null, asked = 0;
 const onworker = {
   out(d) { const t = terms.get(d.port); if (t) { t.term.write(d.b); if (Win.active !== t.win) t.win.task.classList.add('news'); } },
-  rom(d) { const w = worker; if (!guestReady && !firstPieces().includes(d.i)) late.push(d.i); pushing.delete(d.i); piece(d.i).then(v => sendPiece(w, d.i, v), broken); },
+  rom(d) { const w = worker; if (!guestReady && !firstPieces.has(d.i)) late.push(d.i); pushing.delete(d.i); piece(d.i).then(v => sendPiece(w, d.i, v), broken); },
   compiled() {}, log(d) { console.log('machine:', d.s); }, netlog(d) { console.info('net:', d.s); },
   fb(d) { fbSize = [d.w, d.h]; },
   snd(d) { if (d.on) { sndRate = d.rate; sndCh = d.ch; sndAt = 0; } }, pcm(d) { pcm(d.b); },
@@ -2904,11 +3015,11 @@ async function startCard(title, text, go) {
   const last = $('#cover .btns').lastChild; last.disabled = !n; last.title = n ? `${mb(n * BLOCK)} are stored in this browser` : 'Nothing is stored in this browser yet';
 }
 const powerOff = () => { const kept = keeping; stop(); startCard('Vesper is off', kept ? 'Your files are safe in this browser.' : 'Nothing was kept, the next start is a fresh one.', () => { cover(); start(); }); };
-// a page on a web server: ask before the first visit loads anything, then go on as soon as there is enough
+// Start downloading on the first visit too. Only the progress indicator depends on how much is cached.
 async function haveSystem() {
-  if (remote.asked) return;
-  if (!await remote.look()) await new Promise(go => startCard('Vesper Linux', `A real Linux with a desktop, in this page. It starts after the first few megabytes; all ${Math.round(remote.size / 1e6)} are loaded once and then kept in this browser.`, () => { cover(); go(); }));
-  remote.asked = true; if (remote.got === remote.size) return void remote.fill();
+  if (remote.filling) return;
+  await remote.look();
+  if (remote.got === remote.size) return;
   const ring = el('button', { class: 'pb', id: 't-load', onclick: () => toast(ring.title) }), show = () => { const p = Math.floor(remote.got / remote.size * 100); ring.style.setProperty('--at', p + '%'); ring.title = `${mb(remote.got)} of ${mb(remote.size)} of the system are in this browser. Vesper can be used while the rest is loading.`; ring.setAttribute('aria-label', `Loading, ${p}%`); };
   let last = 0; remote.tell = () => { if (remote.done) { ring.remove(); toast(remote.unkept ? 'The system is loaded, but this browser does not keep it for the next visit.' : 'The whole system is in this browser now. The next start needs no download.'); } else if (performance.now() - last > 200) { last = performance.now(); show(); } };
   show(); tray.prepend(ring);
@@ -2917,9 +3028,14 @@ async function haveSystem() {
 let pushing = new Set(); const late = [];      // late: what a start wanted besides the first pieces (tests/desktop.js: distro/start.list is out of date then)
 const sendPiece = (w, i, v) => { if (w !== worker) return; if (typeof v === 'string') w.postMessage({ t: 'rom', i, v }); else w.postMessage({ t: 'rom', i, v }, [v.buffer]); };
 async function pushFirst(w) {
-  const l = firstPieces(); pushing = new Set(l);
-  if (REMOTE) { const f = remote.files.root.at(-1), n = PIECES - +META.tail, at = (+META.tail % remote.PER) * STEP; if (Math.floor(+META.tail / remote.PER) === remote.files.root.length - 1) remote.part(f, at, f.size).then(b => { for (let k = 0; k < n; k++) if (pushing.delete(+META.tail + k)) sendPiece(w, +META.tail + k, b.slice(k * STEP, (k + 1) * STEP)); }); }
-  for (const i of l) { if (w !== worker) return; if (REMOTE && i >= +META.tail) continue; const v = REMOTE ? await remote.piece(i, true) : await piece(i); if (pushing.delete(i)) sendPiece(w, i, v); }
+  const pending = pushing = new Set(firstPieces);
+  if (REMOTE) { const f = remote.files.root.at(-1), n = PIECES - +META.tail, at = (+META.tail % remote.PER) * STEP; if (Math.floor(+META.tail / remote.PER) === remote.files.root.length - 1) remote.part(f, at, f.size).then(b => { for (let k = 0; k < n; k++) if (pending.delete(+META.tail + k)) sendPiece(w, +META.tail + k, b.slice(k * STEP, (k + 1) * STEP)); }); }
+  for (const i of pending) {
+    if (w !== worker) return;
+    if (REMOTE && i >= +META.tail) continue;
+    const v = REMOTE ? await remote.piece(i, true) : await piece(i);
+    if (pending.delete(i)) sendPiece(w, i, v);
+  }
 }
 async function start() {
   if (typeof WebAssembly !== 'object' || !WebAssembly.Suspending) {
@@ -2928,7 +3044,7 @@ async function start() {
   }
   if (REMOTE) { await haveSystem(); remote.file(remote.files.root[0]); remote.fill(); }
   const blob = URL.createObjectURL(new Blob([(await arrived('p-worker')).textContent], { type: 'text/javascript' }));
-  worker = new Worker(blob); pushFirst(worker).catch(broken);
+  worker = new Worker(blob); URL.revokeObjectURL(blob); pushFirst(worker).catch(broken);
   worker.onmessage = e => { const f = onworker[e.data.t]; if (f) f(e.data); };
   worker.onerror = e => { onworker.crash({ s: `${e.message} (${e.lineno}:${e.colno})` }); };
   keeping = false; let st = given, fresh = false; given = null;
@@ -2947,7 +3063,10 @@ async function start() {
   const m = { t: 'boot', hold: !!size, state: st && { json: st.head.dev, gz: st.head.gz, mem: st.mem, aux: st.aux }, kernel: await kernel, root: +META.n, initrd: await initrd, blocks, store: keeping || other ? diskName : null, diskSize: MAXDISK * GIB, keep: keeping, memory: automatic() ? MOSTMB : memoryMB(), start: automatic() ? STARTMB : 0, gpu: cfg.gpu, relay: cfg.relay, wisp: cfg.wisp, corsProxy: cfg.corsProxy,
     cmdline: `fb=${cfg.fb} ${size ? `vesper.disk=${size * 1024} ` : ''}${/*@cmdline*/''} ${keeping ? '' : 'vesper.volatile '}${cfg.cmdline}`, sizes: t0 ? [[t0.term.cols, t0.term.rows]] : [] };
   running = true;
-  post(m, [m.kernel.buffer, ...(m.initrd ? [m.initrd.buffer] : [])]);
+  const transfers = [m.kernel.buffer];
+  if (m.initrd) transfers.push(m.initrd.buffer);
+  if (blocks) for (const [, b] of blocks) transfers.push(b.buffer);
+  post(m, transfers);
 }
 document.addEventListener('visibilitychange', () => { if (document.hidden) { if (guestReady) ctl('S'); post({ t: 'save' }); } });
 addEventListener('beforeunload', e => { post({ t: 'save' }); if (feeding) e.preventDefault(); });
@@ -3233,12 +3352,12 @@ class Conn {                           // our end of a TCP connection
     this.una = this.snd;
   }
   send(flags, data, seq = this.snd, opts) { this.st.tcpOut(this, flags, data || new Uint8Array(0), seq, opts); }
-  write(b) { if (this.state === 'closed' || !b.length) return; this.q.push(b); this.qlen += b.length; this.pump(); }
+  write(b) { if (this.state === 'closed' || !b.length) return; this.q.push(b); this.qlen += b.length; this.st.queued += b.length; this.pump(); }
   // resolves once little enough is waiting, so that big downloads do not pile up
   drained() { return this.qlen < 262144 || this.state === 'closed' ? Promise.resolve() : new Promise(r => { this.ondrain = r; }); }
   end() { if (!this.fin) { this.fin = true; this.pump(); } }
   reset() { if (this.state !== 'closed') { this.send(0x14); this.drop(); } }
-  drop() { this.state = 'closed'; this.st.conns.delete(this.key); clearTimeout(this.rto); this.qlen = 0; this.q = []; if (this.ondrain) { this.ondrain(); this.ondrain = null; } }
+  drop() { this.state = 'closed'; this.st.conns.delete(this.key); clearTimeout(this.rto); this.st.queued -= this.qlen; this.qlen = 0; this.q = []; if (this.ondrain) { this.ondrain(); this.ondrain = null; } }
   pump() {
     if (this.state !== 'open' && this.state !== 'closing') return;
     while (this.qlen) {
@@ -3247,13 +3366,19 @@ class Conn {                           // our end of a TCP connection
       let b = this.q[0];
       if (b.length > room) { this.q[0] = b.subarray(room); b = b.subarray(0, room); } else {
         this.q.shift();
-        while (b.length < room && this.q.length) {      // fill the segment
-          const c = this.q[0], k = Math.min(room - b.length, c.length);
-          b = cat(b, c.subarray(0, k));
-          if (k === c.length) this.q.shift(); else this.q[0] = c.subarray(k);
+        if (b.length < room && this.q.length) {        // coalesce small writes once per segment
+          const segment = new Uint8Array(Math.min(room, this.qlen));
+          segment.set(b);
+          for (let at = b.length; at < segment.length;) {
+            const c = this.q[0], k = Math.min(segment.length - at, c.length);
+            if (k === c.length) segment.set(this.q.shift(), at);
+            else { segment.set(c.subarray(0, k), at); this.q[0] = c.subarray(k); }
+            at += k;
+          }
+          b = segment;
         }
       }
-      this.qlen -= b.length;
+      this.qlen -= b.length; this.st.queued -= b.length;
       this.inflight.push([this.snd, b]);
       this.send(0x18, b);
       this.snd = (this.snd + b.length) >>> 0;
@@ -3306,13 +3431,19 @@ class Conn {                           // our end of a TCP connection
 const DIRECT = /^(pypi\.org|files\.pythonhosted\.org|registry\.npmjs\.org|cache\.nixos\.org|raw\.githubusercontent\.com|cdn\.jsdelivr\.net|unpkg\.com|(piston-(meta|data)|launcher(meta)?)\.mojang\.com)$/;
 
 class Wisp {                           // https://github.com/MercuryWorkshop/wisp-protocol, version 1
-  constructor(url, { log, backlog, state }) { Object.assign(this, { url: url.replace(/\/*$/, '/'), log, backlog, state, streams: new Map(), next: 1, room: 0, late: [], pause: 1000 }); this.connect(); }
-  stop() { this.stopped = true; if (this.shut) this.shut(); }
+  constructor(url, { log, backlog, state }) { Object.assign(this, { url: url.replace(/\/*$/, '/'), log, backlog, state, streams: new Map(), next: 1, room: 0, pause: 1000 }); this.connect(); }
+  stop() {
+    this.stopped = true;
+    if (this.shut) this.shut();
+    clearTimeout(this.reconnect); this.send = null;
+    for (const s of this.streams.values()) s.over(3);
+  }
   async connect() {
-    if (this.stopped) return; let send; const open = s => { send = s; }, got = b => { this.got(b, d => send(d)); };
+    if (this.stopped) return; let send; const open = s => { send = s; }, got = b => { if (!this.stopped) this.got(b, d => send(d)); };
     try {
       if (typeof WebSocketStream !== 'undefined') {     // this kind can wait when the machine is slower than the network
         const ws = new WebSocketStream(this.url), { readable, writable } = await ws.opened, w = writable.getWriter(), r = readable.getReader();
+        if (this.stopped) { ws.close(); return; }
         this.shut = () => ws.close(); open(b => { w.write(b).catch(() => {}); });
         for (;;) { const { value, done } = await r.read(); if (done) break; if (typeof value !== 'string') got(new Uint8Array(value)); while (this.backlog() > 16777216) await new Promise(r => setTimeout(r, 4)); }
       } else await new Promise((ok, no) => {
@@ -3320,15 +3451,17 @@ class Wisp {                           // https://github.com/MercuryWorkshop/wis
         ws.onmessage = e => { if (typeof e.data !== 'string') got(new Uint8Array(e.data)); }; ws.onclose = ok; ws.onerror = () => no(new Error('no connection'));
       });
     } catch (e) { this.log('relay: ' + e.message); }
-    if (this.send) this.log('relay: connection lost'); this.send = null; this.state(false); for (const s of [...this.streams.values()]) if (!this.late.includes(s)) s.over(3);
-    if (this.stopped) return; setTimeout(() => this.connect(), this.pause); this.pause = Math.min(this.pause * 2, 30000);
+    if (this.stopped) return;
+    if (this.send) this.log('relay: connection lost'); this.send = null; this.state(false);
+    for (const s of this.streams.values()) if (!s.deadline) s.over(3);
+    this.reconnect = setTimeout(() => this.connect(), this.pause); this.pause = Math.min(this.pause * 2, 30000);
   }
   packet(type, id, ...b) { this.send(cat([type, id & 255, id >> 8 & 255, id >> 16 & 255, id >>> 24], ...b)); }
   got(m, send) {
     if (m.length < 5) return; const v = new DataView(m.buffer, m.byteOffset, m.length), id = v.getUint32(1, true), s = this.streams.get(id), b = m.subarray(5);
     if (m[0] === 3 && !id) {                                    // the greeting
       this.room = v.getUint32(5, true); this.send = send; this.pause = 1000; this.log('relay: connected'); this.state(true);
-      const l = this.late; this.late = []; for (const s of l) if (this.streams.has(s.id)) s.begin();
+      for (const s of this.streams.values()) if (s.deadline) s.begin();
     } else if (!s) return;
     else if (m[0] === 2) s.ondata(b); else if (m[0] === 3) { s.room = v.getUint32(5, true); s.pump(); } else if (m[0] === 4) s.over(b[0]);
   }
@@ -3336,10 +3469,14 @@ class Wisp {                           // https://github.com/MercuryWorkshop/wis
   open(kind, host, port, ondata, onclose) {
     const w = this, id = w.next++, q = [];
     const s = { id, room: 0, ondata, get waiting() { return q.length; },
-      begin() { s.room = kind === 1 ? w.room : Infinity; w.packet(1, id, [kind, port & 255, port >> 8], enc8(host)); s.pump(); },
+      begin() { clearTimeout(s.deadline); s.deadline = null; s.room = kind === 1 ? w.room : Infinity; w.packet(1, id, [kind, port & 255, port >> 8], enc8(host)); s.pump(); },
       pump() { while (q.length && s.room > 0 && w.send) { const l = [q.shift()]; if (kind === 1) for (let n = l[0].length; q.length && n + q[0].length <= 32768;) { n += q[0].length; l.push(q.shift()); } s.room--; w.packet(2, id, ...l); } },
-      write(b) { q.push(b); if (w.send) s.pump(); }, over(why) { if (w.streams.delete(id)) onclose(why); }, close() { if (w.streams.delete(id) && w.send) w.packet(4, id, [2]); } };
-    w.streams.set(id, s); if (w.send) s.begin(); else { w.late.push(s); setTimeout(() => { const i = w.late.indexOf(s); if (i >= 0) { w.late.splice(i, 1); s.over(0x43); } }, 15000); }
+      write(b) { q.push(b); if (w.send) s.pump(); },
+      over(why) { clearTimeout(s.deadline); if (w.streams.delete(id)) onclose(why); },
+      close() { clearTimeout(s.deadline); if (w.streams.delete(id) && w.send) w.packet(4, id, [2]); } };
+    // Only streams still waiting for the greeting have an active deadline.
+    w.streams.set(id, s);
+    if (w.send) s.begin(); else s.deadline = setTimeout(() => s.over(0x43), 15000);
     return s;
   }
 }
@@ -3350,12 +3487,17 @@ class Network {
     this.o = opts; this.conns = new Map(); this.names = new Map(); this.byName = new Map(); this.nextIp = 0xc6120001;
     this.out = []; this.guestMac = [255, 255, 255, 255, 255, 255]; this.id = 1; this.sport = 40000; this.tx = 0; this.rx = 0;
     this.certs = new Map(); if (opts.saved) { const { names, byName, nextIp, guestMac } = opts.saved; Object.assign(this, { names, byName, nextIp, guestMac }); }
+    this.queued = 0;                    // sum of TCP send queues for Wisp backpressure
     this.calls = new Map(); this.shy = new Set(); this.setWisp(opts.wisp);
     if (opts.relay) this.openRelay(opts.relay);
     else this.tls = typeof crypto !== 'undefined' && crypto.subtle ? (opts.saved && opts.saved.ca ? loadCA(opts.saved.ca) : makeCA()).catch(e => { this.log('tls: ' + e.message); return null; }) : Promise.resolve(null);
   }
   log(s) { this.o.log && this.o.log(s); }
-  setWisp(url) { if (this.wisp) { this.wisp.stop(); this.wisp = null; } if (url) this.wisp = new Wisp(url, { log: s => this.log(s), backlog: () => { let n = 0; for (const c of this.conns.values()) n += c.qlen; return n; }, state: on => this.o.online && this.o.online(on) }); }
+  setWisp(url) {
+    if (this.o.relay) return;           // Ethernet already handles every frame
+    if (this.wisp) { this.wisp.stop(); this.wisp = null; }
+    if (url) this.wisp = new Wisp(url, { log: s => this.log(s), backlog: () => this.queued, state: on => this.o.online && this.o.online(on) });
+  }
   // for a saved machine: its connections end, but the addresses that its programs know stay good
   async save() { const ca = this.tls && await this.tls; return { ca: ca ? await saveCA(ca) : null, names: this.names, byName: this.byName, nextIp: this.nextIp, guestMac: this.guestMac }; }
   caPem() { return this.tls ? this.tls.then(ca => ca && ca.pem) : Promise.resolve(null); }
@@ -3371,11 +3513,20 @@ class Network {
 
   // ---- frames
   congested() { return this.out.length > 512; }
-  toGuest(f) { this.rx += f.length; this.out.push(f); this.flush(); }
+  toGuest(f) {
+    this.rx += f.length;
+    if (!this.out.length && this.o.toGuest(f, !!this.ws)) return;
+    this.out.push(f);
+    if (this.out.length > 1) this.flush();
+    else this.retry();
+  }
   flush() {
     let n = 0;
     while (n < this.out.length && this.o.toGuest(this.out[n], !!this.ws)) n++;
-    this.out.splice(0, n);
+    if (n) this.out.splice(0, n);
+    this.retry();
+  }
+  retry() {
     if (this.out.length && !this.timer) this.timer = setTimeout(() => { this.timer = 0; this.flush(); if (!this.out.length) for (const c of this.conns.values()) c.pump(); }, 2);
   }
   fromGuest(f) {
@@ -3383,7 +3534,7 @@ class Network {
     if (this.ws) { if (this.pend) this.pend.push(f); else if (this.ws.readyState === 1) this.ws.send(f); return; }
     if (f.length < 34) return;
     const v = new DataView(f.buffer, f.byteOffset, f.length), type = v.getUint16(12);
-    this.guestMac = [...f.subarray(6, 12)];
+    for (let i = 0; i < 6; i++) this.guestMac[i] = f[6 + i];
     if (type === 0x806 && v.getUint16(20) === 1) {
       const ip = v.getUint32(38);
       if (ip === v.getUint32(28) || ip === GUEST) return;      // probes for its own address
@@ -3396,25 +3547,25 @@ class Network {
       else if (f[23] === 1 && p[0] === 8) {
         const r = p.slice(); r[0] = 0;
         const c = (r[2] << 8 | r[3]) + 0x800; r[2] = (c >> 8) + (c >> 16) & 255; r[3] = c + (c >> 16);
-        this.ip(1, dst, src, r);
+        const frame = this.ipFrame(1, dst, src, r.length); frame.set(r, 34); this.toGuest(frame);
       }
     }
   }
-  ip(proto, src, dst, p) {
-    const f = new Uint8Array(34 + p.length), v = new DataView(f.buffer);
+  // Reserve the transport payload in the Ethernet frame, so TCP and UDP only copy the data once.
+  ipFrame(proto, src, dst, n) {
+    const f = new Uint8Array(34 + n), v = new DataView(f.buffer);
     f.set(this.guestMac); f.set(GWMAC, 6); f[12] = 8;
-    f[14] = 0x45; v.setUint16(16, 20 + p.length); v.setUint16(18, this.id++ & 0xffff); f[20] = 0x40; f[22] = 64; f[23] = proto;
+    f[14] = 0x45; v.setUint16(16, 20 + n); v.setUint16(18, this.id++ & 0xffff); f[20] = 0x40; f[22] = 64; f[23] = proto;
     v.setUint32(26, src); v.setUint32(30, dst);
     let s = 0;
     for (let i = 14; i < 34; i += 2) s += v.getUint16(i);
     s = (s & 0xffff) + (s >> 16); v.setUint16(24, ~(s + (s >> 16)) & 0xffff);
-    f.set(p, 34);
-    this.toGuest(f);
+    return f;
   }
   udp(src, sport, dst, dport, data) {
-    const p = new Uint8Array(8 + data.length), v = new DataView(p.buffer);
-    v.setUint16(0, sport); v.setUint16(2, dport); v.setUint16(4, p.length); p.set(data, 8);
-    this.ip(17, src, dst, p);
+    const f = this.ipFrame(17, src, dst, 8 + data.length), v = new DataView(f.buffer, 34);
+    v.setUint16(0, sport); v.setUint16(2, dport); v.setUint16(4, 8 + data.length); f.set(data, 42);
+    this.toGuest(f);
   }
 
   // ---- DHCP, DNS
@@ -3473,11 +3624,12 @@ class Network {
 
   // ---- TCP
   tcpOut(c, flags, data, seq, opts) {
-    const o = opts || [], p = new Uint8Array(20 + o.length + data.length), v = new DataView(p.buffer);
+    const n = opts ? opts.length : 0, f = this.ipFrame(6, c.lip, GUEST, 20 + n + data.length), v = new DataView(f.buffer, 34);
     v.setUint16(0, c.lport); v.setUint16(2, c.rport); v.setUint32(4, seq); v.setUint32(8, flags & 16 ? c.rcv : 0);
-    p[12] = (5 + o.length / 4) << 4; p[13] = flags; v.setUint16(14, flags & 2 ? 65535 : 32768);      // scale 5: 1 MiB
-    p.set(o, 20); p.set(data, 20 + o.length);
-    this.ip(6, c.lip, GUEST, p);
+    v.setUint8(12, (5 + n / 4) << 4); v.setUint8(13, flags); v.setUint16(14, flags & 2 ? 65535 : 32768);      // scale 5: 1 MiB
+    if (opts) f.set(opts, 54);
+    f.set(data, 54 + n);
+    this.toGuest(f);
   }
   static options(p) {
     const o = { mss: 536, scale: -1 };
@@ -3586,7 +3738,17 @@ class Network {
         }
       } catch (e) { this.log(`http ${host}: ${e.message}`); c.reset(); } finally { busy = false; }
     };
-    c.ondata = d => { buf = buf.length ? cat(buf, d) : d.slice(); step(); };
+    c.ondata = d => {
+      // A POST may come in thousands of segments. Grow geometrically, copying
+      // only bytes already received, regardless of the advertised length.
+      const at = buf.length, n = at + d.length;
+      if (n > buf.buffer.byteLength) {
+        const next = new Uint8Array(Math.max(n, at * 2));
+        next.set(buf); buf = next;
+      }
+      buf = new Uint8Array(buf.buffer, 0, n);
+      buf.set(d, at); step();
+    };
     c.onend = () => { gone = true; if (!busy) c.end(); };
   }
   async serve(c, r, host, tls, port, gone) {
@@ -3599,7 +3761,7 @@ class Network {
       if (hh && hh !== ipStr(GW)) host = hh; else if (port === 8080) host += ':8080';
     }
     if (host === 'gateway.vesper' || host === ipStr(GW)) return say(200, 'OK', `Vesper gateway\nto guest ${this.rx} bytes, from guest ${this.tx} bytes, ${this.conns.size} connections\nnames looked up:\n${[...this.names].map(([a, n]) => `  ${ipStr(a)}  ${n}`).join('\n')}\n`);
-    const headers = {}, body = r.parts.length && r.method !== 'GET' && r.method !== 'HEAD' ? cat(...r.parts) : undefined;
+    const headers = {}, body = r.parts.length && r.method !== 'GET' && r.method !== 'HEAD' ? (r.parts.length === 1 ? r.parts[0] : cat(...r.parts)) : undefined;
     for (const k of ['accept', 'accept-language', 'range', 'content-type', 'authorization']) if (r.h[k]) headers[k] = r.h[k];
     const urls = [`https://${host}${url}`];
     if (!tls) urls.push(`http://${host}${url}`);
@@ -4498,26 +4660,51 @@ Object.assign(Gpu.prototype, {
   },
 });
 
-// seven bits to a character, see text7() in tools/mkhtml.js
+// Seven bits per character. HTML cannot carry NUL, CR or '<' literally here,
+// so they are U+0080..U+0082. Read the code units directly, including escapes.
+// Keep this function self-contained: payloadParts sends it to a worker.
 function unpack(t, n) {
-  const enc = new TextEncoder(), r = new Uint8Array(n), C = 1 << 19, b = new Uint8Array(2 * C); let o = 0, acc = 0, bits = 0;
-  for (let at = 0; at < t.length; at += C) {
-    const l = enc.encodeInto(t.slice(at, at + C), b).written; let i = 0;
-    while (i < l) {
-      if (!bits && i + 8 <= l) {        // eight characters are seven bytes
-        const c = b[i], d = b[i + 1], e = b[i + 2], f = b[i + 3], g = b[i + 4], h = b[i + 5], j = b[i + 6], k = b[i + 7];
-        if ((c | d | e | f | g | h | j | k) < 128) {
-          const x = c << 21 | d << 14 | e << 7 | f, y = g << 21 | h << 14 | j << 7 | k;
-          r[o] = x >> 20; r[o + 1] = x >> 12; r[o + 2] = x >> 4; r[o + 3] = x << 4 | y >> 24; r[o + 4] = y >> 16; r[o + 5] = y >> 8; r[o + 6] = y; o += 7; i += 8; continue;
-        }
-      }
-      let c = b[i++]; if (c === 0xc2) { c = b[i++]; c = c === 0x80 ? 0 : c === 0x81 ? 13 : 60; }
-      acc = (acc & 127) << 7 | c; bits += 7;
-      if (bits >= 8) { bits -= 8; r[o++] = acc >> bits; }
-    }
+  const r = new Uint8Array(n), code = new Uint8Array(131);
+  for (let i = 0; i < 128; i++) code[i] = i;
+  code[129] = 13; code[130] = 60;
+  let i = 0, o = 0;
+  for (; i + 8 <= t.length; i += 8) {
+    const x = code[t.charCodeAt(i)] << 21 | code[t.charCodeAt(i + 1)] << 14 | code[t.charCodeAt(i + 2)] << 7 | code[t.charCodeAt(i + 3)];
+    const y = code[t.charCodeAt(i + 4)] << 21 | code[t.charCodeAt(i + 5)] << 14 | code[t.charCodeAt(i + 6)] << 7 | code[t.charCodeAt(i + 7)];
+    r[o] = x >> 20; r[o + 1] = x >> 12; r[o + 2] = x >> 4; r[o + 3] = x << 4 | y >> 24;
+    r[o + 4] = y >> 16; r[o + 5] = y >> 8; r[o + 6] = y; o += 7;
+  }
+  let acc = 0, bits = 0;
+  for (; i < t.length; i++) {
+    acc = acc << 7 | code[t.charCodeAt(i)]; bits += 7;
+    if (bits >= 8) { bits -= 8; r[o++] = acc >> bits; }
   }
   return r;
 }
+
+// UTF-8 for the HTML file. In the worst case every character needs two bytes.
+function pack(b) {
+  const r = new Uint8Array(Math.ceil(b.length * 8 / 7) * 2);
+  let i = 0, o = 0;
+  const put = c => {
+    if (c === 0 || c === 13 || c === 60) { r[o++] = 0xc2; r[o++] = c === 0 ? 128 : c === 13 ? 129 : 130; }
+    else r[o++] = c;
+  };
+  for (; i + 7 <= b.length; i += 7) {
+    const x = b[i] << 20 | b[i + 1] << 12 | b[i + 2] << 4 | b[i + 3] >> 4;
+    const y = (b[i + 3] & 15) << 24 | b[i + 4] << 16 | b[i + 5] << 8 | b[i + 6];
+    put(x >> 21); put(x >> 14 & 127); put(x >> 7 & 127); put(x & 127);
+    put(y >> 21); put(y >> 14 & 127); put(y >> 7 & 127); put(y & 127);
+  }
+  let acc = 0, bits = 0;
+  for (; i < b.length; i++) {
+    acc = acc << 8 | b[i]; bits += 8;
+    while (bits >= 7) { bits -= 7; put(acc >> bits & 127); }
+  }
+  if (bits) put(acc << 7 - bits & 127);
+  return r.slice(0, o);
+}
+if (typeof module !== 'undefined') module.exports = { pack, unpack };
 
 // Objects with bytes, maps and sets in them <-> something for JSON and one piece of bytes.  In the page and in the worker.
 const flat = v => {
@@ -4582,7 +4769,7 @@ class Machine {
   }
 
   dv16(p) { return this.u8[p] | this.u8[p + 1] << 8; }
-  str(p, n) { p >>>= 0; return this.dec.decode(this.u8.slice(p, p + n)); }
+  str(p, n) { p >>>= 0; return this.dec.decode(this.u8.subarray(p, p + n)); }
 
   // ---- interrupts ---------------------------------------------------------
   irq(n) {
@@ -4738,7 +4925,7 @@ class Machine {
   jitCompile(p, n) {
     p >>>= 0;
     try {
-      const mod = new WebAssembly.Module(this.u8.slice(p, p + n));
+      const mod = new WebAssembly.Module(this.u8.subarray(p, p + n));
       const inst = new WebAssembly.Instance(mod, this.jitImports);
       let slot = this.jitFree.pop();
       if (slot === undefined) slot = this.table.grow(64), this.jitFree.push(...Array.from({ length: 63 }, (_, i) => slot + 63 - i));
@@ -4838,7 +5025,14 @@ class BlockStore {
   clear() { return this.tx('readwrite', s => s.clear()); }
   count() { return this.read(s => s.count()); }
   keys() { return this.read(s => s.getAllKeys()); }
-  async range(from, to, most) { const q = IDBKeyRange.bound(from, to), [k, v] = await this.read(s => [s.getAllKeys(q, most), s.getAll(q, most)]); return k.map((i, n) => [i, new Uint8Array(v[n])]); }
+  async range(from, to, most) {
+    if (from === to) {
+      const b = await this.read(s => s.get(from));
+      return b ? [[from, new Uint8Array(b)]] : [];
+    }
+    const q = IDBKeyRange.bound(from, to), [k, v] = await this.read(s => [s.getAllKeys(q, most), s.getAll(q, most)]);
+    return k.map((i, n) => [i, new Uint8Array(v[n])]);
+  }
   async *all() { for (let at = 0; ;) { const l = await this.range(at, 2 ** 40, 128); if (!l.length) return; yield l; at = l[l.length - 1][0] + 1; } }
 }
 
@@ -4854,12 +5048,29 @@ class RomDisk {
   }
   rw(wr, off, b) {
     if (wr) return false; const S = RomDisk.STEP, from = Math.floor(off / S), to = Math.floor((off + b.length - 1) / S);
+    // Almost all requests are a single page inside one cached piece.
+    if (from === to) {
+      const d = this.parts.get(from), at = off - from * S;
+      if (!d) return this.part(from).then(part => { b.set(part.subarray(at, at + b.length)); return true; });
+      if (from !== this.last) { this.parts.delete(from); this.parts.set(from, d); this.last = from; }
+      b.set(d.subarray(at, at + b.length)); return true;
+    }
     for (let i = from; i <= to; i++) if (!this.parts.has(i)) return Promise.all(Array.from({ length: to - from + 1 }, (_, k) => this.parts.get(from + k) || this.part(from + k))).then(l => { this.fill(l, from, off, b); return true; });
     const l = []; for (let i = from; i <= to; i++) { const d = this.parts.get(i); l.push(d); if (i !== this.last) { this.parts.delete(i); this.parts.set(i, d); } } this.last = to; this.fill(l, from, off, b); return true;
   }
   fill(l, from, off, b) { const S = RomDisk.STEP; for (let p = 0; p < b.length;) { const i = Math.floor((off + p) / S), o = off + p - i * S, s = l[i - from].subarray(o, o + b.length - p); b.set(s, p); p += s.length; } }
 }
-const isZero = (b, i, e) => { while (i < e && !b[i]) i++; return i >= e; };
+// Most writes are nonzero near the start. Scan long zero runs four bytes at a time.
+function isZero(b, i, e) {
+  if (e - i >= 64 && !b[i]) {
+    while (i < e && (b.byteOffset + i) % 4) if (b[i++]) return false;
+    const words = new Uint32Array(b.buffer, b.byteOffset + i, (e - i) >>> 2);
+    for (let j = 0; j < words.length; j++) if (words[j]) return false;
+    i += words.byteLength;
+  }
+  while (i < e) if (b[i++]) return false;
+  return true;
+}
 /*
  * The writable one.  Its blocks are in a BlockStore; here are the ones used last, and those that are not stored yet.  All that
  * was changed up to some moment goes into one transaction: what is stored is always a state the disk really was in, and the
@@ -5144,6 +5355,12 @@ const sound = {
 // ---- the running machine, saved
 let asked = {}, goOn = null, sndOn = false;
 const squeeze = (s, on) => on ? s.pipeThrough(new CompressionStream('gzip')) : s, unsqueeze = (b, on) => on ? b.stream().pipeThrough(new DecompressionStream('gzip')) : b.stream();
+// unstored() already took independent copies. Give those buffers to the page.
+function sendCopy(message) {
+  const blocks = disk.unstored(), buffers = [];
+  for (const [, b] of blocks) if (b) buffers.push(b.buffer);
+  send({ ...message, blocks }, buffers);
+}
 async function saveState(img, why) {   // the machine waits for this
   flushOut(); if (!img) return send({ t: 'state', why });
   try {
@@ -5151,7 +5368,7 @@ async function saveState(img, why) {   // the machine waits for this
     const pictures = [...pics].map(([id, p]) => ({ id, w: p.w, h: p.h, res: p.res || null, rgba: p.x ? p.x.getImageData(0, 0, p.w, p.h).data : null }));
     const { json, bytes } = flat({ mem: img.state, fb: fb && [fb.base, fb.w, fb.h, fb.stride], snd: [sndOn, sndRate, sndCh], gpu: m.gpu && m.gpu.save(), net: await net.save(), pics: pictures, conq: m.conq }), it = img.data();
     const mem = await new Response(squeeze(new ReadableStream({ pull(c) { const { done, value } = it.next(); if (done) c.close(); else c.enqueue(value); } }), asked.gz)).blob(), aux = await new Response(squeeze(new Blob(bytes).stream(), asked.gz)).blob();
-    await disk.freeze(); const go = new Promise(r => { goOn = r; }); send({ t: 'state', json, mem, aux, blocks: disk.unstored() }); await go;
+    await disk.freeze(); const go = new Promise(r => { goOn = r; }); sendCopy({ t: 'state', json, mem, aux }); await go;
   } catch (e) { send({ t: 'state', why: e.message || String(e) }); }
 }
 async function loadState(st, mod) {    // up to the moment when it goes on
@@ -5162,7 +5379,11 @@ async function loadState(st, mod) {    // up to the moment when it goes on
 }
 
 // ---- boot
-async function gunzip(b) { return new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()); }
+const gunzip = b => new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'));
+async function compileKernel(b) {
+  const response = new Response(gunzip(b), { headers: { 'Content-Type': 'application/wasm' } });
+  return WebAssembly.compileStreaming ? WebAssembly.compileStreaming(response) : WebAssembly.compile(await response.arrayBuffer());
+}
 const handlers = {
   async boot(d) {
     const st = d.state; if (st) try { st.dev = unflat(st.json, new Uint8Array(await new Response(unsqueeze(st.aux, st.gz)).arrayBuffer())); d.memory = st.dev.mem.bytes / 1048576; } catch (e) { send({ t: 'unloadable', why: e.message }); return; }
@@ -5170,7 +5391,6 @@ const handlers = {
     const store = d.store && new BlockStore(d.store);
     disk = new KeptDisk({ size: d.diskSize, store: d.keep ? store : null, blocks: d.blocks && new Map(d.blocks), hold: d.hold ? 'size' : null, tell: send, stored: () => { m && m.diskStored(); } });
     if (store && !d.keep) { for await (const l of store.all()) for (const [i, b] of l) disk.cache.set(i, b); disk.have = new Set(disk.cache.keys()); store.close(); }      // a copy of the disk that another tab has
-    await disk.open();
     disks.push(disk);
     for (;;) try {
       m = new Machine({
@@ -5187,9 +5407,14 @@ const handlers = {
     send({ t: 'gpu', name: m.gpu ? m.gpu.name : '', why: Gpu.why }); if (m.gpu) m.gpu.onreset = () => send({ t: 'gpureset' });
     d.sizes.forEach((s, i) => { if (s) m.sizes[i] = s; });
     net = m.o.net = new Network({ toGuest: (f, raw) => m.netInput(f, raw), relay: d.relay, wisp: d.wisp, corsProxy: d.corsProxy, online: on => send({ t: 'relay', on }), blocked: (host, port) => send({ t: 'blocked', host, port }), saved: st && st.dev.net, log: s => send({ t: 'netlog', s }) });
-    const mod = await WebAssembly.compile(await gunzip(d.kernel));
+    // Compile as the kernel inflates, while opening the disk and unpacking initramfs.
+    const [mod, initrd] = await Promise.all([
+      compileKernel(d.kernel),
+      !st && d.initrd ? new Response(gunzip(d.initrd)).arrayBuffer() : null,
+      disk.open(),
+    ]);
     send({ t: 'compiled' });
-    if (st) try { await loadState(st, mod); } catch (e) { send({ t: 'unloadable', why: e.message }); return; } else await m.boot(mod, d.cmdline, d.initrd && await gunzip(d.initrd));
+    if (st) try { await loadState(st, mod); } catch (e) { send({ t: 'unloadable', why: e.message }); return; } else await m.boot(mod, d.cmdline, initrd && new Uint8Array(initrd));
     const pem = await net.caPem();
     if (pem) ctl(enc8('C' + pem));
     let last = { t: performance.now(), idle: 0, tx: 0, rx: 0 };
@@ -5214,7 +5439,7 @@ const handlers = {
   // for looking into a machine that hangs: vesper.post({ t: 'diag' }) writes to the console what it waits for
   diag() { const g = m && m.gpu; send({ t: 'log', s: 'diag ' + JSON.stringify({ doing: m && m.doing, wake: !!(m && m.wake), stats: m && m.stats, pending: m && m.x && m.u32[m.pendingPtr >>> 2], yields: m && m.yields.length, shown, disk: disk && { ...disk.count, busy: !!disk.busy, dirty: disk.dirty.size, sending: disk.sending.size, waiting: disk.waiting.length, hold: disk.hold, bad: !!disk.bad, gone: !!disk.gone, ticket: disk.ticket, stored: disk.stored, cache: disk.cache.size, have: disk.have.size }, roms: [...roms.keys()], gpu: g && { waits: g.waits.length, held: g.held.length, timer: !!g.timer, lost: !!g.lost, q: g.q.map(q => q && [q.last, m.dv16(q.avail + 2), m.dv16(q.used + 2)]) } }) }); },
   save() { if (disk) disk.save(); }, settled() { if (disk) disk.settle(); },
-  async freeze() { await disk.freeze(); send({ t: 'frozen', blocks: disk.unstored() }); },
+  async freeze() { await disk.freeze(); sendCopy({ t: 'frozen' }); },
   savestate(d) { asked = d; ctl(enc8('Z')); }, goon() { if (goOn) goOn(); goOn = null; },
   gpudebug(d) { if (!m || !m.gpu) return; Object.assign(m.gpu, d.set); if (d.lose) { const x = m.gpu.gl.getExtension('WEBGL_lose_context'); x.loseContext(); setTimeout(() => x.restoreContext(), 300); } },
   async get(d) { try { const r = await net.get(d.port, d.path); send({ t: 'got', id: d.id, r }, [r.body.buffer]); } catch (e) { send({ t: 'got', id: d.id, err: e.message }); } },
