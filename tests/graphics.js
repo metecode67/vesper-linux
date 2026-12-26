@@ -1,0 +1,180 @@
+// node tests/graphics.js              check the command stream without a browser
+// node tests/graphics.js --bench [web directory]   time the CPU side with WebGL calls stubbed out
+'use strict';
+const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict');
+const web = path.resolve(process.argv[3] || path.join(__dirname, '../web'));
+const source = name => fs.readFileSync(path.join(web, name + '.js'), 'utf8');
+const Gpu = Function('module', ['tgsi', 'gpu', 'gpudraw'].map(source).join('\n') + '\nreturn Gpu;')();
+const vert = 'VERT\nDCL IN[0]\nDCL OUT[0], POSITION\n0: MOV OUT[0], IN[0]\n1: END';
+const frag = 'FRAG\nDCL OUT[0], COLOR\nDCL CONST[0]\n0: MOV OUT[0], CONST[0]\n1: END';
+function scene(record = true) {
+  const calls = [];
+  let token = 100;
+  // Each GL name gets a distinct token. Keep a trace of the commands sent to the driver.
+  const gl = new Proxy({
+    getParameter: () => 256, getExtension: () => null, checkFramebufferStatus: () => gl.FRAMEBUFFER_COMPLETE,
+    getProgramParameter: () => true, getUniformLocation: (_, n) => n === 'u_clip' ? null : n,
+  }, { get(o, k) {
+    if (k in o) return o[k];
+    if (/^[A-Z_0-9]+$/.test(k)) return o[k] = token++;
+    return o[k] = (...args) => { if (record) calls.push([k, ...args]); if (k.startsWith('create')) return {}; };
+  } });
+  const g = new Gpu({ buffer: new ArrayBuffer(64) }, { addEventListener() {} }, gl, { log: assert.fail });
+  const sub = g.newSub(), s = sub.st;
+  g.ctxs.set(1, { sub: 0, subs: new Map([[0, sub]]) });
+  g.create(1, { target: 2, format: 67, w: 128, h: 128, levels: 1 });
+  g.create(2, { target: 0, w: 48 });
+  g.create(3, { target: 0, w: 16 });
+  new Float32Array(g.res.get(2).data.buffer).set([-1,-1,0,1, 3,-1,0,1, -1,3,0,1]);
+  new Float32Array(g.res.get(3).data.buffer).set([1,0,0,1]);
+  const objects = [{ res: 1, level: 0, z: 0, fmt: 67 }, { text: vert }, { text: frag },
+    { cull: 0, ccw: 1, halfz: 0, sc: 1, psize: 1, psv: 0, clip: 0 }, { st: [{ on: 0 }], ref: 0 },
+    { rt: [{ m: 5, on: 0 }] }, { e: [{ off: 0, div: 0, vb: 0, f: 31 }] }];
+  objects.forEach((o, i) => sub.objs.set(o.id = i + 1, o));
+  Object.assign(s, { fb: { c: [1], z: 0 }, sh: [2, 3], rs: 4, dsa: 5, blend: 6, ve: 7, vb: [{ r: 2, stride: 16, off: 0 }],
+    vp: [64,64,.5,64,64,.5], sc: [0,0,128,128] });
+  s.cb[1][0] = { r: 3, off: 0, n: 16 }; s.cb[1].ver = 1;
+  const w = new Uint32Array(24); w.set([0, 3, 4, 0, 1]);
+  g.w = w; g.f = new Float32Array(w.buffer);
+  return { g, gl, sub, s, calls, w, draw: () => g.draw(sub, 0, 12),
+    trace: key => calls.filter(c => c[0] === key).map(c => c.slice(1)) };
+}
+function screen(w, h, pitch = w) {
+  const code = source('worker'), part = code.slice(code.indexOf('let fb ='), code.indexOf('// ---- sound'));
+  const data = new Uint32Array(pitch * h), paints = [];
+  const draw = Function('m', 'ctx', 'ImageData', 'send', 'requestAnimationFrame', 'setTimeout',
+    'const visible = true, screen = null;\n' + part + '\nsetupFb(0,' + [w,h,pitch * 4] + '); return draw;')(
+    { memory: data }, { putImageData: (...a) => paints.push(a) },
+    class { constructor() { this.data = new Uint8ClampedArray(w * h * 4); } }, () => {}, () => {}, () => {});
+  return { data, paints, draw };
+}
+function bench() {
+  function time(name, run) {
+    run(); const samples = [];
+    for (let i = 0; i < 9; i++) { const t = performance.now(); run(); samples.push(performance.now() - t); }
+    console.log(name, samples.sort((a, b) => a - b)[4].toFixed(2), 'ms');
+  }
+  const { g, sub, draw } = scene(false);
+  time('20,000 repeated draws', () => { for (let i = 0; i < 20000; i++) draw(); });
+  const r = g.res.get(2);
+  time('10,000 changing vertex buffers', () => { for (let i = 0; i < 10000; i++) { g.touch(r, 0, 16); draw(); } });
+  g.create(4, { target: 0, w: 65536 }); sub.st.ib = { r: 4, off: 0, size: 2 };
+  time('50 triangle strips of 32,768 indices', () => {
+    for (let i = 0; i < 50; i++) {
+      g.touch(g.res.get(4), 0, 64);
+      g.turned(sub, { vs: { ins: [] } }, 5, 0, 32768, 1, 0, 0, true, false, false, 0);
+    }
+  });
+  const a = screen(1280, 720); a.draw();
+  time('30 small 720p updates', () => { for (let i = 0; i < 30; i++) { a.data[400000] ^= 255; a.draw(); } });
+  time('15 full 720p updates', () => { for (let i = 0; i < 15; i++) { a.data.fill(a.data[0] ^ 255); a.draw(); } });
+}
+if (process.argv[2] === '--bench') bench();
+else {
+  const { test } = require('node:test');
+  test('repeated draws reuse uniforms and vertex bindings, changes and clears restore them', () => {
+    const { g, s, sub, draw, trace } = scene();
+    draw(); draw();
+    assert.equal(trace('drawArrays').length, 2);
+    for (const k of ['linkProgram', 'viewport', 'scissor', 'vertexAttribPointer', 'uniform4fv']) assert.equal(trace(k).length, 1, k);
+    g.touch(g.res.get(3), 0, 4); draw();
+    g.create(3, { target: 0, w: 16 }); draw();
+    assert.equal(trace('uniform4fv').length, 3);
+    g.clear(sub, 4, 12); draw();
+    assert.deepEqual(trace('colorMask').slice(-2), [[true,true,true,true], [true,false,true,false]]);
+    s.vp = [10,10,1,30,30,0]; s.sc = [1,2,7,9]; draw();
+    assert.deepEqual(trace('viewport').at(-1), [20,20,20,20]);
+    assert.deepEqual(trace('scissor').at(-1), [1,2,6,7]);
+    g.rebuild(); draw();
+    assert.equal(trace('linkProgram').length, 2);
+  });
+  test('instanced strips convert custom restart indices once and refresh on write', () => {
+    const { g, s, w, trace, draw } = scene();
+    g.create(4, { target: 0, w: 20 }); const r = g.res.get(4);
+    r.data.set([1,0, 2,0, 7,0, 3,0], 1);
+    s.ib = { r: 4, size: 2, off: 1 }; w.set([0,4,5,1,1,0,2,1,7]);
+    draw(); draw();
+    const uploads = () => trace('bufferData').filter(a => a[0] === g.gl.ELEMENT_ARRAY_BUFFER);
+    assert.equal(uploads().length, 1);
+    assert.deepEqual([...uploads()[0][1]], [1,2,0xffffffff,3]);
+    r.data[1] = 9; g.touch(r, 1, 2); draw();
+    assert.equal(uploads().length, 2);
+    assert.deepEqual([...uploads()[1][1]], [9,2,0xffffffff,3]);
+    assert.equal(trace('drawElementsInstanced').length, 3);
+  });
+  test('flat shading preserves strip winding and primitive boundaries', () => {
+    const { g, s, sub, trace } = scene();
+    g.create(4, { target: 0, w: 8 }); s.ib = { r: 4, size: 1, off: 0 };
+    g.res.get(4).data.set([0,1,2,3,255,4,5,6]);
+    g.turned(sub, { vs: { ins: [] } }, 5, 0, 8, 1, 0, 0, true, false, true, 255);
+    assert.deepEqual([...trace('bufferData').at(-1)[1]], [1,2,0,3,2,1,5,6,4]);
+  });
+  test('texture buffers batch full rows and keep the partial tail', () => {
+    const { g, trace } = scene(), t = { unit: 0 };
+    g.create(8, { target: 0, w: 4 * 8197 });
+    const r = g.res.get(8), v = { fmt: 67, a: 1, b: 8196 };
+    g.tbo(r, v, t); g.tbo(r, v, t);
+    assert.deepEqual(trace('texSubImage2D').map(a => [a[3],a[4],a[5],a[8].byteOffset,a[8].byteLength]), [[0,4096,2,4,32768],[2,4,1,32772,16]]);
+  });
+  test('padded texture layers and packed formats preserve pixels', () => {
+    const { g, gl, trace } = scene(), box = { x: 0, y: 0, z: 0, w: 2, h: 2, d: 2 };
+    g.create(4, { target: 3, w: 2, h: 2, d: 2, levels: 1, format: 64 });
+    const r = g.res.get(4), data = Uint8Array.of(1,2,0,3,4,0,0,5,6,0,7,8);
+    g.write(r, 0, box, g.layout(r, 0, box, 3, 7), data);
+    assert.deepEqual([...trace('texSubImage3D').at(-1).at(-1)], [1,2,3,4,5,6,7,8]);
+    const b = { ...box, d: 1 }; g.create(5, { target: 2, w: 2, h: 2, levels: 1, format: 5 });
+    const c = g.res.get(5), pixels = new Uint16Array([0x8000,0xffff,1,2]);
+    g.write(c, 0, b, g.layout(c, 0, b, 0, 0), new Uint8Array(pixels.buffer));
+    assert.deepEqual([...trace('texSubImage2D').at(-1).at(-1)], [1,65535,2,4]);
+    assert.equal(pixels[0], 0x8000);
+    assert.ok(!trace('pixelStorei').some(a => a[0] === gl.UNPACK_ROW_LENGTH));
+  });
+  test('software framebuffer initializes every pixel and updates only the changed rectangle', () => {
+    const { data, draw, paints } = screen(5, 3, 7);
+    data.fill(1); draw(); draw();
+    assert.equal(paints.length, 1);
+    assert.deepEqual([...paints[0][0].data.slice(0,4)], [0,0,1,255]);
+    data[5] = 123; draw(); assert.equal(paints.length, 1);
+    data[9] = 0x123456; draw();
+    assert.deepEqual(paints.at(-1).slice(3), [2,1,1,1]);
+    assert.deepEqual([...paints[1][0].data.slice(28,32)], [18,52,86,255]);
+    data[0] = 0; data[18] = 0; draw();
+    assert.deepEqual(paints.at(-1).slice(3), [0,0,5,3]);
+  });
+  test('constant attributes decode packed, signed and half-float channels', () => {
+    const { g, trace } = scene(), r = g.res.get(2), view = new DataView(r.data.buffer);
+    const get = n => { g.constant(0, g.fmts.vertex.get(n), r, 0); return trace('vertexAttrib4f').at(-1).slice(1); };
+    view.setUint32(0, (3 << 30) | (512 << 10) | 1023, true);
+    assert.deepEqual(get(8), [1,512/1023,0,1]);
+    assert.deepEqual(get(123), [1023,512,0,3]);
+    view.setUint32(0, (2 << 30) | (511 << 20) | 512, true);
+    assert.deepEqual(get(173), [-1,0,1,-1]);
+    r.data.set([128,127,0,255]);
+    assert.deepEqual(get(77), [-1,1,0,-1/127]);
+    new Uint16Array(r.data.buffer).set([0x3c00,0xc000,1,0x8000]);
+    assert.deepEqual(get(94), [1,-2,2 ** -24,-0]);
+  });
+  test('texture view changes select a new shader, including reused resource IDs', () => {
+    const { g, s, sub, trace, draw } = scene();
+    sub.objs.set(3, { id: 3, text: 'FRAG\nDCL OUT[0], COLOR\nDCL CONST[0]\nDCL SAMP[0]\n0: TEX OUT[0], CONST[0], SAMP[0], 2D\n1: END' });
+    const texture = format => g.create(12, { target: 2, w: 4, h: 4, levels: 1, format });
+    const view = sw => sub.objs.set(8, { res: 12, fmt: 0, sw, b: 0 });
+    s.views[1][0] = 8; texture(67); view(0x688);
+    draw(); draw(); assert.equal(trace('linkProgram').length, 1);
+    texture(1); draw(); assert.equal(trace('linkProgram').length, 2);
+    view(0x600); draw(); assert.equal(trace('linkProgram').length, 3);
+    texture(67); view(0x688); draw(); assert.equal(trace('linkProgram').length, 3);
+  });
+  test('presentation uses a filled quad and leaves vertex bindings intact', () => {
+    const { g, sub, draw, trace } = scene(), modes = [];
+    g.pmode = { FILL_WEBGL: 1, LINE_WEBGL: 2, polygonModeWEBGL: (_, mode) => modes.push(mode) };
+    sub.objs.get(4).fill = 1;
+    draw();
+    g.quad('vec4(1.)', {}, { fbo: null, w: 128, h: 128 });
+    draw();
+    assert.deepEqual(modes, [2,1,2]);
+    assert.equal(trace('vertexAttribPointer').length, 1);
+    assert.deepEqual(trace('bindVertexArray').slice(-2), [[null],[g.vao]]);
+    assert.equal(trace('viewport').length, 3);
+  });
+}

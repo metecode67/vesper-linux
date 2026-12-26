@@ -66,9 +66,9 @@ class Gpu {
   }
   // Everything anew in WebGL: after a reset of the real card, or in a machine that was loaded.  Textures are empty then.
   rebuild() {
-    for (const m of [this.shaders, this.programs, this.fbos, this.samplers]) m.clear(); this.own = this.quads = this.dummies = this.vao = this.ibo = this.zero = this.turns = null; this.ring = []; this.frames = []; this.attrs = 0; this.reset();
+    for (const m of [this.shaders, this.programs, this.fbos, this.samplers]) m.clear(); this.own = this.quads = this.dummies = this.vao = this.ibo = this.expanded = this.zero = this.turns = null; this.ring = []; this.frames = []; this.attrs = 0; this.reset();
     for (const r of [...this.res.values()]) if (r.id < 0) this.res.delete(r.id); else { r.other = r.packs = r.tbo = r.turns = r.part = r.mirror = null; if (r.target) this.texture(r); else r.gl = {}; }
-    for (const c of this.ctxs.values()) for (const s of c.subs.values()) { s.fbd = null; s.qs = []; for (const o of s.objs.values()) { delete o.s0; delete o.s1; delete o.s2; delete o.s3; } for (const l of s.st.cb) for (const x of l) if (x) x.gl = null; }
+    for (const c of this.ctxs.values()) for (const s of c.subs.values()) { s.fbd = s.pipeline = null; s.qs = []; for (const o of s.objs.values()) { delete o.s0; delete o.s1; delete o.s2; delete o.s3; } for (const l of s.st.cb) for (const x of l) if (x) x.gl = null; }
   }
   // ------------------------------------------------------------ in a saved machine
   async idle() { while (this.waits.length || this.held.length) await new Promise(r => setTimeout(r, 2)); }
@@ -79,7 +79,7 @@ class Gpu {
       const x = { id: r.id, target: r.target, format: r.format, bind: r.bind, w: r.w, h: r.h, d: r.d, layers: r.layers, levels: r.levels, samples: r.samples, pages: r.pages, room: r.room };
       if (!r.target) x.data = r.data; else if (r.f.n !== 126 && !lost) { x.tex = []; Gpu.levels(r, (l, box) => x.tex.push(this.read(r, l, box))); } res.push(x);
     }
-    const ctxs = [...this.ctxs].map(([id, c]) => ({ id, sub: c.sub, subs: [...c.subs].map(([k, s]) => ({ k, st: { ...s.st, cb: s.st.cb.map(l => l.map(x => x && but(x, 'gl'))) }, objs: [...s.objs.values()].map(o => but(o, 'tgsi', 'no', 's0', 's1', 's2', 's3', 'parts')) })) }));
+    const ctxs = [...this.ctxs].map(([id, c]) => ({ id, sub: c.sub, subs: [...c.subs].map(([k, s]) => ({ k, st: { ...s.st, cb: s.st.cb.map(l => l.map(x => x && but(x, 'gl', 'source'))) }, objs: [...s.objs.values()].map(o => but(o, 'tgsi', 'no', 's0', 's1', 's2', 's3', 'parts')) })) }));
     return { q: this.q, res, ctxs };
   }
   load(x) {
@@ -160,7 +160,7 @@ class Gpu {
   // ------------------------------------------------------------ resources
   create(id, r) {
     if (this.res.has(id)) this.destroy(id);
-    r.id = id; r.pages = []; r.room = 0; r.ver = 0; this.res.set(id, r);
+    r.id = id; r.serial = this.serial = (this.serial || 0) + 1; r.pages = []; r.room = 0; r.ver = 0; this.res.set(id, r);
     if (!r.target) { r.data = new Uint8Array(r.w); r.gl = {}; return; }
     this.texture(r);
   }
@@ -196,7 +196,8 @@ class Gpu {
   destroy(id) {
     const r = this.res.get(id); if (!r) return; this.res.delete(id); const gl = this.gl; if (r.other) for (const x of r.other.values()) this.destroy(x.id); if (r.mirror) this.destroy(r.mirror.id);
     if (r.rb) gl.deleteRenderbuffer(r.rb); if (r.tex) { gl.deleteTexture(r.tex); this.now.units.forEach((x, i) => { if (x === r.tex) this.now.units[i] = null; }); for (const [k, f] of this.fbos) if (f.on.includes(r)) { gl.deleteFramebuffer(f.o); this.fbos.delete(k); this.now.fbo = undefined; } }
-    if (r.gl) for (const k in r.gl) if (r.gl[k].b) { gl.deleteBuffer(r.gl[k].b); this.now.attr = []; this.now.ub = []; } if (r.tbo) gl.deleteTexture(r.tbo.tex); if (r.turns) for (const t of r.turns.values()) gl.deleteBuffer(t.b);
+    if (r.gl) for (const k in r.gl) if (r.gl[k].b) { gl.deleteBuffer(r.gl[k].b); this.now.attr = []; this.now.ub = []; } if (r.packs) for (const t of r.packs.values()) gl.deleteBuffer(t.b);
+    if (r.tbo) gl.deleteTexture(r.tbo.tex); if (r.turns) for (const t of r.turns.values()) gl.deleteBuffer(t.b);
   }
   bind(unit, target, tex) { const gl = this.gl, n = this.now; if (n.units[unit] === tex) return; if (n.unit !== unit) { gl.activeTexture(gl.TEXTURE0 + unit); n.unit = unit; } gl.bindTexture(target, tex); n.units[unit] = tex; }
   // bytes [off, off + n) of what the machine attached to r; a view if they are in one piece there and `align` fits
@@ -222,13 +223,34 @@ class Gpu {
       for (let z = 0; z < box.d; z++) { const t = l.stride === l.row ? b.subarray(z * l.ls, z * l.ls + l.row * l.by) : this.tight(b, z * l.ls, l), [lw, lh] = Gpu.dims(r, level), w = Math.min(box.w, lw - box.x), h = Math.min(box.h, lh - box.y); this.keep(r, level, box.z + z, box, l, t); if (three) gl.compressedTexSubImage3D(r.t, level, box.x, box.y, box.z + z, w, h, 1, f.i, t); else gl.compressedTexSubImage2D(cube ? gl.TEXTURE_CUBE_MAP_POSITIVE_X + box.z + z : r.t, level, box.x, box.y, w, h, f.i, t); } return;
     }
     if (f.n === 126) { this.warn('depth and stencil cannot be loaded'); return; }
-    let stride = l.stride, ls = l.ls; if (stride % f.b || f.c) { const t = new Uint8Array(l.row * l.by * box.d); for (let z = 0; z < box.d; z++) t.set(this.tight(b, z * ls, l), z * l.row * l.by); b = t; stride = l.row; ls = l.row * l.by; } if (f.c) b = f.c[0](b);
-    const v = this.typed(f.t, b); gl.pixelStorei(gl.UNPACK_ROW_LENGTH, stride / f.b); if (three) { gl.pixelStorei(gl.UNPACK_IMAGE_HEIGHT, box.d > 1 ? ls / stride : 0); gl.texSubImage3D(r.t, level, box.x, box.y, box.z, box.w, box.h, box.d, f.f, f.t, v); gl.pixelStorei(gl.UNPACK_IMAGE_HEIGHT, 0); }
-    else for (let z = 0; z < box.d; z++) gl.texSubImage2D(cube ? gl.TEXTURE_CUBE_MAP_POSITIVE_X + box.z + z : r.t, level, box.x, box.y, box.w, box.h, f.f, f.t, z ? v.subarray(z * ls / v.BYTES_PER_ELEMENT) : v); gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+    let stride = l.stride, ls = l.ls;
+    // A row pitch is measured in pixels and a layer pitch in whole rows in WebGL.
+    // Repack only layouts we cannot express, or non-contiguous input for a format conversion.
+    if (stride % f.b || box.d > 1 && ls % (three ? stride : f.b) ||
+        f.c && (stride !== l.row || box.d > 1 && ls !== l.row * l.by || b.byteOffset % f.b)) {
+      const layer = l.row * l.by, t = new Uint8Array(layer * box.d);
+      for (let z = 0; z < box.d; z++) this.tight(b, z * ls, l, t, z * layer);
+      b = t; stride = l.row; ls = layer;
+    }
+    if (f.c) b = f.c[0](b.subarray(0, l.row * l.by * box.d));
+    const v = this.typed(f.t, b), padded = stride !== l.row, spaced = three && box.d > 1 && ls !== stride * l.by;
+    if (padded) gl.pixelStorei(gl.UNPACK_ROW_LENGTH, stride / f.b);
+    if (spaced) gl.pixelStorei(gl.UNPACK_IMAGE_HEIGHT, ls / stride);
+    try {
+      if (three) gl.texSubImage3D(r.t, level, box.x, box.y, box.z, box.w, box.h, box.d, f.f, f.t, v);
+      else for (let z = 0; z < box.d; z++) gl.texSubImage2D(cube ? gl.TEXTURE_CUBE_MAP_POSITIVE_X + box.z + z : r.t, level, box.x, box.y, box.w, box.h, f.f, f.t, z ? v.subarray(z * ls / v.BYTES_PER_ELEMENT) : v);
+    } finally {
+      if (spaced) gl.pixelStorei(gl.UNPACK_IMAGE_HEIGHT, 0);
+      if (padded) gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+    }
   }
-  tight(b, at, l) { const t = new Uint8Array(l.row * l.by); for (let y = 0; y < l.by; y++) t.set(b.subarray(at + y * l.stride, at + y * l.stride + l.row), y * l.row); return t; }
-  typed(t, b) { const gl = this.gl, A = t === gl.UNSIGNED_BYTE ? Uint8Array : t === gl.BYTE ? Int8Array : t === gl.FLOAT ? Float32Array : t === gl.SHORT ? Int16Array : t === gl.INT ? Int32Array : t === gl.UNSIGNED_SHORT || t === gl.HALF_FLOAT || t === gl.UNSIGNED_SHORT_5_6_5 || t === gl.UNSIGNED_SHORT_4_4_4_4 || t === gl.UNSIGNED_SHORT_5_5_5_1 ? Uint16Array : Uint32Array; if (b.byteOffset % A.BYTES_PER_ELEMENT) b = b.slice(); return new A(b.buffer, b.byteOffset, b.byteLength / A.BYTES_PER_ELEMENT | 0); }
-  keep(r, level, z, box, l, t) { const k = level + ':' + z, [w, h] = Gpu.dims(r, level), row = Math.ceil(w / r.f.bw) * r.f.b, m = (r.copy ||= new Map()).get(k) || new Uint8Array(row * Math.ceil(h / r.f.bh)); r.copy.set(k, m); for (let y = 0; y < l.by; y++) m.set(t.subarray(y * l.row, (y + 1) * l.row), (box.y / r.f.bh + y) * row + box.x / r.f.bw * r.f.b); }       // WebGL cannot read compressed textures back
+  tight(b, at, l, t = new Uint8Array(l.row * l.by), dst = 0) {
+    if (l.stride === l.row) t.set(b.subarray(at, at + l.row * l.by), dst);
+    else for (let y = 0; y < l.by; y++) t.set(b.subarray(at + y * l.stride, at + y * l.stride + l.row), dst + y * l.row);
+    return t;
+  }
+  typed(t, b) { const gl = this.gl; if (t === gl.UNSIGNED_BYTE && b instanceof Uint8Array) return b; const A = t === gl.UNSIGNED_BYTE ? Uint8Array : t === gl.BYTE ? Int8Array : t === gl.FLOAT ? Float32Array : t === gl.SHORT ? Int16Array : t === gl.INT ? Int32Array : t === gl.UNSIGNED_SHORT || t === gl.HALF_FLOAT || t === gl.UNSIGNED_SHORT_5_6_5 || t === gl.UNSIGNED_SHORT_4_4_4_4 || t === gl.UNSIGNED_SHORT_5_5_5_1 ? Uint16Array : Uint32Array; if (b.byteOffset % A.BYTES_PER_ELEMENT) b = b.slice(); return new A(b.buffer, b.byteOffset, b.byteLength / A.BYTES_PER_ELEMENT | 0); }
+  keep(r, level, z, box, l, t) { const k = level + ':' + z, [w, h] = Gpu.dims(r, level), row = Math.ceil(w / r.f.bw) * r.f.b, m = (r.copy ||= new Map()).get(k) || new Uint8Array(row * Math.ceil(h / r.f.bh)); r.copy.set(k, m); if (!box.x && l.row === row) { m.set(t, box.y / r.f.bh * row); return; } for (let y = 0; y < l.by; y++) m.set(t.subarray(y * l.row, (y + 1) * l.row), (box.y / r.f.bh + y) * row + box.x / r.f.bw * r.f.b); }       // WebGL cannot read compressed textures back
   // -> the bytes of box, rows without gaps
   read(r, level, box) {
     this.plain(r);
@@ -236,7 +258,7 @@ class Gpu {
     for (let z = 0; z < box.d; z++) {
       const at = z * row * by; if (f.z) { const m = r.copy && r.copy.get(level + ':' + (box.z + z)), full = Math.ceil(Gpu.dims(r, level)[0] / f.bw) * f.b; if (m) for (let k = 0; k < by; k++) out.set(m.subarray((y / f.bh + k) * full + x / f.bw * f.b).subarray(0, row), at + k * row); continue; }
       if (f.k === 'd') { out.set(this.readDepth(r, level, box.z + z, x, y, w, h), at); continue; }
-      this.target({ c: [{ r, level, z: box.z + z }], z: null }, true); gl.readBuffer(gl.COLOR_ATTACHMENT0); const o = out.subarray(at, at + row * by);
+      this.target({ c: [{ r, level, z: box.z + z }], z: null }); gl.readBuffer(gl.COLOR_ATTACHMENT0); const o = out.subarray(at, at + row * by);
       if (f.f === gl.RGBA && (f.t === gl.UNSIGNED_BYTE || f.t === gl.UNSIGNED_INT_2_10_10_10_REV) || f.t === gl.FLOAT && f.b === 16) { gl.readPixels(x, y, w, h, f.f, f.t, this.typed(f.t, o)); continue; }
       const n = f.f === gl.RED || f.f === gl.RED_INTEGER ? 1 : f.f === gl.RG || f.f === gl.RG_INTEGER ? 2 : f.f === gl.RGB ? 3 : 4;
       if (f.k !== 'f') { const t = f.k === 'u' ? new Uint32Array(w * h * 4) : new Int32Array(w * h * 4), d = this.typed(f.t, o); gl.readPixels(x, y, w, h, gl.RGBA_INTEGER, f.k === 'u' ? gl.UNSIGNED_INT : gl.INT, t); for (let i = 0; i < w * h; i++) for (let c = 0; c < n; c++) d[i * n + c] = t[i * 4 + c]; continue; }
@@ -263,13 +285,19 @@ class Gpu {
   touch(r, a, b) { r.ver++; for (const k in r.gl) { const g = r.gl[k]; g.lo = Math.min(g.lo, a); g.hi = Math.max(g.hi, Math.min(b, r.w)); } }
   buffer(r, kind) {
     const gl = this.gl, t = kind === 'i' ? gl.ELEMENT_ARRAY_BUFFER : gl.COPY_WRITE_BUFFER; let g = r.gl[kind];
-    const all = () => { gl.bindBuffer(t, g.b); if (kind === 'u') { gl.bufferData(t, Gpu.padded(r.w), gl.DYNAMIC_DRAW); gl.bufferSubData(t, 0, r.data); } else gl.bufferData(t, r.data, gl.DYNAMIC_DRAW); };
-    if (!g) { g = r.gl[kind] = { b: gl.createBuffer(), lo: Infinity, hi: 0 }; all(); return g.b; }
-    if (g.lo < g.hi) { gl.bindBuffer(t, g.b); if (g.lo === 0 && g.hi === r.w) all(); else gl.bufferSubData(t, g.lo, r.data, g.lo, g.hi - g.lo); g.lo = Infinity; g.hi = 0; } return g.b;
+    if (g && g.lo >= g.hi) return g.b;
+    if (!g) g = r.gl[kind] = { b: gl.createBuffer(), lo: 0, hi: r.w };
+    gl.bindBuffer(t, g.b);
+    if (g.lo || g.hi !== r.w) gl.bufferSubData(t, g.lo, r.data, g.lo, g.hi - g.lo);
+    else if (kind === 'u') { gl.bufferData(t, Gpu.padded(r.w), gl.DYNAMIC_DRAW); gl.bufferSubData(t, 0, r.data); }
+    else gl.bufferData(t, r.data, gl.DYNAMIC_DRAW);
+    g.lo = Infinity; g.hi = 0; return g.b;
   }
   // ------------------------------------------------------------ targets
   // at: { c: [{ r, level, z }...], z: { r, level, z } }
-  target(at, only) {
+  target(at) {
+    // Frame descriptors are immutable for the lifetime of a framebuffer binding.
+    if (this.now.fbo && this.now.fbo.at === at) return this.now.fbo;
     const gl = this.gl, k = at.c.map(c => c ? `${c.r.id}.${c.level}.${c.z}` : '-').join() + '/' + (at.z ? `${at.z.r.id}.${at.z.level}.${at.z.z}` : '') + (at.ms ? 'm' : ''); let f = this.fbos.get(k);
     if (!f) {
       f = { o: gl.createFramebuffer(), on: [...at.c, at.z].filter(Boolean).map(c => c.r), db: '' }; this.fbos.set(k, f); gl.bindFramebuffer(gl.FRAMEBUFFER, f.o); this.now.fbo = f;
@@ -277,9 +305,10 @@ class Gpu {
       at.c.forEach((c, i) => c && att(gl.COLOR_ATTACHMENT0 + i, c)); if (at.z) att(at.z.r.f.st ? gl.DEPTH_STENCIL_ATTACHMENT : gl.DEPTH_ATTACHMENT, at.z);
       const s = gl.checkFramebufferStatus(gl.FRAMEBUFFER); f.ok = s === gl.FRAMEBUFFER_COMPLETE; if (!f.ok) this.warn('framebuffer ' + s.toString(16), f.on.map(r => r.format)); if (this.fbos.size > 400) { const [o, v] = this.fbos.entries().next().value; if (v !== f) { gl.deleteFramebuffer(v.o); this.fbos.delete(o); } }
     }
+    f.at = at;
     if (this.now.fbo !== f) { gl.bindFramebuffer(gl.FRAMEBUFFER, f.o); this.now.fbo = f; } return f;
   }
-  drawBuffers(f, bits, n) { const k = bits + ':' + n; if (f.db === k) return; f.db = k; const gl = this.gl, l = []; for (let i = 0; i < Math.max(1, n); i++) l.push(bits >> i & 1 ? gl.COLOR_ATTACHMENT0 + i : gl.NONE); gl.drawBuffers(l); }
+  drawBuffers(f, bits, n) { if (f.db === bits && f.count === n) return; f.db = bits; f.count = n; const gl = this.gl, l = []; for (let i = 0; i < Math.max(1, n); i++) l.push(bits >> i & 1 ? gl.COLOR_ATTACHMENT0 + i : gl.NONE); gl.drawBuffers(l); }
   scratch(name, ifmt, w, h) {          // a picture for our own use, at least this large
     const gl = this.gl, k = name + ifmt, o = (this.own ||= new Map()).get(k); if (o && o.w >= w && o.h >= h) return o; if (o) { gl.deleteTexture(o.tex); gl.deleteFramebuffer(o.fbo); }
     const n = { w: Math.max(w, o ? o.w : 256), h: Math.max(h, o ? o.h : 256), tex: gl.createTexture(), fbo: gl.createFramebuffer() }; this.bind(0, gl.TEXTURE_2D, n.tex); gl.texStorage2D(gl.TEXTURE_2D, 1, ifmt, n.w, n.h); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); const d = ifmt === gl.DEPTH24_STENCIL8 || ifmt === gl.DEPTH_COMPONENT16 || ifmt === gl.DEPTH_COMPONENT32F || ifmt === gl.DEPTH32F_STENCIL8;
@@ -297,7 +326,17 @@ class Gpu {
     if (!p) { p = this.build('#version 300 es\nout vec2 v; void main() { v = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.; gl_Position = vec4(v * 2. - 1., 0., 1.); }', `#version 300 es\nprecision highp float; precision highp int; uniform highp ${kind}sampler2D s; uniform vec4 u, r; in vec2 v; ${TGSI_HELP}\n${out === 'depth' ? '' : `out ${out} o;`} void main() { ${out === 'depth' ? 'gl_FragDepth' : 'o'} = ${expr}; }`); p.u = gl.getUniformLocation(p.o, 'u'); p.r = gl.getUniformLocation(p.o, 'r'); this.quads.set(k, p); }
     if (fbo !== undefined) { gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); this.now.fbo = undefined; } gl.useProgram(p.o); this.now.prog = null; gl.uniform4fv(p.u, u); gl.uniform4f(p.r, x, y, w, h); this.bind(0, gl.TEXTURE_2D, tex); gl.bindSampler(0, this.sampler({ nearest })); this.now.samp[0] = null;
     gl.viewport(x, y, w, h); this.now.vp = ''; if (scissor) { this.cap(gl.SCISSOR_TEST, true); gl.scissor(...scissor); this.now.sc = ''; } else this.cap(gl.SCISSOR_TEST, false); for (const c of [gl.DEPTH_TEST, gl.STENCIL_TEST, gl.CULL_FACE, gl.RASTERIZER_DISCARD]) this.cap(c, false); this.cap(gl.BLEND, !!blend); if (blend) { gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.blendEquation(gl.FUNC_ADD); } this.now.blend = null; gl.colorMask(true, true, true, true); this.now.mask = null; if (out === 'depth') { this.cap(gl.DEPTH_TEST, true); gl.depthFunc(gl.ALWAYS); gl.depthMask(true); this.now.dsa = null; }
-    if (this.attrs) { for (let i = 0; i < 16; i++) if (this.attrs >> i & 1) gl.disableVertexAttribArray(i); this.attrs = 0; this.now.attr = []; } gl.drawArrays(gl.TRIANGLES, 0, 3);
+    // A presentation or copy pass must fill the quad even after a wireframe draw.
+    if (this.pmode && this.now.pm !== this.pmode.FILL_WEBGL) {
+      this.pmode.polygonModeWEBGL(gl.FRONT_AND_BACK, this.pmode.FILL_WEBGL);
+      this.now.pm = this.pmode.FILL_WEBGL;
+    }
+    this.cap(gl.SAMPLE_ALPHA_TO_COVERAGE, false);
+    this.cap(gl.POLYGON_OFFSET_FILL, false);
+    // The quad uses gl_VertexID. Keep the guest's vertex bindings intact.
+    if (this.attrs) gl.bindVertexArray(null);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (this.attrs) gl.bindVertexArray(this.vao);
   }
   sampler(o) { const gl = this.gl, k = o.nearest ? 'n' : 'l'; let s = this.samplers.get(k); if (!s) { s = gl.createSampler(); this.samplers.set(k, s); const m = o.nearest ? gl.NEAREST : gl.LINEAR; gl.samplerParameteri(s, gl.TEXTURE_MIN_FILTER, o.nearest ? gl.NEAREST_MIPMAP_NEAREST : gl.LINEAR_MIPMAP_NEAREST); gl.samplerParameteri(s, gl.TEXTURE_MAG_FILTER, m); for (const w of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.samplerParameteri(s, w, gl.CLAMP_TO_EDGE); } return s; }
   cap(c, on) { const m = this.now.cap; if (m.get(c) === on) return; m.set(c, on); if (on) this.gl.enable(c); else this.gl.disable(c); }
@@ -308,7 +347,7 @@ class Gpu {
   // ------------------------------------------------------------ pictures for the page
   picture(id, opaque) {                // -> ImageBitmap of level 0
     const r = this.res.get(id), gl = this.gl; if (!r || !r.tex) return null; this.plain(r); if (this.canvas.width !== r.w || this.canvas.height !== r.h) { this.canvas.width = r.w; this.canvas.height = r.h; }
-    const s = opaque ? r.f.s.slice(0, 3) + '1' : r.f.s, e = [...s].map(c => c === '1' ? '1.' : c === '0' ? '0.' : 't.' + c).join(', '); this.quad(`pick(texelFetch(s, ivec2(gl_FragCoord.x, u.y - gl_FragCoord.y), 0), ivec4(${[...s].map(c => 'xyzw01'.indexOf(c))}))`, this.flat(r, 0, 0), { fbo: null, w: r.w, h: r.h, u: [0, r.h, 0, 0], nearest: true });
+    const s = opaque ? r.f.s.slice(0, 3) + '1' : r.f.s; this.quad(`pick(texelFetch(s, ivec2(gl_FragCoord.x, u.y - gl_FragCoord.y), 0), ivec4(${[...s].map(c => 'xyzw01'.indexOf(c))}))`, this.flat(r, 0, 0), { fbo: null, w: r.w, h: r.h, u: [0, r.h, 0, 0], nearest: true });
     const b = this.canvas.transferToImageBitmap(); this.pace(); return b;
   }
 }
