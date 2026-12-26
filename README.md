@@ -5,7 +5,7 @@ WebAssembly. It runs ordinary x86_64 programs, for the terminal, Wayland, X11, W
 desktop made of HTML. No server, no installation, works from `file://`.
 
 **Try it: <https://metecode67.github.io/vesper-linux/>.** The page starts downloading immediately. The desktop starts after about 15 MB,
-and the rest of the 233 MB loads in the background and stays in the browser.
+and the rest of the 233 MB loads in the background. The browser caches it when storage space permits.
 
 New installations use the public Wisp relay at `wss://wisp.mercurywork.shop/`. Its operator can see destinations and unencrypted traffic.
 To turn it off, clear *Settings > Network > Relay*. You can also [run your own relay](#a-real-network).
@@ -178,11 +178,13 @@ from `https://` needs a `wss://` address for another computer, so put a TLS prox
 
 ## Building
 
-    git clone --single-branch https://github.com/metecode67/vesper-linux
+    git clone --single-branch --filter=blob:none --sparse https://github.com/metecode67/vesper-linux
     cd vesper-linux
+    git sparse-checkout set distro kernel tests tools web
     ./build.sh
 
-(`--single-branch` leaves out the 233 MB of the website.) This downloads what is not written here, builds and writes `vesper.html`. It needs Linux on x86_64, about 9 GB of disk and:
+This checkout skips the 233 MB of published machine files. The build fetches dependencies and writes `vesper.html`.
+It needs Linux on x86_64, about 9 GB of disk and the following tools.
 clang, lld and llvm 18, g++, make, flex, bison, bc, cmake, ninja, python3, perl, dpkg, ar, curl, xz, patch, openssl and Node.js 24. Wine makes its
 C: drive and Java its image in a chroot, so run it as root or where user namespaces are allowed. `WINE=0` leaves Wine out,
 `JAVA=0` leaves Java out: `WINE=0 JAVA=0 ./build.sh`. `MINECRAFT=0` leaves out the libraries for it.
@@ -195,7 +197,7 @@ checksums in their lists, Alpine's list by its signature; so two builds some wee
 | `tools/kernel.sh`, `tools/kernel.sh emu` | rebuild the kernel, or only the emulator |
 | `distro/build.sh` | rebuild the file system (`ZL=3` for a quick one) |
 | `node tools/mkhtml.js OUT.html` | pack the page (`FAST=1` for a quick one) |
-| `SITE=1 node tools/mkhtml.js DIR` | the page for a web server, with the system in files next to it; the branch `gh-pages` holds this |
+| `SITE=1 node tools/mkhtml.js build/site` | pack the web version with its machine files for [GitHub Pages](#github-pages) |
 | `./run.sh -m 1024 -i build/initrd.cpio -d build/root.sqfs -a vesper.ram --net 1 --in 'uname -a\npoweroff -f'` | boot in Node |
 | `node tests/desktop.js vesper.html` or a URL | the desktop, the file manager, and Wayland, X11, Windows and Java programs in Chromium; with `OLD=1` as on a processor without SIMD |
 | `node tests/browser.js vesper.html STEP...` | drive the page in Chromium |
@@ -222,6 +224,14 @@ The tests in Chromium need Playwright.
 
     kernel/   arch/wasm and the patch          web/      the page and the hardware
     distro/   packages, files, own programs    tools/    linker, packers, fetchers
+
+## GitHub Pages
+
+GitHub Pages serves the root of `main`. After building, run `SITE=1 node tools/mkhtml.js build/site` into a fresh
+directory. Test it with `python3 -m http.server 8000 -d build/site` and open <http://localhost:8000/>.
+Publish `index.html` and its matching `machine/` files together at the root of `main` and mirror them on `gh-pages`.
+For a sparse checkout, run `git sparse-checkout add machine` before updating the files.
+Keep `.nojekyll` on `gh-pages` only. On `main`, `_config.yml` keeps the sources out of the published site.
 
 ## Where the rest comes from
 
