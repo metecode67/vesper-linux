@@ -14,6 +14,13 @@ const { chromium } = require('playwright'), path = require('path');
   check('public Wisp relay by default', await js(() => vesper.cfg.wisp === 'wss://wisp.mercurywork.shop/'));
   { const l = await js(() => vesper.late); check('with the first pieces of the image', !l.length, `distro/start.list lacks something: ${l}`); }
 
+  const mem = parseInt((await sh("awk '/^MemTotal:/ {print $2}' /proc/meminfo")).trim(), 10);
+  check('4 GB memory with space for the kernel', mem > 3900 * 1024 && mem < 4096 * 1024, mem);
+  check('10 GB initial filesystem', await until(async () => {
+    const space = await vesper.fs.call('space', '/');
+    return Math.ceil(Number(space.text.split(' ')[1]) / 2 ** 30) === 10;
+  }));
+
   // ---- files
   const item = n => p.locator('.filewin .fileview:not([hidden]) .item', { hasText: n }).first(), names = () => js(() => [...document.querySelectorAll('.filewin .fileview:not([hidden]) .item .n')].map(x => x.textContent).join()), dialog = async (v, b) => { if (v !== null) await p.locator('.dialog input[type=text]').first().fill(v); await p.locator('.dialog .btn', { hasText: b }).click(); };
   const shows = s => until(s => [...document.querySelectorAll('.filewin .fileview:not([hidden]) .item .n')].map(x => x.textContent).join() === s, s, 8000);

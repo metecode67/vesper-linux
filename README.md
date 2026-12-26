@@ -44,7 +44,7 @@ site makes one, or `./build.sh`, the first time in about 25 minutes, see [Buildi
   as they are: `chmod +x` and go.
 - **A system monitor** with graphs of processor, memory and network, to end programs that went wrong. Notifications of programs
   (D-Bus, `notify-send`). DOOM with sound, and a framebuffer demo.
-- **Memory and disk grow by themselves** when programs need more, if you leave that to Vesper (*Settings > Machine*); otherwise there is a slider for each.
+- **4 GB of memory and a 10 GB disk by default.** Vesper uses memory on demand and grows the disk as needed. You can set both sizes manually in *Settings > Machine*.
 - Your changes are kept in the browser: about two seconds after a program wrote them, at once with `sync`, and when you leave
   the tab. *Save as HTML* writes a copy of the page with your machine inside, with the programs that are open if you want.
 
@@ -100,7 +100,7 @@ The relay can be public or run on your computer. Encrypted connections stay encr
 `webd` in the machine loads what it shows with libcurl, keeps the cookies and checks what a site may read from another, and the page shows it in a
 frame without any rights of its own (`web/browser.js`, `distro/src/webd.c`).
 
-**Memory on demand:** the kernel knows of 3 GB from the start but gives out 512 MB, and more when what programs use leaves too little
+**Memory on demand** reserves up to 4 GB. One 4 KiB page at the top stays outside the 32-bit boot size field. The kernel initially releases 512 MB to its allocator and adds more as programs need it
 (`arch/wasm/mm/grow.c`). What it has not given out was never touched, so the browser has no memory behind it. The disk grows while it is mounted.
 
 **AppImages** are a small program with a file system behind it. `binfmt_misc` hands them to `appimage`, and the kernel mounts that file system where it is,
@@ -153,7 +153,7 @@ Sounds may not be read by web pages: they come from the `assets` folder of your 
 - **Windows programs:** no .NET, no video codecs. What does not run under Wine elsewhere does not run here either.
   Wine writes its registry to disk every 30 seconds; `wineserver -k` ends it and saves at once.
 - One processor, no AVX, no 32-bit *Linux* programs, no kernel modules, no KVM.
-- Memory up to 3 GB, disk up to 64 GB, by themselves or with a slider in *Settings > Machine*. The browser may
+- Automatic mode tries 4 GB of memory, stepping down by 512 MB if allocation fails. Storage starts at 10 GB and can grow to 64 GB. The browser may
   allow the page less than that: Firefox gives a site a tenth of the disk, or half of it if you agree when it asks. *Settings > Save and load > Wipe all storage* removes everything Vesper keeps in the browser.
 
 ## A real network

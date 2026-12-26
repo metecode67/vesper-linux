@@ -28,10 +28,10 @@ let cfg = { ...defaults };
 try { cfg = { ...defaults, ...JSON.parse(localStorage.getItem('vesper') || '{}') }; } catch {}
 if (cfg.look < 4) { cfg.look = 4; cfg.theme = 'light'; if (cfg.wall === 'dusk') cfg.wall = 'blue'; }        // the desktop of version 4: once, then it is up to the settings
 const saveCfg = () => { try { localStorage.setItem('vesper', JSON.stringify(cfg)); } catch {} };
-const autoMB = navigator.deviceMemory && navigator.deviceMemory < 4 ? 512 : 1024, memoryMB = () => cfg.memory || autoMB;
 // Automatic: the machine may have up to MOSTMB, but takes them bit by bit (kernel/arch/wasm/mm/grow.c), and its disk grows when it fills up
-const MOSTMB = !navigator.deviceMemory || navigator.deviceMemory >= 8 ? 3072 : navigator.deviceMemory >= 4 ? 2048 : 1024, STARTMB = 512, automatic = () => cfg.auto ?? !cfg.memory;
-const GIB = 2 ** 30, MAXDISK = 64;        // the device always has that many GB; the file system on it has the size that was asked for
+const MOSTMB = 4096, STARTMB = 512, automatic = () => cfg.auto ?? !cfg.memory;
+const memoryMB = () => cfg.memory || MOSTMB;
+const GIB = 2 ** 30, DEFAULT_DISK_GB = 10, MAXDISK = 64;        // the device always has that many GB; the file system on it has the size that was asked for
 const gb = m => m < 1024 ? m + ' MB' : (m / 1024).toFixed(m % 1024 ? 2 : 0).replace(/0$/, '') + ' GB';
 
 const save = (name, parts, type = 'application/octet-stream') => { const a = el('a', { href: URL.createObjectURL(new Blob(parts, { type })), download: name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); return true; };

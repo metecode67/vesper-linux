@@ -80,7 +80,10 @@ const remote = {
           if (!['DataCloneError', 'UnknownError', 'AbortError', 'DataError'].includes(e?.name)) throw e;
           const bytes = await f.blob.arrayBuffer();
           await systemDB(o => o.put(bytes, f.name));
-        } catch { this.unkept = true; }
+        } catch (err) {
+          if (!this.unkept) console.warn('Vesper could not cache', f.name, e?.name, err?.name);
+          this.unkept = true;
+        }
       }
       return f;
     });
