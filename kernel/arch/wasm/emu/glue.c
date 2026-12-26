@@ -48,6 +48,16 @@ static int __init jit_setup(char *s)
 }
 __setup("jit=", jit_setup);
 
+/* jitnames: translated code carries the address that it was made of, for the browser's profiler */
+static int __init jitnames_setup(char *s)
+{
+	extern unsigned int x86_jit_names;
+
+	x86_jit_names = 1;
+	return 1;
+}
+__setup("jitnames", jitnames_setup);
+
 /* codepages=N: remember the code of that many pages, see x86_max_code_pages */
 static int __init codepages_setup(char *s)
 {
