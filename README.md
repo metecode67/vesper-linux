@@ -85,8 +85,15 @@ asks `filesd` in the machine through `/dev/hostfiles`. Their protocols are descr
 `arch/wasm/drivers/gpu.c` as the bus), and Mesa speaks to it with its driver for virtual machines, virgl. The card is `web/gpu.js`: it carries
 out Mesa's command stream with WebGL 2 and translates its shaders from TGSI to GLSL (`web/tgsi.js`). Pictures go from there to the windows
 without a copy. When a program updates a buffer, the renderer tracks the changed byte range so it can upload just the
-affected texels and repack only the affected vertices. Direct3D is Wine's translation to OpenGL. `tests/gl` draws some 300 small pictures and compares them with those
+affected texels and repack only the affected vertices. Consecutive draws with the same state share setup work. The renderer joins
+adjacent lists of complete triangles, lines or points and can send separate ranges to WebGL together with `WEBGL_multi_draw`.
+It keeps the original boundaries for strips and fans. Direct3D is Wine's translation to OpenGL. `tests/gl` draws some 300 small pictures and compares them with those
 of Mesa on a real processor.
+
+**Checking game performance.** Hover over the load meter or click it and look under *Processor* in System Monitor.
+The FPS counter measures frames sent to the busiest WebGL window each second. The browser can display fewer frames,
+and another active window can take the lead. *Software 3D* means WebGL 2 is off or unavailable.
+To compare game settings, use the same scene and window size. If reducing the resolution helps, try a smaller game window.
 
 **Saving the running machine** means copying its memory, but the WebAssembly stacks of its tasks cannot be copied. So the kernel's own freezer
 first brings every program to the way back to user mode, and its threads into their main loops, where they can start again on an
@@ -209,6 +216,7 @@ checksums in their lists, Alpine's list by its signature; so two builds some wee
 | `node tests/gl/run.js vesper.html` | OpenGL on the page's graphics card, compared with Mesa on a real processor |
 | `node tests/graphics.js` | check WebGL commands, texture uploads, vertex formats and framebuffer updates without a browser |
 | `node tests/graphics.js --bench [path/to/web]` | measure CPU time for draw preparation and screen updates with simulated WebGL calls |
+| `node tests/frames.js [path/to/web]` | render 960 moving blocks at 640×360 in Chromium with Playwright. Reports offscreen FPS, frame times and a pixel checksum. Excludes guest execution and display refresh. Set `HEADED=1` for a visible browser |
 | `node tests/loader.js` | check startup with slow storage, limited quota, cached files and servers with or without range support |
 | `node tests/runtime.js` | check the HTML encoding, disk reads and writes, and network packets without a build |
 | `node --expose-gc tests/perf.js [path/to/web]` | local timings for decoding, disk I/O, directory dates, software search and HTTP uploads, without a build |

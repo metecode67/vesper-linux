@@ -33,7 +33,7 @@ function scene(record = true) {
   objects.forEach((o, i) => sub.objs.set(o.id = i + 1, o));
   Object.assign(s, { fb: { c: [1], z: 0 }, sh: [2, 3], rs: 4, dsa: 5, blend: 6, ve: 7, vb: [{ r: 2, stride: 16, off: 0 }],
     vp: [64,64,.5,64,64,.5], sc: [0,0,128,128] });
-  s.cb[1][0] = { r: 3, off: 0, n: 16 }; s.cb[1].ver = 1;
+  s.cb[1][0] = { r: 3, off: 0, n: 16 };
   const w = new Uint32Array(24); w.set([0, 3, 4, 0, 1]);
   g.w = w; g.f = new Float32Array(w.buffer);
   return { g, gl, sub, s, calls, w, draw: () => g.draw(sub, 0, 12),
@@ -56,6 +56,9 @@ function bench() {
   }
   const { g, sub, draw } = scene(false);
   time('20,000 repeated draws', () => { for (let i = 0; i < 20000; i++) draw(); });
+  const blocks = { c: [[],[]], blocks: [{ g: 0, b: 0, n: 16 }, { g: 1, b: 0, n: 16 }] };
+  sub.st.cb[0][0] = { d: new Float32Array(4) };
+  time('20,000 repeated uniform block bindings', () => { for (let i = 0; i < 20000; i++) g.constants(sub, blocks); });
   const r = g.res.get(2);
   time('10,000 changing vertex buffers', () => { for (let i = 0; i < 10000; i++) { g.touch(r, 0, 16); draw(); } });
   g.create(4, { target: 0, w: 65536 }); sub.st.ib = { r: 4, off: 0, size: 2 };
@@ -81,6 +84,140 @@ function bench() {
 if (process.argv[2] === '--bench') bench();
 else {
   const { test } = require('node:test');
+  const direct = (first, count, mode = 4, indexed = 0, instances = 1, bias = 0, base = 0, restart = 0) =>
+    [12 << 16 | 8, first,count,mode,indexed,instances,bias,base,restart,0,0,0,0];
+  function stream() {
+    const s = scene();
+    s.g.create(2, { target: 0, w: 16 * 1024 });
+    s.send = (...cmds) => s.g.submit(1, Uint32Array.from(cmds.flat()));
+    return s;
+  }
+  test('consecutive complete primitives join until a state change or the batch limit', () => {
+    const { g, trace, send } = stream(), target = g.res.get(1), ver = target.ver;
+    send(direct(0,3), direct(3,6), [3 << 16 | 15, 0,0, 40 << 16 | 64], direct(9,3), direct(12,3));
+    assert.deepEqual(trace('drawArrays'), [[4,0,9],[4,9,6]]);
+    assert.deepEqual(trace('scissor').at(-1), [0,0,64,40]);
+    assert.equal(target.ver, ver + 4);
+    send(...Array.from({ length: 257 }, (_, i) => direct(i*3,3)));
+    assert.deepEqual(trace('drawArrays').slice(-2), [[4,0,768],[4,768,3]]);
+    assert.equal(g.draws, 261);
+  });
+  test('strips, partial primitives and instancing keep their draw boundaries without multi-draw', () => {
+    const { g, trace, send } = stream();
+    send(direct(0,4,5), direct(4,4,5), direct(8,4), direct(12,5), direct(17,3,4,0,2),
+      direct(20,3,4,0,1,0,1), direct(23,3), direct(26,3,4,0,1,0,0,1));
+    assert.deepEqual(trace('drawArrays'), [[5,0,4],[5,4,4],[4,8,4],[4,12,5],[4,23,3],[4,26,3]]);
+    assert.deepEqual(trace('drawArraysInstanced'), [[4,17,3,2],[4,20,3,1]]);
+    assert.equal(g.draws, 8);
+  });
+  test('multi-draw preserves separate starts and consumes only compatible index offsets', () => {
+    const { g, gl, s, send, trace } = stream(), batches = [];
+    g.multi = {
+      multiDrawArraysWEBGL(mode, first, a, count, b, n) {
+        batches.push([mode, [...first.slice(a,a+n)], [...count.slice(b,b+n)]]);
+      },
+      multiDrawElementsWEBGL(mode, count, a, type, off, b, n) {
+        batches.push([mode, [...count.slice(a,a+n)], type, [...off.slice(b,b+n)]]);
+      },
+    };
+    g.create(4, { target: 0, w: 64 });
+    s.ib = { r: 4, size: 2, off: 0 };
+    const indices = off => [3 << 16 | 11,4,2,off];
+    send(direct(8,3), direct(0,6), direct(0,3,4,1), indices(6), direct(0,6,4,1));
+    assert.equal(s.ib.off, 6);
+    send(direct(0,3,4,1), indices(18), direct(0,3,4,1), indices(24), direct(0,3,4,1,1,1));
+    assert.deepEqual(batches, [[4,[8,0],[3,6]], [4,[3,6],gl.UNSIGNED_SHORT,[0,6]], [4,[3,3],gl.UNSIGNED_SHORT,[6,18]]]);
+    assert.deepEqual(trace('drawElements'), [[4,3,gl.UNSIGNED_SHORT,24]]);
+    assert.equal(s.ib.off, 24);
+    assert.equal(g.draws, 7);
+  });
+  test('texture feedback takes a snapshot before each draw and debug mode checks each draw', () => {
+    const { g, gl, s, sub, send, trace } = stream();
+    let snapshots = 0, checks = 0;
+    sub.objs.set(8, { res: 1 }); s.views[1][0] = 8;
+    g.reflect = () => snapshots++;
+    send(direct(0,3), direct(3,3));
+    assert.equal(snapshots, 2);
+    s.views[1] = []; g.debug = true; gl.getError = () => { checks++; return 0; };
+    send(direct(0,3), direct(3,3));
+    assert.equal(checks, 2);
+    assert.equal(trace('drawArrays').length, 4);
+  });
+  test('contiguous command pages share guest memory and fragmented submissions reuse aligned storage', () => {
+    const { g } = scene();
+    g.u8.set(Uint8Array.from({ length: 64 }, (_,i) => i));
+    const view = g.gather([0,12,12,8], 4);
+    assert.equal(view.buffer, g.u8.buffer);
+    assert.equal(view.byteOffset, 4);
+    assert.equal(view.length, 16);
+    const split = g.gather([0,8,16,4], 4);
+    assert.deepEqual([...split], [4,5,6,7,16,17,18,19]);
+    assert.notEqual(split.buffer, view.buffer);
+    const unaligned = g.gather([5,4], 0);
+    assert.equal(unaligned.buffer, split.buffer);
+    assert.deepEqual([...unaligned], [5,6,7,8]);
+    assert.throws(() => g.gather([0,4,62,4], 0), /descriptor/);
+    g.u32.set([0x207,0,0,0,1,0,8,0]);
+    assert.throws(() => g.command([0,32,48,4], []), /command size/);
+    g.u32[6] = 4;
+    g.submit = (id, words) => assert.deepEqual([id,...words], [1,g.u32[12]]);
+    g.command([0,32,48,4], []);
+  });
+  test('FPS counts transfers to the busiest WebGL window over the actual sample interval', () => {
+    const code = source('worker'), part = code.slice(code.indexOf('const pics ='), code.indexOf('// ---- the screen'));
+    const { pics, win, frameRate } = Function('m', part + '\nreturn {pics,win,frameRate};')({ gpu: { picture: id => id } });
+    const canvas = { getContext: () => ({ transferFromImageBitmap() {} }) };
+    pics.set(1, { c: canvas }); pics.set(2, { c: canvas }); pics.set(3, {});
+    for (let i = 0; i < 30; i++) win.res(1, 1);
+    for (let i = 0; i < 50; i++) win.res(2, 2);
+    win.res(2, null); win.res(3, 3);
+    assert.equal(frameRate(500), 100);
+    assert.equal(frameRate(1000), 0);
+    win.res(1, 1); frameRate(0);
+    assert.equal(frameRate(1000), 0);
+  });
+  test('changing one constant slot leaves other shader uniforms in place', () => {
+    const { send, trace } = stream();
+    send(direct(0,3), [6 << 16 | 12, 1,1, 0,0,0,0], direct(3,3));
+    assert.equal(trace('uniform4fv').length, 1);
+    send([6 << 16 | 12, 1,0, 0,0,0,0], direct(6,3));
+    assert.equal(trace('uniform4fv').length, 2);
+  });
+  test('uniform blocks cache empty, inline and ranged bindings and rebind on replacement', () => {
+    const { g, sub, s, trace } = scene(), cb = s.cb[0];
+    const x = { g: 0, b: 0, n: 16 }, p = { c: [[],[]], blocks: [x] };
+    const bind = () => { g.constants(sub, p); g.constants(sub, p); };
+    bind();
+    cb[0] = { d: new Float32Array(4) }; bind();
+    x.n = 32; bind();
+    assert.equal(trace('bindBufferBase').length, 2);
+    assert.equal(g.ring.length, 1);
+    g.create(4, { target: 0, w: 512 });
+    cb[0] = { r: 4, off: 0, n: 32 }; bind();
+    cb[0] = { r: 4, off: 256, n: 32 }; bind();
+    x.n = 16; bind();
+    g.touch(g.res.get(4), 256, 272); bind();
+    g.create(4, { target: 0, w: 512 }); bind();
+    assert.deepEqual(trace('bindBufferRange').map(a => a.slice(3)), [[0,32],[256,32],[256,16],[256,16]]);
+    cb[0] = { r: 4, off: 4, n: 16 }; bind();
+    g.touch(g.res.get(4), 4, 20); bind();
+    assert.equal(trace('bindBufferBase').length, 4);
+    g.rebuild(); bind();
+    assert.equal(trace('bindBufferBase').length, 5);
+  });
+  test('recycling streaming uniforms keeps every active slot intact', () => {
+    const { g, sub, s } = scene(), cb = s.cb[0];
+    const p = { c: [[],[]], blocks: [0,1].map(b => ({ g: 0, b, n: 16 })) };
+    cb[0] = { d: new Float32Array(4) };
+    for (let i = 0; i < 1024; i++) {
+      cb[1] = { d: Float32Array.of(i,0,0,0) };
+      g.constants(sub, p);
+      assert.ok(cb[0].gl.b);
+      assert.notEqual(cb[0].gl.b, cb[1].gl.b);
+      assert.deepEqual(g.now.ub.map(x => x.b), [cb[0].gl.b,cb[1].gl.b]);
+    }
+    assert.equal(g.ring.length, 256);
+  });
   test('repeated draws reuse uniforms and vertex bindings, changes and clears restore them', () => {
     const { g, s, sub, draw, trace } = scene();
     draw(); draw();
