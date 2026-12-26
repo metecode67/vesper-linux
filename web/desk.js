@@ -308,7 +308,7 @@ function popup(items, x, y, depth = 0, opts = {}) {
     e.preventDefault(); e.stopPropagation();
   });
   $('#layer').append(m); openMenus.push(m);
-  if (over) m.style.minWidth = over.offsetWidth + 'px';
+  if (over) { m.style.minWidth = over.offsetWidth + 'px'; m.style.minHeight = over.offsetHeight + 'px'; }
   const w = m.offsetWidth, h = m.offsetHeight; if (over) { x = over.offsetLeft; y = Math.max(6, over.offsetTop + over.offsetHeight - h); }
   if (x + w > innerWidth - 6) x = opts.left !== undefined ? opts.left - w : Math.max(6, opts.flip ? x - w : innerWidth - w - 6);
   if (y + h > innerHeight - 6) y = Math.max(6, opts.up !== undefined ? opts.up - h : innerHeight - h - 6);
