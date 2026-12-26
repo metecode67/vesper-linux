@@ -10,12 +10,29 @@ class RomDisk {
   }
   rw(wr, off, b) {
     if (wr) return false; const S = RomDisk.STEP, from = Math.floor(off / S), to = Math.floor((off + b.length - 1) / S);
+    // Almost all requests are a single page inside one cached piece.
+    if (from === to) {
+      const d = this.parts.get(from), at = off - from * S;
+      if (!d) return this.part(from).then(part => { b.set(part.subarray(at, at + b.length)); return true; });
+      if (from !== this.last) { this.parts.delete(from); this.parts.set(from, d); this.last = from; }
+      b.set(d.subarray(at, at + b.length)); return true;
+    }
     for (let i = from; i <= to; i++) if (!this.parts.has(i)) return Promise.all(Array.from({ length: to - from + 1 }, (_, k) => this.parts.get(from + k) || this.part(from + k))).then(l => { this.fill(l, from, off, b); return true; });
     const l = []; for (let i = from; i <= to; i++) { const d = this.parts.get(i); l.push(d); if (i !== this.last) { this.parts.delete(i); this.parts.set(i, d); } } this.last = to; this.fill(l, from, off, b); return true;
   }
   fill(l, from, off, b) { const S = RomDisk.STEP; for (let p = 0; p < b.length;) { const i = Math.floor((off + p) / S), o = off + p - i * S, s = l[i - from].subarray(o, o + b.length - p); b.set(s, p); p += s.length; } }
 }
-const isZero = (b, i, e) => { while (i < e && !b[i]) i++; return i >= e; };
+// Most writes are nonzero near the start. Scan long zero runs four bytes at a time.
+function isZero(b, i, e) {
+  if (e - i >= 64 && !b[i]) {
+    while (i < e && (b.byteOffset + i) % 4) if (b[i++]) return false;
+    const words = new Uint32Array(b.buffer, b.byteOffset + i, (e - i) >>> 2);
+    for (let j = 0; j < words.length; j++) if (words[j]) return false;
+    i += words.byteLength;
+  }
+  while (i < e) if (b[i++]) return false;
+  return true;
+}
 /*
  * The writable one.  Its blocks are in a BlockStore; here are the ones used last, and those that are not stored yet.  All that
  * was changed up to some moment goes into one transaction: what is stored is always a state the disk really was in, and the

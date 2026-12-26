@@ -176,7 +176,7 @@ class WebTab {
       if (this.run !== run || x.message === 'Stopped') return; this.busy(false, ''); if (!old) this.hist.splice(++this.h, 1e9, { url, title: '' }); this.win.typed(this, url); this.setTitle('');
       const mine = ['Open in your own browser', () => window.open(url, '_blank', 'noopener')], again = ['Try again', () => this.go(url, { old: true })], host = new URL(url).host;
       if (x.message === 'no relay' || !(cfg.wisp || cfg.relay) && !inside(new URL(url))) this.message(`${host} does not let web pages read it`, ['Vesper lives in a web page, and those may only read sites that allow it. A relay lifts that: a small program on your own computer.'], [['Set up a relay', () => openSettings('net')], again, mine]);
-      else this.message(`${host} cannot be reached`, [x.message + '.', ...(LOCAL.test(new URL(url).hostname) ? ['Does a server listen on that port in the machine?'] : cfg.wisp && !relayUp ? ['The relay does not answer. Is the program running?'] : [])], [again, ...(inside(new URL(url)) ? [] : [mine])]);
+      else this.message(`${host} cannot be reached`, [x.message + '.', ...(LOCAL.test(new URL(url).hostname) ? ['Does a server listen on that port in the machine?'] : cfg.wisp && !relayUp ? ['The relay is unavailable. Check Settings > Network.'] : [])], [again, ...(inside(new URL(url)) ? [] : [mine])]);
     }
   }
   back(n) { if (this.hist[this.h + n]) { this.h += n; this.go(this.url, { old: true }); } }

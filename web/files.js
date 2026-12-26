@@ -51,7 +51,17 @@ const kindOf = e => e.type === 'd' ? 'dir' : e.type !== '-' ? 'odd' : /\.so(\.[\
 const picOf = (e, path) => { const k = kindOf(e); return k === 'dir' ? pic('d' + (SPECIAL[path] || ''), () => folderIcon(SPECIAL[path])) : k === 'odd' ? pic('odd', () => sheetIcon(e.type === 'l' ? 'x' : 'chip')) : k === 'bin' ? pic('bin', () => sheetIcon('terminal', 'moss')) : k === 'data' ? pic('data', () => sheetIcon('', 'ash')) : pic(k, () => sheetIcon(TYPES[k][1], TYPES[k][2])); };
 const typeName = e => { const k = kindOf(e); return (e.link !== null ? (e.type === 'l' ? 'broken link' : 'link to ') : '') + (e.type === 'l' ? '' : k === 'dir' ? 'folder' : k === 'odd' ? ({ c: 'character device', b: 'block device', p: 'pipe', s: 'socket' })[e.type] : k === 'bin' ? 'program' : k === 'data' ? 'file' : TYPES[k][0]); };
 const rwx = m => [6, 3, 0].map(s => (m >> s & 4 ? 'r' : '-') + (m >> s & 2 ? 'w' : '-') + (m >> s & 1 ? 'x' : '-')).join('');
-const when = t => { const d = new Date(t), n = new Date(); return d.toDateString() === n.toDateString() ? 'Today ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' }) + (n - d < 3e10 ? ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''); };
+// One pair of formatters per list, with the same 'today' for every row.
+function fileDates() {
+  const now = new Date(), today = now.toDateString();
+  const date = new Intl.DateTimeFormat([], { year: 'numeric', month: 'short', day: 'numeric' });
+  const time = new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit' });
+  return t => {
+    const d = new Date(t);
+    if (isNaN(d)) return d.toString();
+    return d.toDateString() === today ? 'Today ' + time.format(d) : date.format(d) + (now - d < 3e10 ? ' ' + time.format(d) : '');
+  };
+}
 
 // small pictures of pictures
 const thumbs = new Map(), thumbQueue = []; let thumbing = 0;
@@ -61,11 +71,13 @@ function thumb(img, path, e) {
   if (e.size > 16 << 20 || !e.size) return;
   thumbQueue.push(async () => {
     if (!img.isConnected) return;
+    let b;
     try {
-      const b = await createImageBitmap(await loadImage(await fs.read(path), extOf(path))), s = Math.min(1, 192 / Math.max(b.width, b.height)), c = el('canvas', { width: Math.max(1, b.width * s | 0), height: Math.max(1, b.height * s | 0) });
+      b = await createImageBitmap(await loadImage(await fs.read(path), extOf(path)));
+      const s = Math.min(1, 192 / Math.max(b.width, b.height)), c = el('canvas', { width: Math.max(1, b.width * s | 0), height: Math.max(1, b.height * s | 0) });
       const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(b, 0, 0, c.width, c.height);
       const u = c.toDataURL('image/webp', .85); thumbs.set(key, u); if (thumbs.size > 400) thumbs.delete(thumbs.keys().next().value); img.src = u; img.classList.add('thumb');
-    } catch {}
+    } catch {} finally { if (b) b.close(); }
   });
   const next = async () => { if (thumbing >= 2) return; thumbing++; while (thumbQueue.length) await thumbQueue.shift()(); thumbing--; }; next();
 }
@@ -163,7 +175,7 @@ const cols = { name: ['Name', (a, b) => collate(a.name, b.name)], size: ['Size',
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }), collate = (a, b) => collator.compare(a, b);
 class FileView {
   constructor(o) {                     // { el, go, changed, desktop }
-    Object.assign(this, { path: null, entries: [], sel: new Set(), shown: [], find: '', asked: 0, going: 0, got: 0 }, o);
+    Object.assign(this, { path: null, entries: [], byName: new Map(), sel: new Set(), shown: [], nodes: [], rows: new Map(), marked: new Set(), find: '', asked: 0, going: 0, got: 0 }, o);
     const b = this.el; b.classList.add('fileview'); b.tabIndex = 0;
     b.addEventListener('pointerdown', e => this.down(e)); 
     // Twice on the same name.  The browser's own dblclick wants the same element, and the list may be drawn anew in between
@@ -181,38 +193,62 @@ class FileView {
     });
     dropTarget(b, ev => { const i = this.itemOf(ev.target), e = i && this.get(i.dataset.n); if (e && e.type === 'd' && !this.sel.has(e.name)) return [this.pathOf(e.name), i]; return this.path ? [this.path, b] : null; });
   }
-  get(n) { return this.entries.find(e => e.name === n); }
+  get(n) { return this.byName.get(n); }
   pathOf(n) { return this.special && this.special[n] || join(this.path, n); }
   paths() { return [...this.sel].map(n => this.pathOf(n)); }
   itemOf(t) { return t.closest && t.closest('.item'); }
-  items() { return [...this.el.querySelectorAll('.item')]; }
+  items() { return this.nodes; }
   async load(path, keep) {               // keep: only look again.  -> false if the answer came too late to matter
     const at = keep ? this.el.scrollTop : 0, me = ++this.asked; if (!keep) this.going = me;
     const r = await fs.list(path); if (keep ? path !== this.path || me < this.got : me !== this.going) return false;
     this.got = me;
     if (this.path !== r.path) { if (this.unwatch) this.unwatch(); this.unwatch = null; this.path = r.path; this.sel.clear(); if (!this.dead) this.unwatch = fs.watch(r.path, () => this.load(r.path, true).catch(() => { if (this.go && this.path === r.path && r.path !== '/') this.go(dirOf(r.path)); })); }
-    this.entries = r.entries; for (const n of this.sel) if (!this.get(n)) this.sel.delete(n);
+    this.entries = r.entries; this.byName.clear();
+    for (const e of r.entries) this.byName.set(e.name, e);
+    for (const n of this.sel) if (!this.get(n)) this.sel.delete(n);
     this.draw(); this.el.scrollTop = at; return true;
   }
-  close() { this.dead = true; if (this.unwatch) this.unwatch(); }
+  close() { this.dead = true; if (this.io) this.io.disconnect(); if (this.unwatch) this.unwatch(); }
   draw() {
     const v = this.desktop ? 'icons' : cfg.view, f = cols[cfg.sort][1], s = cfg.down && !this.desktop ? -1 : 1, find = this.find.toLowerCase();
     let l = this.entries.filter(e => (cfg.hidden && !this.desktop || e.name[0] !== '.') && (!find || e.name.toLowerCase().includes(find)));
     l.sort((a, b) => (b.type === 'd') - (a.type === 'd') || s * f(a, b) || collate(a.name, b.name));
     if (this.pinned) l = [...this.pinned, ...l];
     this.shown = l; this.el.dataset.view = v === 'thumbs' ? 'icons' : v; this.el.style.setProperty('--ic', (v === 'thumbs' ? [80, 96, 128, 160, 192] : v === 'compact' ? [16, 18, 20, 24, 32] : [32, 40, 48, 64, 96])[cfg.zoom] + 'px');
-    const cell = (e, big) => { const p = this.pathOf(e.name), i = el('img', { alt: '', draggable: false, loading: 'lazy', src: picOf(e, p) }); if (kindOf(e) === 'image') this.seen(i, p, e); return el('span', { class: 'ico' + (e.link !== null ? ' link' : '') + (clip.mode === 'move' && clip.paths.includes(p) ? ' cut' : '') }, i); };
+    if (this.io) this.io.disconnect();
+    const cut = clip.mode === 'move' ? new Set(clip.paths) : null;
+    const cell = e => { const p = this.pathOf(e.name), i = el('img', { alt: '', draggable: false, loading: 'lazy', src: picOf(e, p) }); if (kindOf(e) === 'image') this.seen(i, p, e); return el('span', { class: 'ico' + (e.link !== null ? ' link' : '') + (cut && cut.has(p) ? ' cut' : '') }, i); };
     const label = e => this.desktop && e.name.endsWith('.desktop') ? e.name.slice(0, -8) : e.name;
     if (v === 'list') {
+      const when = fileDates();
       this.el.replaceChildren(el('div', { class: 'row head', role: 'row' }, Object.entries(cols).map(([k, [n]]) => el('button', { class: 'c-' + k, onclick: () => { cfg.down = cfg.sort === k ? !cfg.down : false; cfg.sort = k; saveCfg(); redrawFiles(); } }, n, cfg.sort === k ? (cfg.down ? ' ▾' : ' ▴') : ''))),
         ...l.map(e => el('div', { class: 'item row', draggable: true, 'data-n': e.name }, el('span', { class: 'c-name' }, cell(e), el('span', { class: 'n' }, e.name)), el('span', { class: 'c-size' }, e.type === 'd' ? '' : mb(e.size)), el('span', { class: 'c-type' }, typeName(e)), el('span', { class: 'c-mtime' }, when(e.mtime)), el('span', { class: 'c-mode' }, rwx(e.mode)), el('span', { class: 'c-user' }, e.user))));
-    } else this.el.replaceChildren(...l.map(e => el('div', { class: 'item', draggable: true, 'data-n': e.name, title: e.name.length > 24 ? e.name : '' }, cell(e, true), el('span', { class: 'n' }, label(e)))));
+    } else this.el.replaceChildren(...l.map(e => el('div', { class: 'item', draggable: true, 'data-n': e.name, title: e.name.length > 24 ? e.name : '' }, cell(e), el('span', { class: 'n' }, label(e)))));
     if (!l.length && !this.desktop) this.el.append(el('p', { class: 'empty' }, find ? 'Nothing with this name here.' : this.path === TRASH ? 'The trash is empty.' : 'This folder is empty.'));
+    this.nodes = [...this.el.querySelectorAll('.item')];
+    this.marked.clear(); this.rows.clear();
+    for (let i = 0; i < l.length; i++) this.rows.set(l[i].name, i);
     this.mark();
   }
   seen(img, p, e) { if (!this.io) this.io = new IntersectionObserver(l => { for (const x of l) if (x.isIntersecting) { this.io.unobserve(x.target); thumb(x.target, x.target.path, x.target.entry); } }, { root: this.el, rootMargin: '100px' }); img.path = p; img.entry = e; this.io.observe(img); }
-  mark() { for (const i of this.items()) i.classList.toggle('sel', this.sel.has(i.dataset.n)); if (this.changed) this.changed(this); }
-  select(names, scroll) { this.sel = new Set(names); this.mark(); if (names.length === 1) this.at = names[0]; if (scroll) { const i = this.items().find(x => this.sel.has(x.dataset.n)); if (i) i.scrollIntoView({ block: 'nearest' }); } }
+  mark() {
+    // Pinned desktop icons may share a name with a file. Folder names are unique.
+    if (this.pinned) for (const i of this.nodes) i.classList.toggle('sel', this.sel.has(i.dataset.n));
+    else {
+      for (const n of this.marked) if (!this.sel.has(n)) this.nodes[this.rows.get(n)]?.classList.remove('sel');
+      for (const n of this.sel) if (!this.marked.has(n)) this.nodes[this.rows.get(n)]?.classList.add('sel');
+      this.marked = new Set(this.sel);
+    }
+    if (this.changed) this.changed(this);
+  }
+  select(names, scroll) {
+    this.sel = new Set(names); this.mark(); if (names.length === 1) this.at = names[0];
+    if (scroll) {
+      let first = Infinity;
+      for (const n of this.sel) first = Math.min(first, this.rows.get(n) ?? Infinity);
+      this.nodes[first]?.scrollIntoView({ block: 'nearest' });
+    }
+  }
   open(n) { const e = this.get(n) || (this.pinned || []).find(x => x.name === n); if (e) openPath(this.pathOf(n), e, this); }
   down(e) {
     if (e.target.closest('.head')) return;
@@ -243,7 +279,7 @@ class FileView {
   key(e) {
     if (e.target !== this.el) return;
     const c = e.ctrlKey || e.metaKey, l = this.shown, k = e.key, one = this.sel.size === 1 ? [...this.sel][0] : null;
-    const move = d => { const i = l.findIndex(x => x.name === this.at), j = clamp(i < 0 ? 0 : i + d, 0, l.length - 1); if (!l[j]) return; if (e.shiftKey) { this.sel.add(l[j].name); this.at = l[j].name; this.mark(); } else this.select([l[j].name], true); };
+    const move = d => { const i = this.rows.get(this.at) ?? -1, j = clamp(i < 0 ? 0 : i + d, 0, l.length - 1); if (!l[j]) return; if (e.shiftKey) { this.sel.add(l[j].name); this.at = l[j].name; this.mark(); } else this.select([l[j].name], true); };
     const across = () => { const it = this.items(); if (cfg.view === 'list' && !this.desktop || !it[0]) return 1; const t = it[0].offsetTop, n = it.findIndex(x => x.offsetTop !== t); return n < 0 ? it.length : n; };
     const acts = { ArrowDown: () => move(across()), ArrowUp: () => e.altKey ? this.up() : move(-across()), ArrowRight: () => move(1), ArrowLeft: () => e.altKey ? this.back && this.back() : move(-1), Home: () => move(-1e6), End: () => move(1e6), PageDown: () => move(across() * 5), PageUp: () => move(-across() * 5),
       Enter: () => { if (e.altKey) this.act('props'); else for (const n of [...this.sel].slice(0, 8)) this.open(n); }, Backspace: () => this.up(), F2: () => this.act('rename'), Delete: () => this.act(e.shiftKey ? 'delete' : 'trash'), F5: () => this.load(this.path, true), F4: () => termAt(this.path), Escape: () => { clip.mode = null; this.select([]); this.draw(); }, ContextMenu: () => { const i = this.items().find(x => x.dataset.n === one), r = (i || this.el).getBoundingClientRect(); this.menu(r.left + 40, r.top + 40, !!i); } };
@@ -251,7 +287,7 @@ class FileView {
     if (acts[k]) { e.preventDefault(); acts[k](); return; }
     if (k.length === 1 && !c && !e.altKey) {       // typing goes to the first name that starts like this
       e.preventDefault(); const t = Date.now(); this.typed = t - (this.typedAt || 0) < 900 ? this.typed + k : k; this.typedAt = t;
-      const x = l.find(x => x.name.toLowerCase().startsWith(this.typed.toLowerCase())); if (x) this.select([x.name], true);
+      const prefix = this.typed.toLowerCase(), x = l.find(x => x.name.toLowerCase().startsWith(prefix)); if (x) this.select([x.name], true);
     }
   }
   up() { if (this.go && this.path !== '/') { const from = baseOf(this.path); Promise.resolve(this.go(dirOf(this.path))).then(() => this.select([from], true)); } }
@@ -379,7 +415,7 @@ class FileWin {
   }
   editPath() { if (cfg.crumbs) this.bar.replaceChildren(this.typed = this.pathField()); this.typed.focus(); this.typed.select(); }
   async count() {
-    const v = this.view, l = v.shown, s = v.sel.size ? l.filter(e => v.sel.has(e.name)) : l, files = s.filter(e => e.type !== 'd'), size = files.reduce((n, e) => n + e.size, 0), dirs = s.length - files.length;
+    const v = this.view, l = v.shown, s = v.sel.size ? [...v.sel].map(n => l[v.rows.get(n)]).filter(Boolean) : l, files = s.filter(e => e.type !== 'd'), size = files.reduce((n, e) => n + e.size, 0);
     const what = s.length === 1 && v.sel.size ? `“${s[0].name}” ${s[0].type === 'd' ? typeName(s[0]) : `(${mb(s[0].size)}) ${typeName(s[0])}`}` : v.sel.size ? `${s.length} items selected${files.length ? ` (${mb(size)})` : ''}` : `${l.length} item${l.length === 1 ? '' : 's'}${v.entries.length > l.length && !v.find ? ` (${v.entries.length - l.length} hidden)` : ''}${files.length ? `, ${mb(size)}` : ''}`;
     this.stat1.textContent = what; this.stat2.textContent = v.free ? `Free space: ${mb(v.free)}${v.all ? ` (Total: ${mb(v.all)})` : ''}` : '';
     if (v.freeOf !== v.path) { v.freeOf = v.path; try { [v.free, v.all] = (await fs.call('space', v.path)).text.split(' ').map(Number); if (this.view === v) this.count(); } catch {} }

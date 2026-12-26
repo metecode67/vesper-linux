@@ -28,7 +28,16 @@ const guest = {
 };
 let exporting = false, synced = null, frozen = null, waking = null;     // waking: the page's part of a machine that is being loaded
 // the blocks in the store, with those that are not in it yet (null: deleted), or only these
-async function* diskBlocks(more) { const m = new Map(more); if (keeping) for await (const l of store.all()) yield l.filter(([i]) => !m.has(i)); yield* [...m].filter(([, b]) => b).map(x => [x]); }
+async function* diskBlocks(more) {
+  const m = new Map(more);
+  if (keeping) for await (const l of store.all()) yield m.size ? l.filter(([i]) => !m.has(i)) : l;
+  let batch = [];
+  for (const block of m) if (block[1]) {
+    batch.push(block);
+    if (batch.length === 128) { yield batch; batch = []; }
+  }
+  if (batch.length) yield batch;
+}
 // The disk the way it is now, as a Blob.  The guest writes everything out first, and what is stored then does not change until it is read.
 async function diskCopy() {
   if (!worker) return packDisk(MAXDISK * GIB, store.all());
@@ -101,7 +110,7 @@ async function growDisk(free, all) {   // in MiB.  There should always be some G
 let keeping = false, release = null, asked = 0;
 const onworker = {
   out(d) { const t = terms.get(d.port); if (t) { t.term.write(d.b); if (Win.active !== t.win) t.win.task.classList.add('news'); } },
-  rom(d) { const w = worker; if (!guestReady && !firstPieces().includes(d.i)) late.push(d.i); pushing.delete(d.i); piece(d.i).then(v => sendPiece(w, d.i, v), broken); },
+  rom(d) { const w = worker; if (!guestReady && !firstPieces.has(d.i)) late.push(d.i); pushing.delete(d.i); piece(d.i).then(v => sendPiece(w, d.i, v), broken); },
   compiled() {}, log(d) { console.log('machine:', d.s); }, netlog(d) { console.info('net:', d.s); },
   fb(d) { fbSize = [d.w, d.h]; },
   snd(d) { if (d.on) { sndRate = d.rate; sndCh = d.ch; sndAt = 0; } }, pcm(d) { pcm(d.b); },
@@ -158,11 +167,11 @@ async function startCard(title, text, go) {
   const last = $('#cover .btns').lastChild; last.disabled = !n; last.title = n ? `${mb(n * BLOCK)} are stored in this browser` : 'Nothing is stored in this browser yet';
 }
 const powerOff = () => { const kept = keeping; stop(); startCard('Vesper is off', kept ? 'Your files are safe in this browser.' : 'Nothing was kept, the next start is a fresh one.', () => { cover(); start(); }); };
-// a page on a web server: ask before the first visit loads anything, then go on as soon as there is enough
+// Start downloading on the first visit too. Only the progress indicator depends on how much is cached.
 async function haveSystem() {
-  if (remote.asked) return;
-  if (!await remote.look()) await new Promise(go => startCard('Vesper Linux', `A real Linux with a desktop, in this page. It starts after the first few megabytes; all ${Math.round(remote.size / 1e6)} are loaded once and then kept in this browser.`, () => { cover(); go(); }));
-  remote.asked = true; if (remote.got === remote.size) return void remote.fill();
+  if (remote.filling) return;
+  await remote.look();
+  if (remote.got === remote.size) return;
   const ring = el('button', { class: 'pb', id: 't-load', onclick: () => toast(ring.title) }), show = () => { const p = Math.floor(remote.got / remote.size * 100); ring.style.setProperty('--at', p + '%'); ring.title = `${mb(remote.got)} of ${mb(remote.size)} of the system are in this browser. Vesper can be used while the rest is loading.`; ring.setAttribute('aria-label', `Loading, ${p}%`); };
   let last = 0; remote.tell = () => { if (remote.done) { ring.remove(); toast(remote.unkept ? 'The system is loaded, but this browser does not keep it for the next visit.' : 'The whole system is in this browser now. The next start needs no download.'); } else if (performance.now() - last > 200) { last = performance.now(); show(); } };
   show(); tray.prepend(ring);
@@ -171,9 +180,14 @@ async function haveSystem() {
 let pushing = new Set(); const late = [];      // late: what a start wanted besides the first pieces (tests/desktop.js: distro/start.list is out of date then)
 const sendPiece = (w, i, v) => { if (w !== worker) return; if (typeof v === 'string') w.postMessage({ t: 'rom', i, v }); else w.postMessage({ t: 'rom', i, v }, [v.buffer]); };
 async function pushFirst(w) {
-  const l = firstPieces(); pushing = new Set(l);
-  if (REMOTE) { const f = remote.files.root.at(-1), n = PIECES - +META.tail, at = (+META.tail % remote.PER) * STEP; if (Math.floor(+META.tail / remote.PER) === remote.files.root.length - 1) remote.part(f, at, f.size).then(b => { for (let k = 0; k < n; k++) if (pushing.delete(+META.tail + k)) sendPiece(w, +META.tail + k, b.slice(k * STEP, (k + 1) * STEP)); }); }
-  for (const i of l) { if (w !== worker) return; if (REMOTE && i >= +META.tail) continue; const v = REMOTE ? await remote.piece(i, true) : await piece(i); if (pushing.delete(i)) sendPiece(w, i, v); }
+  const pending = pushing = new Set(firstPieces);
+  if (REMOTE) { const f = remote.files.root.at(-1), n = PIECES - +META.tail, at = (+META.tail % remote.PER) * STEP; if (Math.floor(+META.tail / remote.PER) === remote.files.root.length - 1) remote.part(f, at, f.size).then(b => { for (let k = 0; k < n; k++) if (pending.delete(+META.tail + k)) sendPiece(w, +META.tail + k, b.slice(k * STEP, (k + 1) * STEP)); }); }
+  for (const i of pending) {
+    if (w !== worker) return;
+    if (REMOTE && i >= +META.tail) continue;
+    const v = REMOTE ? await remote.piece(i, true) : await piece(i);
+    if (pending.delete(i)) sendPiece(w, i, v);
+  }
 }
 async function start() {
   if (typeof WebAssembly !== 'object' || !WebAssembly.Suspending) {
@@ -182,7 +196,7 @@ async function start() {
   }
   if (REMOTE) { await haveSystem(); remote.file(remote.files.root[0]); remote.fill(); }
   const blob = URL.createObjectURL(new Blob([(await arrived('p-worker')).textContent], { type: 'text/javascript' }));
-  worker = new Worker(blob); pushFirst(worker).catch(broken);
+  worker = new Worker(blob); URL.revokeObjectURL(blob); pushFirst(worker).catch(broken);
   worker.onmessage = e => { const f = onworker[e.data.t]; if (f) f(e.data); };
   worker.onerror = e => { onworker.crash({ s: `${e.message} (${e.lineno}:${e.colno})` }); };
   keeping = false; let st = given, fresh = false; given = null;
@@ -201,7 +215,10 @@ async function start() {
   const m = { t: 'boot', hold: !!size, state: st && { json: st.head.dev, gz: st.head.gz, mem: st.mem, aux: st.aux }, kernel: await kernel, root: +META.n, initrd: await initrd, blocks, store: keeping || other ? diskName : null, diskSize: MAXDISK * GIB, keep: keeping, memory: automatic() ? MOSTMB : memoryMB(), start: automatic() ? STARTMB : 0, gpu: cfg.gpu, relay: cfg.relay, wisp: cfg.wisp, corsProxy: cfg.corsProxy,
     cmdline: `fb=${cfg.fb} ${size ? `vesper.disk=${size * 1024} ` : ''}${/*@cmdline*/''} ${keeping ? '' : 'vesper.volatile '}${cfg.cmdline}`, sizes: t0 ? [[t0.term.cols, t0.term.rows]] : [] };
   running = true;
-  post(m, [m.kernel.buffer, ...(m.initrd ? [m.initrd.buffer] : [])]);
+  const transfers = [m.kernel.buffer];
+  if (m.initrd) transfers.push(m.initrd.buffer);
+  if (blocks) for (const [, b] of blocks) transfers.push(b.buffer);
+  post(m, transfers);
 }
 document.addEventListener('visibilitychange', () => { if (document.hidden) { if (guestReady) ctl('S'); post({ t: 'save' }); } });
 addEventListener('beforeunload', e => { post({ t: 'save' }); if (feeding) e.preventDefault(); });

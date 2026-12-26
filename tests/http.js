@@ -16,6 +16,8 @@ const srv = http.createServer((q, s) => {
 });
 srv.listen(0, '127.0.0.1', async () => {
   const b = await chromium.launch({ args: [`--host-resolver-rules=MAP web.test 127.0.0.1:${srv.address().port}`] }), p = await b.newPage(), U = 'http://web.test/';
+  // Exercise the browser gateway and its local DNS override, independently of the public relay.
+  await p.addInitScript(() => localStorage.setItem('vesper', JSON.stringify({ wisp: '' })));
   await p.goto('file://' + path.resolve(process.argv[2] || 'vesper.html')); await p.waitForFunction('document.body.dataset.ready==="1"', null, { timeout: 60000 });
   const run = async cmd => { const id = 'X' + Math.random().toString(36).slice(2, 8); await p.keyboard.type(`clear; ${cmd}; echo "${id.slice(0, 3)}""${id.slice(3)}:"\n`); for (let i = 0; i < 600; i++) { const s = await p.evaluate(() => { const b = [...vesper.terms.values()][0].term.buffer.active, o = []; for (let i = 0; i < b.length; i++) { const l = b.getLine(i); o.push((l.isWrapped ? '' : '\n') + l.translateToString(true)); } return o.join(''); }), k = s.lastIndexOf(id + ':'); if (k >= 0) return s.slice(0, k).split('\n').filter(x => x && !x.includes('""')).join(' | '); await p.waitForTimeout(50); } return 'TIMEOUT'; };
   let bad = 0; const is = async (name, cmd, want) => { const r = await run(cmd), ok = want instanceof RegExp ? want.test(r) : r === want; if (!ok) bad++; console.log(ok ? 'ok  ' : 'FAIL', name, ok ? '' : `\n     got  ${r}\n     want ${want}`); };

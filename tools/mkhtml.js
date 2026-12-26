@@ -16,15 +16,7 @@ function sparse(file) {
   for (let i = 0; i * B < size; i++) { fs.readSync(fd, buf, 0, B, i * B); if (!buf.equals(zero)) { const h = Buffer.alloc(4); h.writeUInt32BE(i); parts.push(h, Buffer.from(buf)); } }
   return Buffer.concat(parts);
 }
-// Bytes as text, seven bits to a character: an eighth smaller than base64.  Three characters mean something to HTML: they
-// are written as U+0080 to U+0082.  unpack() in web/base.js reads it.
-function text7(b) {
-  const out = Buffer.allocUnsafe(Math.ceil(b.length * 8 / 7 * 1.2) + 16); let o = 0, acc = 0, bits = 0;
-  const put = c => { if (c === 0 || c === 13 || c === 60) { out[o++] = 0xc2; out[o++] = c === 0 ? 0x80 : c === 13 ? 0x81 : 0x82; } else out[o++] = c; };
-  for (let i = 0; i < b.length; i++) { acc = acc << 8 | b[i]; bits += 8; while (bits >= 7) { bits -= 7; put(acc >> bits & 127); } acc &= 127; }
-  if (bits) put(acc << 7 - bits & 127);
-  return out.subarray(0, o);
-}
+const { pack: text7 } = require('../web/text7.js');
 const kver = /UTS_RELEASE "([^"]+)"/.exec(txt('build/linux/include/generated/utsrelease.h'))[1];
 const version = txt('distro/VERSION').trim();
 const lib = n => strip(txt(`${npm}${n === 'xterm' ? 'xterm/lib/xterm' : `addon-${n}/lib/addon-${n}`}.js`));
@@ -55,7 +47,7 @@ if (env('SITE')) {
   fs.writeFileSync(path.join(out, '.nojekyll'), ''); console.log(out, id); process.exit(0);
 }
 const [before, after] = page.replace('<!--@meta-->\n', () => tag('p-root', about)).split('<!--@payload-->\n');
-const fd = fs.openSync(out, 'w'); let size = 0; const put = b => { b = Buffer.from(b); size += b.length; fs.writeFileSync(fd, b); };
+const fd = fs.openSync(out, 'w'); let size = 0; const put = b => { if (typeof b === 'string') b = Buffer.from(b); size += b.length; fs.writeFileSync(fd, b); };
 const packed = (id, b, more = '') => { put(`<script type="text/plain" id="${id}"${more}>`); put(text7(b)); put('</script>\n'); };
 put(before); put(tag('p-worker', '', worker));
 for (const k of ['kernel', 'initrd', 'disk']) packed('p-' + k, data[k], ` data-n="${data[k].length}"`);

@@ -9,8 +9,9 @@ const { chromium } = require('playwright'), path = require('path');
   const says = async f => { for (let i = 0; i < 40; i++) { const t = await sh(`cat ${f} 2>/dev/null`); if (t) return t; await wait(200); } return ''; };       // under load it takes a while
   const win = async re => { await until(s => [...vesper.Win.all].some(w => new RegExp(s, 'i').test(w.title)), re); return js(s => { const w = [...vesper.Win.all].filter(w => new RegExp(s, 'i').test(w.title)).pop(); return w && { x: w.x, y: w.y, w: w.w, h: w.h, bare: w.bare }; }, re); };
   const closed = re => until(s => ![...vesper.Win.all].some(w => new RegExp(s, 'i').test(w.title)), re, 15000), launch = c => js(c => vesper.launch(c), c);
-  const page = process.argv[2] || 'vesper.html'; await p.goto(/^https?:/.test(page) ? page : 'file://' + path.resolve(page)); if (await until(() => document.querySelector('#cover .btn.main') || document.body.dataset.ready, null, 15000)) await p.locator('#cover .btn.main', { hasText: 'Start' }).click({ timeout: 500 }).catch(() => {});
-  check('starts', await until(() => document.body.dataset.ready));
+  const page = process.argv[2] || 'vesper.html'; await p.goto(/^https?:/.test(page) ? page : 'file://' + path.resolve(page));
+  check('starts without a prompt', await until(() => document.body.dataset.ready));
+  check('public Wisp relay by default', await js(() => vesper.cfg.wisp === 'wss://wisp.mercurywork.shop/'));
   { const l = await js(() => vesper.late); check('with the first pieces of the image', !l.length, `distro/start.list lacks something: ${l}`); }
 
   // ---- files

@@ -5,7 +5,7 @@
 // everything is, and then its beginning, where the files that every start needs are (distro/start.list).
 const META = $('#p-root').dataset, STEP = 458752, PIECES = Math.ceil(+META.n / STEP);
 const REMOTE = !!META.src;
-const firstPieces = () => [...Array.from({ length: PIECES - +META.tail }, (_, i) => +META.tail + i), ...Array.from({ length: Math.min(+META.first, +META.tail) }, (_, i) => i)];
+const firstPieces = new Set([...Array.from({ length: PIECES - +META.tail }, (_, i) => +META.tail + i), ...Array.from({ length: Math.min(+META.first, +META.tail) }, (_, i) => i)]);
 const bytesOf = async b => new Uint8Array(await b.arrayBuffer());
 
 // ---- elements that are still to come
@@ -19,18 +19,39 @@ new MutationObserver(checkArrived).observe(document.body, { childList: true }); 
 // ---- files next to the page: loaded once and kept in the browser
 const systemDB = f => new Promise((ok, no) => {
   const r = indexedDB.open('vesper-system', 1); r.onupgradeneeded = () => r.result.createObjectStore('system'); r.onerror = () => no(r.error);
-  r.onsuccess = () => { const t = r.result.transaction('system', 'readwrite', { durability: 'relaxed' }), q = f(t.objectStore('system')); t.oncomplete = () => { r.result.close(); ok(q.result); }; t.onerror = t.onabort = () => { r.result.close(); no(t.error); }; };
+  r.onsuccess = () => {
+    const db = r.result;
+    try {
+      const t = db.transaction('system', 'readwrite', { durability: 'relaxed' }), q = f(t.objectStore('system'));
+      t.oncomplete = () => ok(q && q.result);
+      t.onabort = () => no(t.error);
+    } catch (e) { no(e); }
+    finally { db.close(); }            // closes once this transaction ends
+  };
 });
 const remote = {
   files: {}, all: [], got: 0, size: 0, tell: () => {}, lost: false, PER: 72,      // 72 pieces are one file of the image
   init() {
-    for (const k of ['kernel', 'initrd', 'disk', 'root']) this.files[k] = $('#p-' + k).dataset.src.split(' ').map(x => { const [name, size] = x.split(':'); return { name, size: +size, blob: null, buf: null, got: 0, waiting: [] }; });
+    for (const k of ['kernel', 'initrd', 'disk', 'root']) this.files[k] = $('#p-' + k).dataset.src.split(' ').map(x => { const [name, size] = x.split(':'); return { name, size: +size, blob: null, buf: null, got: 0, waiting: new Set() }; });
     this.all = Object.values(this.files).flat(); this.size = this.all.reduce((n, f) => n + f.size, 0);
   },
-  // what is here from an earlier visit -> whether anything is
+  // Read the cached blobs and drop obsolete versions in one transaction.
   async look() {
-    try { const names = new Set(this.all.map(f => f.name)), keys = await systemDB(o => o.getAllKeys()); for (const k of keys) if (!names.has(k)) await systemDB(o => o.delete(k)); for (const f of this.all) if (keys.includes(f.name)) { const b = await systemDB(o => o.get(f.name)); if (b && b.size === f.size) { f.blob = b; f.got = f.size; } } } catch {}
-    this.got = this.all.reduce((n, f) => n + f.got, 0); return this.got > 0;
+    try {
+      const files = new Map(this.all.map(f => [f.name, f]));
+      await systemDB(o => {
+        const keys = o.getAllKeys();
+        keys.onsuccess = () => {
+          for (const k of keys.result) {
+            const f = files.get(k);
+            if (!f) { o.delete(k); continue; }
+            const q = o.get(k);
+            q.onsuccess = () => { const b = q.result; if (b && b.size === f.size) { f.blob = b; f.got = f.size; } };
+          }
+        };
+      });
+    } catch {}
+    this.got = this.all.reduce((n, f) => n + f.got, 0);
   },
   async ask(f, headers) {
     const r = await fetch(f.name, headers ? { headers, priority: 'high' } : {}); if (r.ok) return r;
@@ -42,21 +63,22 @@ const remote = {
   file(f) {
     return f.loading ||= f.blob ? Promise.resolve(f) : this.insist(async () => {
       const r = await this.ask(f), from = r.body.getReader(); this.got -= f.got; f.got = 0; f.buf = new Uint8Array(f.size);
-      for (;;) { const { done, value } = await from.read(); if (done) break; if (f.got + value.length > f.size) throw new Error(`${f.name} is not the file it should be`); f.buf.set(value, f.got); f.got += value.length; this.got += value.length; for (const w of f.waiting) if (f.got >= w.end) w.ok(); f.waiting = f.waiting.filter(w => f.got < w.end); this.tell(); }
+      for (;;) { const { done, value } = await from.read(); if (done) break; if (f.got + value.length > f.size) throw new Error(`${f.name} is not the file it should be`); f.buf.set(value, f.got); f.got += value.length; this.got += value.length; for (const w of f.waiting) if (f.got >= w.end) { f.waiting.delete(w); w.ok(); } this.tell(); }
       if (f.got !== f.size) throw new Error(`${f.name} was cut off`);
-      f.blob = new Blob([f.buf]); f.buf = null; try { await systemDB(o => o.put(f.blob, f.name)); f.blob = await systemDB(o => o.get(f.name)) || f.blob; } catch { this.unkept = true; }      // the stored one takes no memory
+      f.blob = new Blob([f.buf]); f.buf = null; try { f.blob = await systemDB(o => { o.put(f.blob, f.name); return o.get(f.name); }) || f.blob; } catch { this.unkept = true; }      // the stored one takes no memory
       return f;
     });
   },
-  async bytes(k) { const l = await Promise.all(this.files[k].map(f => this.file(f))); return bytesOf(new Blob(l.map(f => f.blob))); },
+  async bytes(k) { const l = await Promise.all(this.files[k].map(f => this.file(f))); return bytesOf(l.length === 1 ? l[0].blob : new Blob(l.map(f => f.blob))); },
   // bytes from..end of a file, by whatever comes first
   async part(f, from, end, patient) {
     if (f.blob) return bytesOf(f.blob.slice(from, end));
     if (f.buf && f.got >= end) return f.buf.slice(from, end);
-    const stream = new Promise(ok => f.waiting.push({ end, ok })).then(() => f.blob ? bytesOf(f.blob.slice(from, end)) : f.buf.slice(from, end));
+    let waiter;
+    const stream = new Promise(ok => f.waiting.add(waiter = { end, ok })).then(() => f.blob ? bytesOf(f.blob.slice(from, end)) : f.buf.slice(from, end));
     if (patient || f.buf && end - f.got < 2 << 20) return stream;              // about to arrive anyway
     const range = this.insist(async () => { if (f.blob) return bytesOf(f.blob.slice(from, end)); const r = await this.ask(f, { Range: `bytes=${from}-${end - 1}` }); if (r.status !== 206) { r.body.cancel(); this.file(f); return stream; } const b = await bytesOf(r); if (b.length !== end - from) throw new Error('cut off'); return b; });
-    return Promise.race([range, stream]);
+    try { return await Promise.race([range, stream]); } finally { f.waiting.delete(waiter); }
   },
   async piece(i, patient) { const f = this.files.root[Math.floor(i / this.PER)], at = i % this.PER * STEP; return this.part(f, at, Math.min(f.size, at + STEP), patient); },
   // everything, one file after the other, so that what the machine asks for in between comes quickly
@@ -75,14 +97,6 @@ async function payloadParts(k) {
   const jobs = Array.from({ length: c - 1 }, (_, i) => new Promise((ok, no) => { const w = new Worker(src), [a, l] = part(i + 1); w.onmessage = e => { ok(e.data); w.terminate(); }; w.onerror = no; w.postMessage({ t: a, n: l }); }));
   await wait(0); const r = [unpack(...part(0)), ...await Promise.all(jobs)]; URL.revokeObjectURL(src); return r;
 }
-// the reverse, for "Save as HTML"; the same as text7() in tools/mkhtml.js.  Seven bytes are eight characters, so pieces of 7n can stand in a row.
-function pack(b) {
-  const r = new Uint8Array(Math.ceil(b.length * 8 / 7) * 2); let o = 0, acc = 0, bits = 0;
-  const put = c => { if (c === 0 || c === 13 || c === 60) { r[o++] = 0xc2; r[o++] = c === 0 ? 0x80 : c === 13 ? 0x81 : 0x82; } else r[o++] = c; };
-  for (let i = 0; i < b.length; i++) { acc = acc << 8 | b[i]; bits += 8; while (bits >= 7) { bits -= 7; put(acc >> bits & 127); } acc &= 127; }
-  if (bits) put(acc << 7 - bits & 127);
-  return r.slice(0, o);
-}
 // the whole page again as one file, with this disk (a Blob) and perhaps a running machine in it -> the parts of a Blob
 async function vesperHTML(disk, state) {
   await pageLoaded(); if (REMOTE) await remote.fill();
@@ -92,6 +106,6 @@ async function vesperHTML(disk, state) {
   const put = async (k, blob) => { parts.push(open('p-' + k, ` data-n="${blob.size}"`)); for (let i = 0; i < blob.size; i += 7 << 20) parts.push(pack(await bytesOf(blob.slice(i, i + (7 << 20))))); parts.push(close); };
   parts.push($('#p-worker').outerHTML, '\n'); for (const k of ['kernel', 'initrd']) if (REMOTE) await put(k, new Blob([await payload(k)])); else parts.push($('#p-' + k).outerHTML, '\n');
   await put('disk', disk); if (state) await put('state', state);
-  for (const i of new Set([...firstPieces(), ...Array(PIECES).keys()])) if (REMOTE) parts.push(open('r-' + i), pack(await piece(i)), close); else parts.push($('#r-' + i).outerHTML, '\n');
+  for (const i of new Set([...firstPieces, ...Array(PIECES).keys()])) if (REMOTE) parts.push(open('r-' + i), pack(await piece(i)), close); else parts.push($('#r-' + i).outerHTML, '\n');
   parts.push('</body>\n</html>\n'); return parts;
 }

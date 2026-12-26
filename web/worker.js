@@ -106,6 +106,12 @@ const sound = {
 // ---- the running machine, saved
 let asked = {}, goOn = null, sndOn = false;
 const squeeze = (s, on) => on ? s.pipeThrough(new CompressionStream('gzip')) : s, unsqueeze = (b, on) => on ? b.stream().pipeThrough(new DecompressionStream('gzip')) : b.stream();
+// unstored() already took independent copies. Give those buffers to the page.
+function sendCopy(message) {
+  const blocks = disk.unstored(), buffers = [];
+  for (const [, b] of blocks) if (b) buffers.push(b.buffer);
+  send({ ...message, blocks }, buffers);
+}
 async function saveState(img, why) {   // the machine waits for this
   flushOut(); if (!img) return send({ t: 'state', why });
   try {
@@ -113,7 +119,7 @@ async function saveState(img, why) {   // the machine waits for this
     const pictures = [...pics].map(([id, p]) => ({ id, w: p.w, h: p.h, res: p.res || null, rgba: p.x ? p.x.getImageData(0, 0, p.w, p.h).data : null }));
     const { json, bytes } = flat({ mem: img.state, fb: fb && [fb.base, fb.w, fb.h, fb.stride], snd: [sndOn, sndRate, sndCh], gpu: m.gpu && m.gpu.save(), net: await net.save(), pics: pictures, conq: m.conq }), it = img.data();
     const mem = await new Response(squeeze(new ReadableStream({ pull(c) { const { done, value } = it.next(); if (done) c.close(); else c.enqueue(value); } }), asked.gz)).blob(), aux = await new Response(squeeze(new Blob(bytes).stream(), asked.gz)).blob();
-    await disk.freeze(); const go = new Promise(r => { goOn = r; }); send({ t: 'state', json, mem, aux, blocks: disk.unstored() }); await go;
+    await disk.freeze(); const go = new Promise(r => { goOn = r; }); sendCopy({ t: 'state', json, mem, aux }); await go;
   } catch (e) { send({ t: 'state', why: e.message || String(e) }); }
 }
 async function loadState(st, mod) {    // up to the moment when it goes on
@@ -124,7 +130,11 @@ async function loadState(st, mod) {    // up to the moment when it goes on
 }
 
 // ---- boot
-async function gunzip(b) { return new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()); }
+const gunzip = b => new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'));
+async function compileKernel(b) {
+  const response = new Response(gunzip(b), { headers: { 'Content-Type': 'application/wasm' } });
+  return WebAssembly.compileStreaming ? WebAssembly.compileStreaming(response) : WebAssembly.compile(await response.arrayBuffer());
+}
 const handlers = {
   async boot(d) {
     const st = d.state; if (st) try { st.dev = unflat(st.json, new Uint8Array(await new Response(unsqueeze(st.aux, st.gz)).arrayBuffer())); d.memory = st.dev.mem.bytes / 1048576; } catch (e) { send({ t: 'unloadable', why: e.message }); return; }
@@ -132,7 +142,6 @@ const handlers = {
     const store = d.store && new BlockStore(d.store);
     disk = new KeptDisk({ size: d.diskSize, store: d.keep ? store : null, blocks: d.blocks && new Map(d.blocks), hold: d.hold ? 'size' : null, tell: send, stored: () => { m && m.diskStored(); } });
     if (store && !d.keep) { for await (const l of store.all()) for (const [i, b] of l) disk.cache.set(i, b); disk.have = new Set(disk.cache.keys()); store.close(); }      // a copy of the disk that another tab has
-    await disk.open();
     disks.push(disk);
     for (;;) try {
       m = new Machine({
@@ -149,9 +158,14 @@ const handlers = {
     send({ t: 'gpu', name: m.gpu ? m.gpu.name : '', why: Gpu.why }); if (m.gpu) m.gpu.onreset = () => send({ t: 'gpureset' });
     d.sizes.forEach((s, i) => { if (s) m.sizes[i] = s; });
     net = m.o.net = new Network({ toGuest: (f, raw) => m.netInput(f, raw), relay: d.relay, wisp: d.wisp, corsProxy: d.corsProxy, online: on => send({ t: 'relay', on }), blocked: (host, port) => send({ t: 'blocked', host, port }), saved: st && st.dev.net, log: s => send({ t: 'netlog', s }) });
-    const mod = await WebAssembly.compile(await gunzip(d.kernel));
+    // Compile as the kernel inflates, while opening the disk and unpacking initramfs.
+    const [mod, initrd] = await Promise.all([
+      compileKernel(d.kernel),
+      !st && d.initrd ? new Response(gunzip(d.initrd)).arrayBuffer() : null,
+      disk.open(),
+    ]);
     send({ t: 'compiled' });
-    if (st) try { await loadState(st, mod); } catch (e) { send({ t: 'unloadable', why: e.message }); return; } else await m.boot(mod, d.cmdline, d.initrd && await gunzip(d.initrd));
+    if (st) try { await loadState(st, mod); } catch (e) { send({ t: 'unloadable', why: e.message }); return; } else await m.boot(mod, d.cmdline, initrd && new Uint8Array(initrd));
     const pem = await net.caPem();
     if (pem) ctl(enc8('C' + pem));
     let last = { t: performance.now(), idle: 0, tx: 0, rx: 0 };
@@ -176,7 +190,7 @@ const handlers = {
   // for looking into a machine that hangs: vesper.post({ t: 'diag' }) writes to the console what it waits for
   diag() { const g = m && m.gpu; send({ t: 'log', s: 'diag ' + JSON.stringify({ doing: m && m.doing, wake: !!(m && m.wake), stats: m && m.stats, pending: m && m.x && m.u32[m.pendingPtr >>> 2], yields: m && m.yields.length, shown, disk: disk && { ...disk.count, busy: !!disk.busy, dirty: disk.dirty.size, sending: disk.sending.size, waiting: disk.waiting.length, hold: disk.hold, bad: !!disk.bad, gone: !!disk.gone, ticket: disk.ticket, stored: disk.stored, cache: disk.cache.size, have: disk.have.size }, roms: [...roms.keys()], gpu: g && { waits: g.waits.length, held: g.held.length, timer: !!g.timer, lost: !!g.lost, q: g.q.map(q => q && [q.last, m.dv16(q.avail + 2), m.dv16(q.used + 2)]) } }) }); },
   save() { if (disk) disk.save(); }, settled() { if (disk) disk.settle(); },
-  async freeze() { await disk.freeze(); send({ t: 'frozen', blocks: disk.unstored() }); },
+  async freeze() { await disk.freeze(); sendCopy({ t: 'frozen' }); },
   savestate(d) { asked = d; ctl(enc8('Z')); }, goon() { if (goOn) goOn(); goOn = null; },
   gpudebug(d) { if (!m || !m.gpu) return; Object.assign(m.gpu, d.set); if (d.lose) { const x = m.gpu.gl.getExtension('WEBGL_lose_context'); x.loseContext(); setTimeout(() => x.restoreContext(), 300); } },
   async get(d) { try { const r = await net.get(d.port, d.path); send({ t: 'got', id: d.id, r }, [r.body.buffer]); } catch (e) { send({ t: 'got', id: d.id, err: e.message }); } },
