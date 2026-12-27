@@ -1,12 +1,14 @@
 // Files from and to the computer in front of the user.  The machine's half is take() in distro/src/filesd.c.
-const downloads = new Map(), uploads = new Map();       // what programs in the machine send (vesper get), see main.js
+const downloads = new Map();                            // what programs in the machine send (vesper get), see main.js
+const uploads = new Map(); let more = null;             // main.js still has the two lines of how it was before
+let feeding = 0;                                        // files are on their way: not the moment to save the machine or to leave
 const AHEAD = 6 << 20, PIECE = 60000;                   // how much may be on its way: with less, large files wait for the machine; with more, stopping takes long
 // files: [{ file, path }, { dir: path }], paths below `dir`, a folder before what is in it.  -> how many were left out.  how: a (ask), w (write into what is there)
 async function bring(label, how, dir, files) {
   const size = files.reduce((n, f) => n + (f.file ? f.file.size : 0), 0), answers = []; let id, sent = 0, back = 0, room = null, over = false; const unread = [];
-  const more = () => { if (room && (over || sent - back < AHEAD)) { room(); room = null; } };
+  feeding++; const more = () => { if (room && (over || sent - back < AHEAD)) { room(); room = null; } };
   const job = jobs.run(label, 'take', how, dir, size, { id: i => { id = i; }, seen: d => { back = d; more(); }, onpart: d => { for (const c of d) { const f = answers.shift(); if (f) f(c === 103); } } });       // g: go on
-  const end = job.finally(() => { over = true; more(); for (const f of answers.splice(0)) f(false); }); end.catch(() => {});
+  const end = job.finally(() => { over = true; feeding--; more(); for (const f of answers.splice(0)) f(false); }); end.catch(() => {});
   for (const f of files) {
     if (over) break; if (f.dir) { fs.feed(id, 'D', f.dir); continue; }
     const n = f.file.size, go = new Promise(r => { answers.push(r); }); fs.feed(id, 'F', `${n}\0${f.file.lastModified || 0}\0${f.path}`);
