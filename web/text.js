@@ -33,8 +33,9 @@ class TextDoc {
   constructor(lines = [''], eol = '\n', code = 'utf-8') {
     Object.assign(this, { lines, eol, code, undos: [], redos: [], ids: 0, floor: 0, kept: 0, forced: false, sel: { a: { l: 0, c: 0 }, h: { l: 0, c: 0 } }, lang: null, listeners: [] }); this.fresh();
   }
-  get dirty() { return this.forced || (this.undos.length ? this.undos[this.undos.length - 1].id : this.floor) !== this.kept; }
-  keep() { this.kept = this.undos.length ? this.undos[this.undos.length - 1].id : this.floor; this.forced = false; }
+  get mark() { return this.undos.length ? this.undos[this.undos.length - 1].id : this.floor; }
+  get dirty() { return this.forced || this.mark !== this.kept; }
+  keep(mark = this.mark) { this.kept = mark; this.forced = false; }
   get end() { const l = this.lines.length - 1; return { l, c: this.lines[l].length }; }
   put(p) { const l = Math.max(0, Math.min(p.l, this.lines.length - 1)); return { l, c: Math.max(0, Math.min(p.c, this.lines[l].length)) }; }
   rows(a, b) { if (a.l === b.l) return [this.lines[a.l].slice(a.c, b.c)]; const r = this.lines.slice(a.l, b.l + 1); r[0] = r[0].slice(a.c); r[r.length - 1] = r[r.length - 1].slice(0, b.c); return r; }

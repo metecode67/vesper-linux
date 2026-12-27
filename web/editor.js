@@ -292,12 +292,14 @@ class EditWin {
     if (d.loading || d.saving) return false; if (d.cut) { toast('Only a part of this file is here. Saving would cut it off.', true); return false; } let path = d.path;
     if (as || !path) { path = await pickPath({ title: 'Save as', save: true, path: path || `${pickedIn || HOME}/New document.txt`, parent: this.win }); if (!path) return false; }
     let b = d.bytes(); if (!b) { if (!await ask({ title: 'Other characters', text: `${CHARSETS[d.code]} does not have all the characters of this text.`, buttons: ['Cancel', 'Save as UTF-8'], parent: this.win })) return false; d.code = 'utf-8'; b = d.bytes(); }
-    const { kept, forced } = d, same = path === d.path;
+    const same = path === d.path;
     try {
       if (same && d.size >= 0) { const [st] = await fs.stat(path); if (st && (st.mtime !== d.mtime || st.size !== d.size) && hashOf(await fs.read(path, MOST)) !== d.hash && !await ask({ title: 'Changed by another program', text: `“${baseOf(path)}” is not as it was when you opened it. Write over what is in it now?`, buttons: ['Cancel', 'Write over it'], danger: true, parent: this.win })) return false; b = d.bytes(); }
-      d.saving = true; d.keep(); await writeFile(path, b); const [st] = await fs.stat(path); Object.assign(d, { path, mtime: st ? st.mtime : 0, size: b.length, hash: hashOf(b), lost: false, asked: 0 }); if (!same) { watchDoc(d, true); this.known(d); } this.undraft(d); this.say(d); return true;
-    } catch (e) { d.kept = kept; d.forced = forced; toast(`${baseOf(path)} was not saved: ${e.message}`, true); return false; } finally { d.saving = false; this.title(); this.stat(); if (this.doc === d) this.view.draw(); }
+      d.saving = true; d.rest(); const mark = d.mark; await this.write(d, path, b); const [st] = await fs.stat(path); d.keep(mark); Object.assign(d, { path, mtime: st ? st.mtime : 0, size: b.length, hash: hashOf(b), lost: false, asked: 0 }); if (!same) { watchDoc(d, true); this.known(d); } this.undraft(d); this.say(d); return true;
+    } catch (e) { toast(`${baseOf(path)} was not saved: ${e.message}`, true); return false; } finally { d.saving = false; this.title(); this.stat(); if (this.doc === d) this.view.draw(); }
   }
+  // A large file is written next to the drafts first: if the page is closed in the middle of it, or the disk is full, the old one is still whole
+  async write(d, path, b) { if (b.length < 60000) return writeFile(path, b); const t = `${DRAFTS}/${d.id}.new`; try { await writeFile(t, b); await fs.sh(`cat ${sh(t)} > ${sh(path)}`); } finally { fs.call('delete', t).catch(() => {}); } }
   async pick() { const p = await pickPath({ title: 'Open', parent: this.win, path: this.doc.path ? dirOf(this.doc.path) + '/' : undefined }); if (p) this.open(p); }
   say(d, text, ...acts) { d.said = text ? [text, acts] : null; if (this.doc === d) this.tell(); }
   tell() { const s = this.doc.said; this.note.hidden = !s; if (s) this.note.replaceChildren(el('span', {}, s[0]), ...s[1].map(([n, f]) => el('button', { class: 'btn', onclick: f }, n)), el('button', { class: 'fb', 'aria-label': 'Close', html: icon('x'), onclick: () => this.say(this.doc) })); }
