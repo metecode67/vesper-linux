@@ -160,13 +160,6 @@ addEventListener('drop', e => { e.preventDefault(); dropped(); if (e.dataTransfe
 a look at web servers inside the machine
 // ------------------------------------------------------------- settings
 let settingsWin = null, gpuName = '', gpuWhy = '';
-const RELAYPY = /*@wisp*/'';
-let relayUp = false, blockedAt = 0; const blockedHosts = new Set();
-const relayShown = () => { const e = $('#relaystate'); if (!e) return; const s = cfg.relay ? 'on' : !cfg.wisp ? 'off' : relayUp ? 'on' : 'wait'; e.dataset.s = s; e.textContent = cfg.relay ? 'This machine is on the Ethernet relay.' : { off: 'No relay: only sites that allow it can be reached.', on: 'Connected to the Wisp relay.', wait: 'Waiting for the Wisp relay to connect.' }[s]; };
-function blocked(host, port) {         // something in the machine wanted more than a page can do
-  if (cfg.relay || blockedHosts.has(host + port) || Date.now() < blockedAt) return; blockedHosts.add(host + port); blockedAt = Date.now() + 20000;
-  const t = toast([el('b', {}, cfg.wisp ? 'The relay does not answer' : 'This takes a relay'), el('p', {}, `${host}${port === 443 || port === 80 ? ' does not let web pages read it' : `, port ${port}, cannot be reached from a web page`}. With a small program on your computer everything can be reached.`), el('div', { class: 'btns' }, el('button', { class: 'btn main', onclick: () => { t.remove(); openSettings('net'); } }, 'Network settings'), el('button', { class: 'btn', onclick: () => t.remove() }, 'Not now'))], true); t.classList.add('stay');
-}
 function openSettings(page = 'look') {
   if (settingsWin) { settingsWin.focus(); settingsWin.page(page); return; }
   const field = (label, input, note) => el('label', { class: 'row' }, label, input, note ? el('small', {}, note) : null);
@@ -186,8 +179,20 @@ function openSettings(page = 'look') {
     }).catch(() => {});
     return box;
   };
-  const shortcuts = () => [el('h3', {}, 'Shortcuts'), el('table', { class: 'keys', html: [['Ctrl+Alt+T', 'Terminal'], ['Ctrl+Alt+F', 'Files'], ['Ctrl+Alt+R', 'Run a program or a command'], ['Ctrl+Alt+Esc', 'Programs'], ['Ctrl+Alt+Tab', 'Next window: hold Ctrl and Alt, press Tab again for the one after that'], ['Ctrl+Alt+W', 'All windows. Delete closes one'], ['Ctrl+Alt+Space', 'What the window in front can do: move, size, close'], ['Ctrl+Alt+← →', 'Left half, right half'], ['Ctrl+Alt+↑ ↓', 'Maximize, smaller again'], ['Ctrl+Alt+D', 'Show the desktop'], ['Ctrl+Alt+PgUp, PgDn', 'First, second workspace'], ['Ctrl+Alt+P', 'To the panel. Arrow keys go along it, Esc leaves it'], ['Ctrl+Shift+C, V', 'Copy and paste in terminals']].map(([k, t]) => `<tr><td><kbd>${k}</kbd></td><td>${t}</td></tr>`).join('') }), note('In full screen (Programs, below) Alt+Tab switches between the windows of Vesper, too, and Esc reaches the programs.')];
-  const finger = () => [el('h3', {}, 'With a finger'), el('table', { class: 'keys', html: [['Tap', 'Click'], ['Hold, let go', 'Right button'], ['Hold, then move', 'Drag'], ['Move, or two fingers', 'Scroll'], ['Two fingers apart', 'Zoom, in terminals the size of the text'], ['Hold the title', 'What the window can do'], ['Keyboard in the panel', 'Writing in programs with windows. In terminals a tap is enough']].map(([k, t]) => `<tr><td><kbd>${k}</kbd></td><td>${t}</td></tr>`).join('') })];
+  const shortcuts = () => [el('h3', {}, 'Shortcuts'), el('table', { class: 'keys', html: [['Ctrl+Alt+T', 'Terminal'], ['Ctrl+Alt+F', 'Files'], ['Ctrl+Alt+R', 'Run a program or a command'], ['Ctrl+Alt+Esc', 'Programs'], ['Ctrl+Alt+Tab', 'Next window: hold Ctrl and Alt, press Tab again for the one after that'], ['Ctrl+Alt+W', 'All windows. Delete closes one'], ['Ctrl+Alt+Space', 'What the window in front can do: move, size, close'], ['Ctrl+Alt+← →', 'Left half, right half'], ['Ctrl+Alt+↑ ↓', 'Maximize, smaller again'], ['Ctrl+Alt+D', 'Show the desktop'], ['Ctrl+Alt+PgUp, PgDn', 'First, second workspace'], ['Ctrl+Alt+P', 'To the panel. Arrow keys go along it, Esc leaves it'], ['Ctrl+Shift+C, V', 'Copy and paste in terminals']].map(([k, t]) => 
+<<<<<<< HERE
+turnOff
+=======
+`<tr><td><kbd>${k}</kbd></td><td>${t}</td></tr>`).join
+>>>>>>> THERE
+('') }), note('In full screen (Programs, below) Alt+Tab switches between the windows of Vesper, too, and Esc reaches the programs.')];
+  const finger = () => 
+<<<<<<< HERE
+turnOff
+=======
+[el
+>>>>>>> THERE
+('h3', {}, 'With a finger'), el('table', { class: 'keys', html: [['Tap', 'Click'], ['Hold, let go', 'Right button'], ['Hold, then move', 'Drag'], ['Move, or two fingers', 'Scroll'], ['Two fingers apart', 'Zoom, in terminals the size of the text'], ['Hold the title', 'What the window can do'], ['Keyboard in the panel', 'Writing in programs with windows. In terminals a tap is enough']].map(([k, t]) => `<tr><td><kbd>${k}</kbd></td><td>${t}</td></tr>`).join('') })];
   const PAGES = {
     look: ['Desktop', 'image', () => [
       el('h3', {}, 'Wallpaper'), el('div', { class: 'walls' }, Object.entries(WALLS).map(([k, [n, f]]) => { const s = f(), b = el('button', { class: 'wallpic' + (cfg.wall === k ? ' on' : ''), title: n, onclick: () => { cfg.wall = k; saveCfg(); wallpaper(); settingsWin.page('look'); } }, el('i', { html: '' }), n); if (s) b.firstChild.style.backgroundImage = `url("${url(s)}")`; return b; })), note('Any picture in the file manager can be used as well: ' + (coarse.matches ? 'hold it.' : 'right-click it.')),
@@ -195,24 +200,24 @@ function openSettings(page = 'look') {
       field('Text size in terminals', el('input', { type: 'number', min: 8, max: 32, value: cfg.font, onchange: e => setFont(+e.target.value) })), field('Colours of terminals', sel('scheme', schemeNames(), undefined, paintTerms)),
       check('sharp', 'Sharp windows on high-density screens', () => dusk.screen()), note('Wayland programs then draw four times as many pixels, which takes them longer. X11 programs stay as they are.')]],
     keys: ['Keyboard', 'keyboard', () => [field('Layout, for programs with windows', sel('keys', [['auto', 'Automatic'], ...LAYOUTS], undefined, () => dusk.screen()), 'Terminals and the rest of the desktop follow your browser.'), ...(coarse.matches ? [...finger(), ...shortcuts()] : navigator.maxTouchPoints ? [...shortcuts(), ...finger()] : shortcuts())]],
-    machine: ['Machine', 'chip', () => [el('div', { class: 'btns' }, el('button', { class: 'btn main', onclick: () => turnOff('B') }, 'Restart'), el('button', { class: 'btn', onclick: () => turnOff('Q') }, 'Shut down'), el('button', { class: 'btn warn', onclick: () => hardReset() }, 'Reset')),
+    machine: ['Machine', 'chip', () => [el('div', { class: 'btns' }, el('button', { class: 'btn main', onclick: () => ctl('B') }, 'Restart'), el('button', { class: 'btn', onclick: () => ctl('Q') }, 'Shut down'), el('button', { class: 'btn warn', onclick: () => hardReset() }, 'Reset')),
       ...sizes(), changed, el('h3', {}, 'More'), note('What is changed here counts from the next start on.'), field('Screen, for programs without windows', sel('fb', [['640x480', '640 × 480'], ['800x600', '800 × 600'], ['1024x768', '1024 × 768'], ['1280x720', '1280 × 720'], ['1280x800', '1280 × 800'], ['1600x900', '1600 × 900'], ['1920x1080', '1920 × 1080']])), field('Extra kernel command line', text('cmdline', 'quiet')), el('h3', {}, '3D graphics'), check('gpu', 'Let programs use the graphics card of this computer'), note(gpuName ? `Now in use: ${gpuName}${/swiftshader|llvmpipe|software|basic render/i.test(gpuName) ? '. This is a program that draws without a graphics card, so 3D is slow. Hardware acceleration may be off in the browser.' : '.'}` : cfg.gpu ? `Not in use: this browser does not offer WebGL 2 at the moment${gpuWhy ? ` (${gpuWhy})` : ''}. The emulated processor draws 3D instead, which is very slow. Mostly it helps to turn on “Use graphics acceleration when available” in the settings of the browser and to start it again.` : 'Off: the emulated processor draws 3D, which is very slow.')]],
-    disk: ['Save and load', 'db', () => { const s = note(''); if (navigator.storage && navigator.storage.estimate) navigator.storage.estimate().then(e => { s.textContent = keeping ? `This browser stores ${mb(e.usage || 0)} for Vesper.` : 'Changes are not being kept at the moment.'; });
+    disk: ['Save and load', 'db', () => { const s = note(''); 
+<<<<<<< HERE
+}],
+    folders: ['Folders', 'link', () => sharePage()],
+    net:
+=======
+if
+>>>>>>> THERE
+ (navigator.storage && navigator.storage.estimate) navigator.storage.estimate().then(e => { s.textContent = keeping ? `This browser stores ${mb(e.usage || 0)} for Vesper.` : 'Changes are not being kept at the moment.'; });
       const b = (n, f, c = '') => el('button', { class: 'btn ' + c, onclick: f }, n), files = [
         note('The state is everything: your files, and the programs that are open, which go on exactly where they were. It can be loaded in any browser with the same version of Vesper.'), el('div', { class: 'btns' }, b('Save the state', () => saveState(), 'main'), b('Load a state', () => loadState())),
         el('h3', {}, 'Disk'), note('Only your files and what you installed. A saved disk also works with later versions.'), el('div', { class: 'btns' }, b('Save the disk', () => snapshot('disk')), b('Load a disk', () => loadDisk())),
         el('h3', {}, 'The whole page'), note('“Save as HTML” puts your machine into a copy of this page: one file that you open anywhere to go on.'), el('div', { class: 'btns' }, b('Save as HTML', () => snapshot('html')))];
       return [el('h3', {}, 'Running machine'), ...files, el('h3', {}, 'In this browser'), check('keep', 'Keep changes in this browser (from the next start on)'), s, el('div', { class: 'btns' }, b('Sleep now', () => sleep())), note('Asleep, the programs that are open are kept in this browser as well. They go on when you come back to this page.'),
         el('h3', {}, 'Start afresh'), note('Erasing the disk removes your files and what you installed. Wiping also removes the settings and everything else that Vesper stored in this browser.'), el('div', { class: 'btns' }, b('Erase the disk', () => eraseDisk(), 'warn'), b('Wipe all storage', () => wipeAll(), 'danger'))]; }],
-    folders: ['Folders', 'link', () => sharePage()],
-    net: ['Network', 'globe', () => {
-      const address = el('input', { type: 'text', value: cfg.wisp, placeholder: 'ws://127.0.0.1:8771/…/', spellcheck: false, onchange: () => { const u = address.value.trim(); if (u && !/^wss?:\/\/[^/]+/.test(u)) { toast('The address of a relay begins with ws:// or wss://', true); return; } cfg.wisp = u; saveCfg(); relayUp = false; post({ t: 'relay', url: u }); relayShown(); } });
-      setTimeout(relayShown);
-      return [el('p', { class: 'relay', id: 'relaystate' }), note(`Vesper uses the public Wisp relay at ${defaults.wisp} by default. The operator can see destinations and unencrypted traffic. You can use your own relay or leave the field empty to use only the browser’s network access.`),
-        field('Relay', address, 'Changes take effect immediately. An Ethernet relay takes precedence while active.'),
-        el('h3', {}, 'Your own relay'), el('ol', { class: 'note' }, el('li', {}, 'Save the relay program. It is one file and needs Python 3.8 or newer. ', el('button', { class: 'btn', onclick: () => save('wisp.py', [RELAYPY], 'text/x-python') }, 'Save wisp.py')), el('li', {}, 'Run it in a terminal of your computer: ', el('code', {}, 'python3 wisp.py')), el('li', {}, 'Paste the address it prints into the Relay field above.')),
-        el('h3', {}, 'Others'), field('Ethernet relay', text('relay', 'wss://relay.example'), 'A server that puts this machine on a real network: tools/relay.py in the source.'), field('CORS proxy', text('corsProxy', 'https://proxy.example/?url={url}'), 'Used when there is no relay and a site refuses the page. The proxy sees everything in those requests.'), note('These two count from the next start on.')];
-    }],
+    net: ['Network', 'globe', () => networkPage(field, text, note)],
     about: ['About', 'star', () => [el('div', { class: 'about', html: LOGO + `<h2>Vesper Linux ${VERSION}</h2><p>Linux ${KERNEL}, compiled to WebAssembly</p>` }), note('A whole computer in one web page: a real Linux kernel, an x86 processor that translates programs to WebAssembly, and a desktop whose windows are part of the page. Nothing is sent anywhere except what programs in it send.'), note('Built from Linux, musl, glibc, BusyBox, wlroots, Xwayland, Mesa, Wine, OpenJDK and many more free programs. Their licences are in ', el('code', {}, '/usr/share/licenses'), ', the source of Vesper itself is in ', el('code', {}, '/usr/src/vesper'), '.')]],
   };
   const body = el('div', { class: 'setbody' }), nav = el('nav', { class: 'places' }), box = el('div', { class: 'settings' }, nav, body);

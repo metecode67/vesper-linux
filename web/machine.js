@@ -94,21 +94,17 @@ class Machine {
     this.u32[r + 2] = cols; this.u32[r + 3] = rows; this.u32[r + 4] = 1;
     this.irq(IRQ.CONSOLE);
   }
-  netInput(frame, raw) {                  // raw: the checksums have not been looked at
-    const r = this.x && !this.halted && this.x.wasm_net_ring() >>> 0;
-    if (!r || !this.u32[(r >>> 2) + 2]) return false;
-    const head = this.u32[r >>> 2];
-    if (((head - this.u32[(r >>> 2) + 1]) >>> 0) >= 256) return false;
-    const s = r + 16 + (head % 256) * 2048;
-    this.u32[s >>> 2] = raw ? frame.length + 0x80000000 : frame.length;
-    this.u8.set(frame, s + 4);
-    this.u32[r >>> 2] = head + 1;
+  // A frame for the machine; raw: from a real network, so nobody has looked at the checksums.  false: no room now.  The layout is
+  // at the top of arch/wasm/drivers/net.c.
+  netInput(frame, raw) {
+    const r = this.x && !this.halted && this.x.wasm_net_ring() >>> 2, u32 = this.u32, R = 1048576, n = 4 + (frame.length + 3 & ~3);
+    if (!r || !u32[r + 2]) return !!r;    // the interface is down: lost, as it would be on a wire
+    let head = u32[r]; const at = head % R, skip = at + n > R ? R - at : 0;
+    if (((head - u32[r + 1]) >>> 0) + skip + n > R) return false;
+    if (skip) { u32[r + 4 + (at >>> 2)] = 0xffffffff; head += skip; }
+    const o = r + 4 + (head % R >>> 2); u32[o] = frame.length; this.u8.set(frame, o * 4 + 4); u32[r + 3] = raw ? 1 : 0; u32[r] = head + n;
     this.irq(IRQ.NET);
     return true;
-  }
-  netRoom() {
-    const r = this.x && !this.halted && this.x.wasm_net_ring() >>> 0;
-    return r ? 256 - ((this.u32[r >>> 2] - this.u32[(r >>> 2) + 1]) >>> 0) : 0;
   }
   input(dev, events) {                 // events: [type, code, value]...; EV_SYN is added
     if (!this.x || this.halted) return;
@@ -158,6 +154,7 @@ class Machine {
         if (m.halted) return new Promise(() => {});
         if (m.o.pause) m.o.pause();
         for (const port of m.feeding) m.pumpConsole(port);
+        if (m.o.net) m.o.net.flush();
         if (ms <= 0) return new Promise(r => { m.yields.push(r); m.chan.port2.postMessage(0); });
         m.stats.idles++;
         if (m.u32[m.pendingPtr >>> 2]) return;
