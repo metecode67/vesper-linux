@@ -76,9 +76,17 @@ runs often is translated to WebAssembly modules while it runs. Programs that cha
 only the translations of the 16 bytes they touched. Both halves are tested with random programs against a real
 processor (`tests/emu`).
 
+On a fresh boot the emulator translates blocks after 3,000 visits, includes neighbouring blocks seen at least 100 times,
+and starts with a limit of 1,600 instructions per region. To compare against the previous settings, add
+`jit=6000,301,800` to the kernel command line in *Settings > Machine* and restart the guest. A saved session keeps
+its existing settings. Longer regions can reduce jumps between compiled functions and take more time to compile.
+
 **The desktop** is the page. In the machine runs `dusk`, a Wayland compositor on wlroots that has no screen and draws nothing: it
 hands the pixels of every surface to the page through `/dev/hostwin`, where the browser puts them together, and gets keys and
-pointer back. X11 programs come through Xwayland, which starts with the first of them. The file manager is HTML, too, and
+pointer back. When the browser supports WebAssembly SIMD, the kernel converts groups of four opaque pixels together
+for software windows. The page builder generates the extra instructions from the linked kernel's function layout
+(`kernel/arch/wasm/drivers/pixels-simd.js`). The worker selects them while decompressing the kernel. The original
+converter handles transparency, short tails and older processors. X11 programs come through Xwayland, which starts with the first of them. The file manager is HTML, too, and
 asks `filesd` in the machine through `/dev/hostfiles`. Their protocols are described at the top of `distro/src/dusk.c` and `filesd.c`.
 
 **3D graphics** need no driver of ours in the machine: the kernel sees a virtio graphics card (its own `virtio-gpu` driver, with
@@ -215,6 +223,9 @@ checksums in their lists, Alpine's list by its signature; so two builds some wee
 | `node tests/state.js` | the same without a browser, three times in a row: timers, signals, pipes, stopped jobs, a server |
 | `node tests/gl/run.js vesper.html` | OpenGL on the page's graphics card, compared with Mesa on a real processor |
 | `node tests/graphics.js` | check WebGL commands, texture uploads, vertex formats and framebuffer updates without a browser |
+| `node --test tests/machine.js` | exercise console, input, desktop and network queues, JIT slots and the snapshot bitmap |
+| `node tests/kernel-pixels.js [vmlinux.wasm] [--bench]` | compare both kernel pixel converters, including partially transparent rows and uneven widths. Requires WebAssembly SIMD and a built kernel |
+| `node --expose-gc tests/scene.js [pairs] [vmlinux.wasm]` | compare JIT settings in a booted guest against a native checksum for 120 simulated frames. Measures CPU work only. Requires Linux x86-64, GCC with static libc, Python 3 and a built kernel |
 | `node tests/graphics.js --bench [path/to/web]` | measure CPU time for draw preparation and screen updates with simulated WebGL calls |
 | `node tests/frames.js [path/to/web]` | render 960 moving blocks at 640×360 in Chromium with Playwright. Reports offscreen FPS, frame times and a pixel checksum. Excludes guest execution and display refresh. Set `HEADED=1` for a visible browser |
 | `node tests/loader.js` | check startup with slow storage, limited quota, cached files and servers with or without range support |

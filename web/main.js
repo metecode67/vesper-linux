@@ -235,7 +235,10 @@ async function start() {
   pushFirst(worker).catch(broken);
   keeping = false; upgradedDisk = false; let st = given, fresh = false; given = null;
   let blocks = null;
-  const kernel = payload('kernel'), initrd = payload('initrd'), shipped = async f => unpackDisk(new Blob([await payload('disk')]), f);
+  // Compile in parallel with the disk lock, snapshot lookup and first-run writes.
+  const target = worker;
+  const sent = payload('kernel').then(kernel => target.postMessage({ t: 'compile', kernel }, [kernel.buffer]));
+  const initrd = payload('initrd'), shipped = async f => unpackDisk(new Blob([await payload('disk')]), f);
   if (cfg.keep) try {
     if (!await lockDisk()) toast('Vesper is open in another tab, which owns the disk. Changes made here are not kept.', true);
     else { fresh = !await store.count(); if (fresh) try { await shipped(l => store.put(l)); } catch (e) { await store.clear().catch(() => {}); throw e; } keeping = true; }
@@ -246,10 +249,12 @@ async function start() {
   waking = st && { page: st.head.page, when: st.head.when, file: st.name }; let t0 = null;
   if (st) cover('Waking up…', 'Your programs go on in a moment.', []); else { t0 = makeTerm(0, 'Terminal'); t0.term.write('\x1b[38;5;242m'); }    // the kernel's log, until the first prompt
   const size = st ? 0 : cfg.disk; cfg.disk = 0; saveCfg(); asked = size;        // asked for once: if that start fails, the disk is as before
-  const m = { t: 'boot', hold: !!size, state: st && { json: st.head.dev, gz: st.head.gz, mem: st.mem, aux: st.aux }, kernel: await kernel, root: +META.n, initrd: await initrd, blocks, store: keeping || other ? diskName : null, diskSize: MAXDISK * GIB, keep: keeping, memory: automatic() ? MOSTMB : memoryMB(), start: automatic() ? STARTMB : 0, gpu: cfg.gpu, relay: cfg.relay, wisp: cfg.wisp, corsProxy: cfg.corsProxy,
+  await sent;
+  if (target !== worker) return;
+  const m = { t: 'boot', hold: !!size, state: st && { json: st.head.dev, gz: st.head.gz, mem: st.mem, aux: st.aux }, root: +META.n, initrd: await initrd, blocks, store: keeping || other ? diskName : null, diskSize: MAXDISK * GIB, keep: keeping, memory: automatic() ? MOSTMB : memoryMB(), start: automatic() ? STARTMB : 0, gpu: cfg.gpu, relay: cfg.relay, wisp: cfg.wisp, corsProxy: cfg.corsProxy,
     cmdline: `fb=${cfg.fb} ${size ? `vesper.disk=${size * 1024} ` : ''}${/*@cmdline*/''} ${keeping ? '' : 'vesper.volatile '}${cfg.cmdline}`, sizes: t0 ? [[t0.term.cols, t0.term.rows]] : [] };
   running = true;
-  const transfers = [m.kernel.buffer];
+  const transfers = [];
   if (m.initrd) transfers.push(m.initrd.buffer);
   if (blocks) for (const [, b] of blocks) transfers.push(b.buffer);
   post(m, transfers);
