@@ -279,6 +279,7 @@ struct path {
 	double file, nar;
 	int refs, state;		/* 1 asked for, 2 known, 3 does not exist */
 	int round;			/* of collect() */
+	int users;
 	bool here, followed, started, keep;
 	struct path *next, *same;
 };
@@ -961,6 +962,12 @@ static void expect(struct in *in, const char *w)
 	if (strcmp(str(in, b, sizeof(b)), w))
 		die("%s: '%s' expected, not '%s'", in->what, w, b);
 }
+static void cannot_write(const char *path)
+{
+	if (errno == ENOSPC || errno == EDQUOT || errno == EIO)
+		die("the disk is full, or the browser gives Vesper no more room. Remove something; `vpkg clean` takes away what was loaded in vain");
+	die("%s: %s", path, strerror(errno));
+}
 static void node(struct in *in, char *path, size_t at)
 {
 	char t[4096];
@@ -977,7 +984,7 @@ static void node(struct in *in, char *path, size_t at)
 
 		fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
 		if (fd < 0)
-			die("%s: %s", path, strerror(errno));
+			cannot_write(path);
 		for (;;) {
 			str(in, t, sizeof(t));
 			if (!strcmp(t, ")"))
@@ -1002,7 +1009,7 @@ static void node(struct in *in, char *path, size_t at)
 				}
 				first = false;
 				if (write(fd, in->out + in->out_o, k) != (ssize_t)k)
-					die("%s: %s", path, strerror(errno));
+					cannot_write(path);
 				in->out_o += k;
 				left -= k;
 			}
@@ -1017,7 +1024,7 @@ static void node(struct in *in, char *path, size_t at)
 		expect(in, ")");
 	} else if (!strcmp(t, "directory")) {
 		if (mkdir(path, 0755))
-			die("%s: %s", path, strerror(errno));
+			cannot_write(path);
 		while (!strcmp(str(in, t, sizeof(t)), "entry")) {
 			size_t n;
 
@@ -1541,10 +1548,18 @@ static void after_a_crash(void)
 
 /* -------------------------------------------------------------- commands */
 
+static void stopped(int sig)		/* by hand, not with the whole tab: what is in its place is complete */
+{
+	if (!share)
+		sure();
+	_exit(128 + sig);
+}
 static void prepare(void)
 {
 	if (geteuid())
 		die("only root can change what is installed");
+	signal(SIGINT, stopped);
+	signal(SIGTERM, stopped);
 	mkdirs(STORE);
 	mkdirs(DB "/info");
 	mkdirs(DB "/roots");
@@ -1670,7 +1685,7 @@ again:
 	p = choose(k);
 	fprintf(stderr, "\r\033[K");
 	if (!p)
-		die("%s is not available for x86_64", k->attr);
+		die("%s is in the list, but the package server has no build of it for x86_64", k->attr);
 	l = calloc(MOST_PATHS, sizeof(*l));
 	n = todo = 0;
 	disk = load = 0;
@@ -1754,6 +1769,32 @@ static void programs(struct path *p, char *out, size_t max)
 	if (more)
 		snprintf(out + n, max - n, " and %d more", more);
 }
+static int score(struct pkg *k, int argc, char **argv);
+static void unknown(char *name)			/* perhaps one of these? */
+{
+	struct pkg *best[4] = { 0 };
+	char b[512] = "";
+	int s[4] = { 0 };
+
+	for (size_t i = 0; i < n_pkgs; i++) {
+		struct pkg *k = &pkgs[i];
+		int v = strcasestr(k->attr, name) ? score(k, 1, &name) : 0;
+
+		for (int j = 0; j < 4 && v > 0; j++)
+			if (v > s[j]) {
+				struct pkg *t = best[j];
+				int u = s[j];
+
+				best[j] = k;
+				s[j] = v;
+				k = t;
+				v = u;
+			}
+	}
+	for (int j = 0; j < 4 && best[j]; j++)
+		snprintf(b + strlen(b), sizeof(b) - strlen(b), "%s%s", j ? ", " : "; similar names: ", best[j]->attr);
+	die("there is no package called %s%s. Look for one with: vpkg search WORD", name, b);
+}
 static int cmd_install(int argc, char **argv)
 {
 	struct pkg **k = calloc(argc, sizeof(*k));
@@ -1767,7 +1808,7 @@ static int cmd_install(int argc, char **argv)
 	for (int i = 0; i < argc; i++) {
 		k[i] = find(argv[i]);
 		if (!k[i])
-			die("there is no package called %s; try: vpkg search %s", argv[i], argv[i]);
+			unknown(argv[i]);
 	}
 	for (int i = 0; i < argc; i++) {
 		p = install(k[i], true);
@@ -1808,21 +1849,57 @@ static int cmd_size(int argc, char **argv)
 	printf("%.0f %.0f %d\n", load, disk, todo);
 	return 0;
 }
-/* what is installed: name, version, programs */
+/* What is installed: name, version, programs, bytes on the disk, bytes that nothing else needs, entries of the menu.  And in the last line, all together. */
 static int cmd_installed(void)
 {
 	char b[4096];
-	int n;
+	int n, m;
+	double size, own, all = 0;
+	struct dirent *e;
 	struct root *r = roots(&n);
+	struct path **l = calloc(MOST_PATHS, sizeof(*l));
+	DIR *d;
 
-	for (int i = 0; i < n; i++) {
-		struct path *p = path_of(r[i].hash);
+	for (int pass = 0; pass < 2; pass++)		/* first count for how many each part is */
+		for (int i = 0; i < n; i++) {
+			struct path *p = path_of(r[i].hash);
 
-		if (!from_db(p) || !p->here)
-			continue;
-		programs(p, b, sizeof(b));
-		printf("%s\t%s\t%s\n", r[i].name, p->name + HASH + 1, b);
-	}
+			everything = r[i].all;
+			for (bool more = true; more;) {
+				more = false;
+				for (m = 0, collect(p, l, &m); m--;)
+					if (!l[m]->state && !l[m]->started) {
+						more |= from_db(l[m]);
+						l[m]->started = true;
+					}
+			}
+			if (!p->here)
+				continue;
+			size = own = 0;
+			for (m = 0, collect(p, l, &m); m--;) {
+				if (!l[m]->here)
+					continue;
+				if (!pass) {
+					all += l[m]->users++ ? 0 : on_disk(l[m]);
+					continue;
+				}
+				size += on_disk(l[m]);
+				own += l[m]->users == 1 ? on_disk(l[m]) : 0;
+			}
+			if (!pass)
+				continue;
+			programs(p, b, sizeof(b));
+			printf("%s\t%s\t%s\t%.0f\t%.0f\t", r[i].name, p->name + HASH + 1, b, size, own);
+			snprintf(b, sizeof(b), STORE "/%s/share/applications", p->name);
+			d = opendir(b);
+			while (d && (e = readdir(d)))
+				if (e->d_name[0] != '.')
+					printf("%s ", e->d_name);
+			if (d)
+				closedir(d);
+			printf("\n");
+		}
+	printf("\t\t\t%.0f\n", all);
 	return 0;
 }
 static int cmd_run(int argc, char **argv)
@@ -1837,7 +1914,7 @@ static int cmd_run(int argc, char **argv)
 	load_index();
 	k = find(argv[0]);
 	if (!k)
-		die("there is no package called %s", argv[0]);
+		unknown(argv[0]);
 	p = install(k, false);
 	snprintf(b, sizeof(b), STORE "/%s/bin/%s", p->name, *k->prog ? k->prog : k->attr);
 	execv(b, argv);
