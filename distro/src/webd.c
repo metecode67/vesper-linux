@@ -250,7 +250,7 @@ static size_t on_header(char *b, size_t s, size_t n, void *u)
 		curl_easy_getinfo(j->c, CURLINFO_RESPONSE_CODE, &status);
 		if (status == 101)			/* open: nothing else may come for a long time */
 			begin(j);
-	} else if (n > 2 && j->n_heads + n < 60000) {
+	} else if (n > 2 && j->n_heads + n < 60000 && strncasecmp(b, "vesper-", 7)) {	/* those lines are ours */
 		j->heads = realloc(j->heads, j->n_heads + n + 1);
 		memcpy(j->heads + j->n_heads, b, n);
 		j->n_heads += n;

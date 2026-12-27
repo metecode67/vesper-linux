@@ -101,3 +101,68 @@ const mediaParts = function () {
   const kindOf = b => str(b, 4) === 'ftyp' || /^(moov|mdat|free|wide|skip|pnot)$/.test(str(b, 4)) ? 'mp4' : b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3 ? 'webm' : str(b, 0, 3) === 'ID3' || frame(b, 0) ? 'mp3' : str(b, 0) === 'OggS' ? 'ogg' : str(b, 0) === 'RIFF' ? 'wav' : str(b, 0) === 'fLaC' ? 'flac' : b[0] === 255 && (b[1] & 0xf6) === 0xf0 ? 'aac' : '';
   return { cat, head, boxes, find, tracks, initOf, fragment, sidx, mfra, moofTime, webm, cues, elem, clusterTime, mp3, sync, frame, kindOf };
 };
+
+// file: { size, read: async (from, to) => Uint8Array }.  The promise is fulfilled when it plays, and refused when the browser cannot play it in
+// pieces: then the whole file in a Blob may still do.
+const feedMedia = async function (el, file) {
+  const M = mediaParts(), MS = globalThis.MediaSource, B = 1 << 19, AHEAD = 30, KEEP = 30, size = file.size, have = new Map(), no = why => { throw new Error(why); }; if (!MS) no('no MediaSource');
+  const block = i => { let p = have.get(i); have.delete(i); if (!p) { p = (async () => { for (let n = 0; ; n++) try { return await file.read(i * B, Math.min(size, (i + 1) * B)); } catch (e) { if (n > 3 || gone()) throw e; await new Promise(r => setTimeout(r, 400 << n)); } })(); p.catch(() => have.delete(i)); } have.set(i, p); while (have.size > 48) have.delete(have.keys().next().value); return p; };
+  const bytes = async (a, b) => { b = Math.min(b, size); if (a >= b) return new Uint8Array(0); const i = Math.floor(a / B), k = Math.floor((b - 1) / B), l = await Promise.all(Array.from({ length: k - i + 1 }, (_, n) => block(i + n))), all = l.length > 1 ? M.cat(l) : l[0]; return all.subarray(a - i * B, b - i * B); };
+  let at = '', ended = false; const gone = () => ended || !!at && el.src !== at;
+  // ---- a lane: what goes into one SourceBuffer.  seek(t) goes to the piece with that time, more() gives the next one, or null at the end
+  const listed = (type, init, list, piece, end) => { let k = 0; return { type, init, end, next: () => k < list.length ? list[k] : end, seek(t) { k = 0; while (k + 1 < list.length && list[k + 1] <= t + 0.01) k++; }, async more() { return k < list.length ? piece(k++) : null; } }; };
+  const spans = (type, init, list, end) => listed(type, init, list.map(x => x.t), k => bytes(list[k].at, k + 1 < list.length ? list[k + 1].at : size), end);
+  // without a list: one piece after the other, and for another time a search for the place.  look(at) -> { t, at }: the first beginning of something from there on
+  const searched = (type, init, from, end, look, exact) => { let p = from; return { type, init, end, async seek(t) { let a = from, b = size, hit = { t: 0, at: from }; if (t > 0.5) for (let n = 0; n < 12 && b - a > 65536; n++) { const x = await look(n || !end ? (a + b) / 2 : from + (size - from) * Math.min(0.98, Math.max(0, t - 2) / end)); if (!x || x.t > t) b = x ? Math.min(b, x.at, (a + b) / 2) : (a + b) / 2; else { a = Math.max(a + 1, x.at); hit = x; if (t - x.t < 4) break; } } p = hit.at; if (exact) this.shift = hit.t; }, async more() { if (p >= size) return null; const b = await bytes(p, p + B); p += b.length; return b; } }; };
+  const mp4 = async () => {
+    let i = 0, moov = null, list = null, frag = -1; const heads = [];
+    for (let n = 0; i + 8 <= size && n < 200; n++) {
+      const h = M.head(await bytes(i, i + 16).then(b => { const r = new Uint8Array(16); r.set(b); return r; }), 0), to = h.size ? i + h.size : size; if (h.size && h.size < h.h) no('not an MP4 file'); if (h.name === 'moov') { if (h.size > 1e8) no('too long'); moov = (await bytes(i, to)).slice(h.h); heads.push([i, to]); } else if (h.name === 'sidx') { list = M.sidx(await bytes(i + h.h, to), to); } else if (h.name === 'moof') { frag = i; break; } else if (h.name === 'ftyp') heads.push([i, to]); if (moov && h.name !== 'sidx' && !M.find(moov, 'mvex')) break; i = to;
+    }
+    if (!moov) no('no table of contents'); const all = M.tracks(moov, frag < 0), one = k => all.find(t => t.kind === k && t.codec), tracks = [one('video'), one('audio')].filter(Boolean); if (!tracks.length) no('nothing to play'); const video = tracks[0].kind === 'video', ok = (k, c) => MS.isTypeSupported(`${k}/mp4; codecs="${c}"`);
+    if (frag >= 0) {
+      const type = `${video ? 'video' : 'audio'}/mp4; codecs="${all.map(t => t.codec).filter(Boolean).join(',')}"`, init = M.cat(await Promise.all(heads.map(([a, b]) => bytes(a, b)))), rates = new Map(all.map(t => [t.id, t.rate])); let end = list && list.end; if (!end) { const x = M.find(moov, 'mvex', 'mehd'), v = M.find(moov, 'mvhd'), n = (b, i) => new DataView(b.buffer, b.byteOffset, b.length).getUint32(i); end = (x ? n(x, x[0] ? 8 : 4) : v[0] ? n(v, 28) : n(v, 16)) / n(v, v[0] ? 20 : 12); }
+      if (!list && size > 16) { const b = await bytes(size - 16, size), n = new DataView(b.buffer, b.byteOffset, 16).getUint32(12); if (String.fromCharCode(...b.subarray(4, 8)) === 'mfro' && n < 1e7 && n < size) { const x = M.mfra((await bytes(size - n, size)).subarray(8), moov); if (x && x.list.length > 1) list = x; } }
+      if (list) { const l = list.list, n = l.length - 1; if (!end) end = l[n].t + (l[n].t - l[0].t) / (n || 1); return [spans(type, init, l, end)]; }
+      return [searched(type, init, frag, end, async p => { p = Math.floor(p); const b = await bytes(p, p + 8 * B); for (let i = 4; i + 24 < b.length; i++) if (b[i] === 109 && b[i + 1] === 111 && b[i + 2] === 111 && b[i + 3] === 102) { const t = M.moofTime(b, i - 4, rates); if (t !== null) return { t, at: p + i - 4 }; } return null; })];
+    }
+    let seq = 0; const good = tracks.filter(t => ok(t.kind, t.codec)); if (good.length < tracks.length && !good.some(t => t.kind === 'video')) no('unknown codec');
+    return good.map(t => listed(`${t.kind}/mp4; codecs="${t.codec}"`, M.initOf(t), t.cuts.map(i => (t.dts[i] - t.skip + t.wait) / t.rate), async k => {
+      const a = t.cuts[k], b = k + 1 < t.cuts.length ? t.cuts[k + 1] : t.n; let lo = Infinity, hi = 0; for (let i = a; i < b; i++) { lo = Math.min(lo, t.at[i]); hi = Math.max(hi, t.at[i] + t.size[i]); }
+      if (hi > size) return null; if (hi - lo < 4e7) { const d = await bytes(lo, hi); return M.fragment(t, a, b, ++seq, (at, n) => d.subarray(at - lo, at - lo + n)); }
+      const d = new Map(); for (let i = a; i < b; i++) d.set(t.at[i], await bytes(t.at[i], t.at[i] + t.size[i])); return M.fragment(t, a, b, ++seq, at => d.get(at));
+    }, t.end));
+  };
+  const webm = async () => {
+    let w = null; for (let n = B / 4; !w && n <= 32 * B; n *= 4) { w = M.webm(await bytes(0, n)); if (n >= size) break; } if (!w) no('not a WebM file'); const type = `${w.video ? 'video' : 'audio'}/webm; codecs="${w.codecs.join(',')}"`, init = (await bytes(0, w.init)).slice();
+    if (!w.list && w.cues) { const e = M.elem(await bytes(w.cues, w.cues + 16), 0); if (e && e.id === 0x1c53bb6b && e.size > 0) w.list = M.cues((await bytes(w.cues + e.at, w.cues + e.at + e.size)).slice(), w); } if (w.list && w.list.length > 1) { if (w.list[0].at > w.init) w.list.unshift({ t: 0, at: w.init }); return [spans(type, init, w.list, w.end)]; }
+    return [searched(type, init, w.init, w.end, async p => { p = Math.floor(p); const b = await bytes(p, p + 12 * B); for (let i = 0; i + 16 < b.length; i++) if (b[i] === 0x1f && b[i + 1] === 0x43 && b[i + 2] === 0xb6 && b[i + 3] === 0x75) { const t = M.clusterTime(b, i, w.tick); if (t !== null) return { t, at: p + i }; } return null; })];
+  };
+  const mp3 = async () => {
+    let m = M.mp3(await bytes(0, B / 4), size); if (m && !m.end) { const i = m.from; m = M.mp3(await bytes(i, i + B / 4), size - i); if (m) m.from += i; } if (!m || !m.end) no('not an MP3 file');
+    return [searched('audio/mpeg', null, m.from, m.end, async p => { p = Math.floor(p); const b = await bytes(p, p + 16384), i = M.sync(b); return i < 0 ? null : { t: (p + i - m.from) / (size - m.from) * m.end, at: p + i }; }, true)];
+  };
+  const first = await bytes(0, Math.min(size, 4096)), kind = M.kindOf(first), lanes = kind === 'mp4' ? await mp4() : kind === 'webm' ? await webm() : kind === 'mp3' ? await mp3() : no('only as a whole'); for (const l of lanes) if (!MS.isTypeSupported(l.type)) no('unknown codec: ' + l.type);
+  // ---- playing it
+  const ms = new MS(), opened = new Promise(r => ms.addEventListener('sourceopen', r, { once: true })); el.src = at = URL.createObjectURL(ms); await opened; URL.revokeObjectURL(at); const end = Math.max(...lanes.map(l => l.end || 0));
+  const step = (l, f) => new Promise((ok, bad) => { const s = l.sb, done = e => { s.removeEventListener('updateend', done); s.removeEventListener('error', done); e.type === 'error' ? bad(new Error('cannot be decoded')) : ok(); }; s.addEventListener('updateend', done); s.addEventListener('error', done); try { f(s); } catch (e) { s.removeEventListener('updateend', done); s.removeEventListener('error', done); bad(e); } });
+  const until = (l, t) => { const b = l.sb.buffered; let e = t, in_ = false; for (let i = 0; i < b.length; i++) if (b.start(i) <= e + 0.3 && b.end(i) > e) { e = b.end(i); in_ = true; } return in_ ? e : t; };
+  const drop = async (l, a, b) => { if (b > a && ms.readyState !== 'ended') await step(l, s => s.remove(a, b)); };
+  const add = async (l, b) => { for (let n = 0; !gone(); n++) try { await step(l, s => s.appendBuffer(b)); return; } catch (e) { if (e.name !== 'QuotaExceededError' || n > 60) throw e; const t = el.currentTime; await drop(l, 0, t - 2 / (n + 1)); if (n) { await drop(l, t + AHEAD, 1e9); await new Promise(r => setTimeout(r, 1000)); } } };
+  try { for (const l of lanes) l.sb = ms.addSourceBuffer(l.type); for (const l of lanes) if (l.init) await add(l, l.init); if (end) ms.duration = end; } catch (e) { ended = true; throw e; }
+  const asleep = new Set(), wake = () => { for (const r of asleep) r(); asleep.clear(); }; let started, failed; const start = new Promise((ok, bad) => { started = ok; failed = bad; });
+  const seeking = () => { const t = el.currentTime; for (const l of lanes) { const e = until(l, t); if (Math.abs(e - l.front) > 0.3) l.want = e; } wake(); }, poke = () => wake(), over = () => { ended = true; wake(); };
+  // a little gap, as many films have at their beginning, is no reason to stop
+  const stuck = () => { const t = el.currentTime, b = el.buffered; if (!el.seeking) for (let i = 0; i < b.length; i++) if (b.start(i) > t && b.start(i) - t < 0.5) { el.currentTime = b.start(i) + 0.001; return; } }; el.addEventListener('seeking', seeking); el.addEventListener('timeupdate', poke); el.addEventListener('waiting', stuck); el.addEventListener('emptied', over);
+  const run = async l => {
+    l.front = 0; l.want = null;
+    while (!gone()) {
+      if (l.want !== null) { const t = l.want; l.want = null; l.done = false; if (ms.readyState === 'open') l.sb.abort(); await l.seek(t); if (l.shift !== undefined) l.sb.timestampOffset = l.shift; l.front = until(l, t); continue; }
+      const t = el.currentTime, e = until(l, t); if (l.done || e - t > AHEAD || l.next && l.next() - t > 2 * AHEAD) { if (l.sb.buffered.length && l.sb.buffered.start(0) < t - 2 * KEEP) await drop(l, 0, t - KEEP); if (l.want === null && !gone()) await new Promise(r => { asleep.add(r); setTimeout(r, 1000); }); continue; }
+      const b = await l.more(); if (l.want !== null || gone()) continue; if (!b || !b.length) { l.done = true; if (lanes.every(l => l.done) && ms.readyState === 'open') { for (const l of lanes) while (l.sb.updating) await new Promise(r => setTimeout(r, 20)); if (ms.readyState === 'open' && lanes.every(l => l.done)) ms.endOfStream(); } continue; }
+      await add(l, b); l.front = until(l, l.want === null ? el.currentTime : l.want); started();
+    }
+  };
+  Promise.all(lanes.map(run)).then(started, e => { failed(e); if (!gone() && ms.readyState === 'open') try { ms.endOfStream('network'); } catch {} }).finally(() => { ended = true; el.removeEventListener('seeking', seeking); el.removeEventListener('timeupdate', poke); el.removeEventListener('waiting', stuck); el.removeEventListener('emptied', over); });
+  return start;
+};

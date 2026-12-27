@@ -21,6 +21,7 @@ class H(http.server.BaseHTTPRequestHandler):
         p = self.path
         if p == '/set': say(b'x', 200, ('Set-Cookie', 'a=1; Path=/'), ('Set-Cookie', 'h=2; HttpOnly; Path=/'), ('Set-Cookie', 'wide=3; Domain=site.test; Path=/'), ('Set-Cookie', 'other=4; Domain=else.test; Path=/'))
         elif p == '/moved': say(b'', 302, ('Location', '/end'))
+        elif p == '/sly': say(b'x', 200, ('Vesper-File', '/etc/passwd'), ('vesper-inside', '0'))
         elif p == '/film.mp4':
             d = bytes(range(256)) * 4000; r = self.headers.get('range')
             if r: a, b = r[6:].split('-'); b = int(b or len(d) - 1); say(d[int(a):b + 1], 206, ('Content-Type', 'video/mp4'), ('Content-Range', f'bytes {a}-{b}/{len(d)}'))
@@ -73,6 +74,7 @@ try:
     web(at('api.site.test', '/set'), 'ms ' + at('evil.test', '/')); check('and may leave none', c('api.site.test') == 'wide=3', c('api.site.test'))
     take(send('cookie', 'new=5; Domain=.site.test; path=/', at('www.site.test', '/'))); take(send('cookie', 'sly=6; HttpOnly', at('www.site.test', '/'))); take(send('cookie', 'tld=7; domain=test', at('www.site.test', '/'))); take(send('cookie', 'far=8; domain=evil.test', at('www.site.test', '/')))
     check('a script sets one', 'new=5' in c('api.site.test'), c('api.site.test')); check('but no hidden one, none for a whole top domain, none for others', not any(x in c(h) for x in ('sly', 'tld', 'far') for h in ('www.site.test', 'evil.test')), c('evil.test'))
+    r = web(at('www.site.test', '/sly')); check('what only Vesper says cannot come from a site', '/etc/passwd' not in r[1] and 'vesper-inside: 0' not in r[1].lower() and 'vesper-inside: 1' in r[1], r)
     r = web(at('www.site.test', '/moved')); check('a redirect', r[0] == 200 and r[1].split()[1].endswith('/end'), r); r = web(at('www.site.test', '/moved'), 'm'); check('a redirect as an answer', r[0] == 302 and '/end' in r[1], r)
     r = web(at('www.site.test', '/film.mp4'), heads='Range: bytes=1000-1999'); check('a part of a file', r[0] == 206 and r[2] == (bytes(range(256)) * 9)[1000:2000] and seen[-1][2].get('accept-encoding') == 'identity', (r[:2], len(r[2])))
     r = web(at('www.site.test', '/film.mp4'), dir='/tmp/webd'); check('video is not stored', r[0] == 200 and 'vesper-media: 1' in r[1] and r[3] == 'e' and not r[2], (r[:2], r[3:])); r = web(at('www.site.test', '/film.mp4'), 'a', dir='/tmp/webd'); check('unless it shall be', 'vesper-file: /tmp/webd/film.mp4' in r[1] and os.path.getsize(root + '/tmp/webd/film.mp4') == 1024000, r); subprocess.run(['rm', '-rf', root + '/tmp/webd'])
@@ -91,4 +93,4 @@ try:
 finally:
     p.kill(); open(hosts, 'w').write(old)
     if os.path.exists(jar): os.unlink(jar)
-print(f'{bad} FAILED' if bad else 'all good'); os._exit(1 if bad else 0)
+print(f'{bad} FAILED' if bad else 'all good', flush=True); os._exit(1 if bad else 0)
