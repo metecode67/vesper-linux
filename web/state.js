@@ -11,7 +11,7 @@ async function pageState() {
   await Promise.all([...terms.values()].map(t => new Promise(r => t.term.write('', r)))); const active = Win.active;
   const mark = w => ({ ...geo(w), on: w === active || undefined }), views = [...dusk.views.values()];
   return {
-    terms: [...terms.values()].map(t => ({ port: t.port, name: t.name, title: t.win.title, icon: t.o, cols: t.term.cols, rows: t.term.rows, away: !!t.win.away, text: t.keep.serialize({ scrollback: 4000 }), geo: mark(t.win) })),
+    terms: termStates(mark),
     views: views.map(v => ({ p: v.p, tree: v.tree, icon: v.icon ? base64(v.icon) : null, geo: v.win ? mark(v.win) : null })), up: dusk.up, cursor: dusk.cursor ? base64(dusk.cursor) : null, text: dusk.text || '',
     files: [...fileWins].map(f => ({ tabs: f.tabs.map(t => t.path).filter(Boolean), at: f.tabs.indexOf(f.view), geo: mark(f.win) })), watches: [...fs.watchers.keys()], calls: fs.n,
     editors: [...Win.all].filter(w => w.editing).map(w => ({ path: w.editing(), draft: w.draft(), geo: mark(w) })), screen: screenWin && screenWin.used ? mark(screenWin) : null,
@@ -19,9 +19,7 @@ async function pageState() {
 }
 function restorePage(s) {
   const jobs = [], later = (g, f) => jobs.push([g ? g.z : 0, g, f]);
-  for (const t of s.terms) later(t.geo, () => {
-    const i = t.icon && t.icon.i && t.icon.i.every(x => /^\w+$/.test(x)) ? { i: t.icon.i } : null, n = makeTerm(t.port, t.name, { icon: i ? iconFor(i) : undefined, of: i, saved: t }); n.win.setTitle(t.title); if (t.away) { n.win.root.remove(); n.win.task.remove(); n.win.away = true; } return n.win;
-  });
+  const terminal = termRestorer(); for (const t of s.terms) later(t.geo, () => terminal(t));
   // windows of programs, as their messages would come; what belongs to another window comes after it
   if (s.up) { dusk.up = true; dusk.text = s.text; if (s.cursor) duskMessage(fromBase64(s.cursor)); }
   const show = v => { fromDusk.w(JSON.stringify(v.p)); if (v.icon) fromDusk.i(fromBase64(v.icon)); if (v.tree) fromDusk.t(v.tree); const x = dusk.views.get(v.p.id); return x && x.win; };

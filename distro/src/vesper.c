@@ -262,6 +262,7 @@ static int stage1(void)
 struct svc { char name[48]; pid_t pid; int want, fails; time_t since; } svcs[32];
 static int n_svcs;
 static pid_t console_pid[2];
+static time_t console_since;
 static volatile sig_atomic_t pending_power;
 
 static bool disabled(const char *name)
@@ -342,6 +343,8 @@ static pid_t getty(const char *tty, const char *term)
 	if (fd > 2)
 		close(fd);
 	setenv("TERM", term, 1);
+	if (strcmp(term, "linux"))
+		setenv("COLORTERM", "truecolor", 1);
 	setenv("HOME", "/root", 1); setenv("USER", "root", 1); setenv("LOGNAME", "root", 1); setenv("SHELL", "/bin/bash", 1);
 	if (chdir("/root"))
 		chdir("/");
@@ -350,6 +353,17 @@ static pid_t getty(const char *tty, const char *term)
 	_exit(1);
 }
 static void on_power(int s) { pending_power = s; }
+/* The shell of the first terminal has ended: the page closes its window (web/term.js), and the next shell waits there for a new one. */
+static void shell_left(void)
+{
+	int fd = open("/dev/hvc0", O_WRONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+
+	if (fd < 0)
+		return;
+	if (write(fd, "\033c\033]777;ended\a", 14) < 0)
+		perror("/dev/hvc0");
+	close(fd);
+}
 
 static void shut_down(int sig)
 {
@@ -494,7 +508,7 @@ static int init_main(int argc, char **argv)
 				svc_start(s);
 		}
 		if (console_pid[0] <= 0)
-			console_pid[0] = getty("/dev/hvc0", "xterm-256color");
+			console_pid[0] = getty("/dev/hvc0", "xterm-256color"), console_since = now;
 		if (console_pid[1] <= 0 && !single && !access("/dev/tty1", F_OK))
 			console_pid[1] = getty("/dev/tty1", "linux");
 		if (ppoll(&pf, 1, wait, &old) > 0)
@@ -504,8 +518,11 @@ static int init_main(int argc, char **argv)
 		pending_power = 0;
 		while ((p = waitpid(-1, NULL, WNOHANG)) > 0) {
 			for (i = 0; i < 2; i++)
-				if (console_pid[i] == p)
+				if (console_pid[i] == p) {
 					console_pid[i] = 0;
+					if (!i && time(NULL) - console_since > 1)
+						shell_left();
+				}
 			for (i = 0; i < n_svcs; i++)
 				if (svcs[i].pid == p) {
 					svcs[i].pid = 0;
@@ -664,7 +681,7 @@ static void environment(void)
 	if (chdir("/root"))
 		chdir("/");
 }
-static void open_shell(int port, const char *cmd)
+static void open_shell(int port, const char *cmd, const char *dir)
 {
 	char tty[32], *script = NULL;
 	unsigned i;
@@ -698,6 +715,8 @@ static void open_shell(int port, const char *cmd)
 			close(fd);
 		setenv("TERM", "xterm-256color", 1); setenv("COLORTERM", "truecolor", 1);
 		environment();
+		if (dir && *dir && chdir(dir))
+			fprintf(stderr, "%s: %s\r\n", dir, strerror(errno));
 		if (script)
 			execl("/bin/bash", "-bash", "-lc", script, NULL);
 		else
@@ -840,8 +859,8 @@ static void message(char *m, size_t n)
 	switch (m[0]) {
 	case 'C': certificates(m + 1, n - 1); break;
 	case 'T': time_zone(m + 1); break;
-	case 'L': open_shell(id, NULL); break;
-	case 'R': open_shell(id, m + 2); break;
+	case 'L': open_shell(id, NULL, n > 2 ? m + 2 : NULL); break;
+	case 'R': open_shell(id, m + 2, NULL); break;
 	case 'D': run_on_screen(m + 1); break;
 	case 'H':
 		for (i = 0; i < 16; i++)

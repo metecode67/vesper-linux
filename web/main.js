@@ -115,7 +115,7 @@ async function growDisk(free, all) {   // in MiB.  There should always be some G
 // ------------------------------------------------------------- the machine
 let keeping = false, release = null, asked = 0;
 const onworker = {
-  out(d) { const t = terms.get(d.port); if (t) { t.term.write(d.b); if (Win.active !== t.win) t.win.task.classList.add('news'); } },
+  out(d) { termOut(d.port, d.b); },
   rom(d) { const w = worker; if (!guestReady && !firstPieces.has(d.i)) late.push(d.i); pushing.delete(d.i); piece(d.i).then(v => sendPiece(w, d.i, v), broken); },
   compiled() {}, log(d) { console.log('machine:', d.s); }, netlog(d) { console.info('net:', d.s); },
   fb(d) { fbSize = [d.w, d.h]; },
@@ -154,8 +154,7 @@ function stop(keepLock) {
   fs.reset(); dusk.reset(); if (screenWin) { screenWin.used = false; screenWin.destroy(); }
   if (deskView) { deskView.close(); deskView = null; $('#icons').replaceChildren(); }
   for (const w of [...Win.all]) if (w.root.classList.contains('filewin')) w.destroy();
-  for (const t of [...terms.values()]) { t.win.destroy(); t.term.dispose(); }
-  terms.clear(); for (const f of starting.values()) f();
+  closeTerms(); for (const f of starting.values()) f();
 }
 // two machines must not write the same disk
 const lockDisk = () => new Promise(ok => {
@@ -228,5 +227,5 @@ async function start() {
 }
 document.addEventListener('visibilitychange', () => { if (document.hidden) { if (guestReady) ctl('S'); post({ t: 'save' }); } });
 addEventListener('beforeunload', e => { post({ t: 'save' }); if (feeding) e.preventDefault(); });
-window.vesper = { unpack, cfg, terms, post, ctl, fs, dusk, Win, newShell, openFiles, openEditor, openViewer, openPreview, openWeb, openSettings, openScreen, openSoftware, openMonitor, launch, late, saveState, loadState, sleep, get ready() { return guestReady; } };
+window.vesper = { unpack, cfg, terms, post, ctl, fs, dusk, Win, newShell, openFiles, openEditor, openViewer, openPreview, openWeb, setScheme: paintTerms, openSettings, openScreen, openSoftware, openMonitor, launch, late, saveState, loadState, sleep, get ready() { return guestReady; } };
 start();
