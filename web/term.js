@@ -106,7 +106,10 @@ function makeTerm(port, name, opts = {}) {
     // what its tab and window are called: as the program says, or what runs, or where
     get called() { return this.title || this.run && this.run.shown && this.run.cmd || (this.name !== 'Terminal' ? this.name : !this.cwd || this.cwd === HOME ? 'Terminal' : homely(this.cwd)); },
     name1() { const s = this.called; if (!this.host) return; this.label.textContent = this.tab.title = s; if (this.host.at === this && this.host.win.title !== s) this.host.win.setTitle(s); },
-    size() { if (!view.clientWidth || !view.isConnected) return; const b = this.term.buffer.active, end = b.viewportY === b.baseY; this.fit.fit(); if (end) this.term.scrollToBottom(); },
+    size() {
+      if (!view.clientWidth || !view.isConnected) return; const { term } = this, b = term.buffer.active, end = b.viewportY === b.baseY, { rows } = term; this.fit.fit();
+      if (end && term.rows !== rows) { const d = term.onRender(() => { d.dispose(); setTimeout(() => { if (terms.get(port) === t) term.scrollToBottom(); }); }); }       // xterm.js goes back to where it was
+    },
     copy() { const s = this.term.getSelection(); if (s) copied(s, true); }, paste() { this.term.focus(); navigator.clipboard.readText().then(s => this.term.paste(s), () => toast('This browser does not let the page look at the clipboard. Press Ctrl+Shift+V to paste here.')); },
     into(host) { host.add(this); this.term.options.fontSize = host.font; host.show(this); },
     // what the last command printed, or the one that runs now
