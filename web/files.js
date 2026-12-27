@@ -2,20 +2,27 @@
 const GONE = 'The machine was restarted';
 const fs = {
   n: 0, calls: new Map(), up: false, queue: [], watchers: new Map(),
-  // -> { data, text }; more: { onpart, onprogress, id }
+  // -> { data, text }; more: { onpart(bytes), onprogress(done, all, files, name), onquestion(kind, strings, bytes) -> a letter, or a promise of it, id(its number) }
   call(op, ...a) {
     const more = typeof a[a.length - 1] === 'object' && !Array.isArray(a[a.length - 1]) ? a.pop() : {}, id = String(++this.n), args = a.flat();
     if (more.id) more.id(id);
     return new Promise((ok, no) => { this.calls.set(id, { ok, no, parts: [], more }); this.send(id, op, ...args); });
   },
-  send(...a) { const b = enc.encode(a.join('\0') + '\0'); if (b.length > 60000) { const c = this.calls.get(a[0]); if (c) { this.calls.delete(a[0]); c.no(new Error('Too many files at once')); } return; } if (this.up) post({ t: 'ctl', ch: 2, b }, [b.buffer]); else this.queue.push(b); },
+  // a request that is too long for one message goes in pieces
+  send(...a) {
+    const one = a => { const b = enc.encode(a.join('\0') + '\0'); if (this.up) post({ t: 'ctl', ch: 2, b }, [b.buffer]); else this.queue.push(b); };
+    if (a.length < 100 || a.reduce((n, s) => n + s.length + 1, 0) < 16000) return one(a);
+    const id = a[0]; let l = [], n = 0; for (const s of a.slice(1)) { l.push(s); n += s.length + 1; if (n > 15000) { one([id, '+', ...l]); l = []; n = 0; } } one([id, '.', ...l]);
+  },
+  feed(id, kind, data) { const h = enc.encode(`${id}\0data\0${kind}`), d = typeof data === 'string' ? enc.encode(data) : data, b = new Uint8Array(h.length + d.length); b.set(h); b.set(d, h.length); post({ t: 'ctl', ch: 2, b }, [b.buffer]); },
   message(b) {
     const z = b.indexOf(0, 1), id = dec.decode(b.subarray(1, z)), d = b.subarray(z + 1), kind = String.fromCharCode(b[0]);
     if (kind === 'e' && id === '0') { this.up = true; for (const q of this.queue.splice(0)) post({ t: 'ctl', ch: 2, b: q }, [q.buffer]); for (const w of this.watchers.values()) this.send(w.id, 'watch', w.path); return; }
     if (kind === 'w') { const w = this.watchers.get(id); if (w && !w.t) w.t = setTimeout(() => { w.t = 0; if (this.watchers.has(id)) w.f(); }, 160); return; }
     const c = this.calls.get(id); if (!c) return;
     if (kind === 'd') { if (c.more.onpart) c.more.onpart(d); else c.parts.push(d); }
-    else if (kind === 'p') { if (c.more.onprogress) { const [, a, t, n] = /^(-?\d+) (-?\d+) ([^]*)$/.exec(dec.decode(d)); c.more.onprogress(+a, +t, n); } }
+    else if (kind === 'p') { if (c.more.onprogress) { const [, a, t, k, n] = /^(-?\d+) (-?\d+) (\d+) ([^]*)$/.exec(dec.decode(d)); c.more.onprogress(+a, +t, +k, n); } }
+    else if (kind === 'q') { const [what, ...l] = dec.decode(d).split('\0'); Promise.resolve(c.more.onquestion ? c.more.onquestion(what, l) : 'x').catch(() => 'x').then(x => this.send('0', 'answer', id, x)); }
     else { this.calls.delete(id); if (kind === 'e') c.ok({ data: cat(...c.parts), text: dec.decode(d) }); else c.no(new Error(dec.decode(d))); }
   },
   cancel(id) { this.send('0', 'cancel', id); },
