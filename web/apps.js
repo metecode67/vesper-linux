@@ -192,6 +192,7 @@ function openSettings(page = 'look') {
         el('h3', {}, 'The whole page'), note('“Save as HTML” puts your machine into a copy of this page: one file that you open anywhere to go on.'), el('div', { class: 'btns' }, b('Save as HTML', () => snapshot('html')))];
       return [el('h3', {}, 'Running machine'), ...files, el('h3', {}, 'In this browser'), check('keep', 'Keep changes in this browser (from the next start on)'), s, el('div', { class: 'btns' }, b('Sleep now', () => sleep())), note('Asleep, the programs that are open are kept in this browser as well. They go on when you come back to this page.'),
         el('h3', {}, 'Start afresh'), note('Erasing the disk removes your files and what you installed. Wiping also removes the settings and everything else that Vesper stored in this browser.'), el('div', { class: 'btns' }, b('Erase the disk', () => eraseDisk(), 'warn'), b('Wipe all storage', () => wipeAll(), 'danger'))]; }],
+    folders: ['Folders', 'link', () => sharePage()],
     net: ['Network', 'globe', () => {
       const address = el('input', { type: 'text', value: cfg.wisp, placeholder: 'ws://127.0.0.1:8771/…/', spellcheck: false, onchange: () => { const u = address.value.trim(); if (u && !/^wss?:\/\/[^/]+/.test(u)) { toast('The address of a relay begins with ws:// or wss://', true); return; } cfg.wisp = u; saveCfg(); relayUp = false; post({ t: 'relay', url: u }); relayShown(); } });
       setTimeout(relayShown);
@@ -204,6 +205,6 @@ function openSettings(page = 'look') {
   };
   const body = el('div', { class: 'setbody' }), nav = el('nav', { class: 'places' }), box = el('div', { class: 'settings' }, nav, body);
   settingsWin = new Win({ title: 'Settings', icon: tile('sliders', 'ash'), w: 680, h: 480, min: [340, 260], content: box, ondestroy: () => { settingsWin = null; } });
-  settingsWin.page = p => { const had = nav.contains(document.activeElement); nav.replaceChildren(...Object.entries(PAGES).map(([k, [n, ic]]) => { const b = el('button', { 'aria-current': k === p ? 'page' : undefined, class: 'place' + (k === p ? ' on' : ''), onclick: () => settingsWin.page(k), html: icon(ic) }); b.append(el('span', {}, n)); return b; })); body.replaceChildren(el('h2', {}, PAGES[p][0]), ...PAGES[p][2]()); body.scrollTop = 0; const on = $('.on', nav); on.scrollIntoView({ block: 'nearest', inline: 'center' }); if (had) on.focus({ preventScroll: true }); };
+  settingsWin.page = p => { settingsWin.at = p; const had = nav.contains(document.activeElement); nav.replaceChildren(...Object.entries(PAGES).map(([k, [n, ic]]) => { const b = el('button', { 'aria-current': k === p ? 'page' : undefined, class: 'place' + (k === p ? ' on' : ''), onclick: () => settingsWin.page(k), html: icon(ic) }); b.append(el('span', {}, n)); return b; })); body.replaceChildren(el('h2', {}, PAGES[p][0]), ...PAGES[p][2]()); body.scrollTop = 0; const on = $('.on', nav); on.scrollIntoView({ block: 'nearest', inline: 'center' }); if (had) on.focus({ preventScroll: true }); };
   settingsWin.page(page);
 }

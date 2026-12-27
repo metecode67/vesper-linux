@@ -137,6 +137,7 @@ const onworker = {
   halt(d) { running = false; if (d.why === 1) { stop(); start(); } else powerOff(); },
   panic(d) { cover('The kernel panicked', 'The machine has stopped. Starting again usually helps; if it does not, erase the disk.', [['Start again', () => { cover(); stop(); start(); }, true], ['Look at the console', () => { cover(); newShell(); }], ['Erase the disk…', () => eraseDisk()]], d.s); },
   crash(d) { cover('The machine crashed', 'Something in the emulated hardware went wrong. This is a bug in Vesper, not in your program.', [['Start again', () => { cover(); stop(); start(); }, true]], d.s); },
+  folder(d) { shareSays(d); },
   got(d) { const p = pendingGets.get(d.id); pendingGets.delete(d.id); if (p) d.err ? p[1](new Error(d.err)) : p[0](d.r); },
 };
 async function notStored(d) {
@@ -228,5 +229,5 @@ async function start() {
 }
 document.addEventListener('visibilitychange', () => { if (document.hidden) { if (guestReady) ctl('S'); post({ t: 'save' }); } });
 addEventListener('beforeunload', e => { post({ t: 'save' }); if (feeding) e.preventDefault(); });
-window.vesper = { unpack, cfg, terms, post, ctl, fs, dusk, Win, newShell, openFiles, openEditor, openViewer, openPreview, openWeb, openSettings, openScreen, openSoftware, openMonitor, launch, late, saveState, loadState, sleep, get ready() { return guestReady; } };
+window.vesper = { unpack, cfg, terms, post, ctl, fs, dusk, Win, newShell, openFiles, openEditor, openViewer, openPreview, openWeb, openSettings, openScreen, openSoftware, openMonitor, launch, late, saveState, loadState, sleep, shares, connectShare, disconnectShare, hostFile, get ready() { return guestReady; } };
 start();

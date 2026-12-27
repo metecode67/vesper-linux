@@ -75,7 +75,7 @@ function sharePage() {
     el('p', { class: 'note' }, canPick ? 'What a program writes reaches your computer when it closes the file. Links, permissions and owners cannot be stored in such a folder.' : canList ? 'This browser lets a page only read folders, as they are at the moment when you choose them. Chrome and Edge can also write, and see what changes.' : 'This browser cannot open folders. Chrome and Edge can.')];
 }
 const sharePlaces = () => [...[...shares.values()].map(s => ({ path: mountOf(s), icon: 'link', name: s.name, off: !s.on, run: s.on ? null : () => reconnectShare(s), menu: s.on ? ['-', { label: 'Disconnect', run: () => disconnectShare(s) }, { label: 'Settings…', run: () => openSettings('folders') }] : [{ label: 'Connect', run: () => reconnectShare(s) }, { label: 'Forget', run: () => forgetShare(s) }] })),
-  ...(canPick || canList ? [{ path: null, icon: 'plus', name: 'Connect a folder…', run: pickShare, ready: shareDrop }] : [])];
+  ...(canPick || canList ? [{ path: null, icon: 'plus', name: 'Connect a folder…', off: true, run: pickShare, ready: shareDrop }] : [])];
 
 // ---- with the worker
 const askWorker = d => new Promise((ok, no) => { const id = ++askedFile; askedFiles.set(id, [ok, no]); post({ t: 'folder', id, ...d }); setTimeout(() => { if (askedFiles.delete(id)) no(new Error('The machine does not answer.')); }, 60000); });
