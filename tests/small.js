@@ -1,7 +1,7 @@
 // [SHOT=PREFIX] node tests/small.js FILE.html [WINDOW...]: each window of the desktop itself on a phone and on a tablet, light and dark: is all of it there, and large enough for a finger?
 const { chromium } = require('playwright'), path = require('path');
 const WINDOWS = {      // what opens them, and what to wait for
-  files: ['openFiles', '/usr', '.filewin .item'], editor: ['openEditor', '/etc/profile', '.win.active textarea, .win.active [contenteditable]'], monitor: ['openMonitor'], software: ['openSoftware'], windows: ['openWindowsPrograms'], web: ['openWeb', 'http://127.0.0.1:1/'],
+  terminal: ['newShell'], files: ['openFiles', '/usr', '.filewin .item'], editor: ['openEditor', '/etc/profile', '.win.active textarea, .win.active [contenteditable]'], monitor: ['openMonitor'], software: ['openSoftware'], windows: ['openWindowsPrograms'], web: ['openWeb', 'http://127.0.0.1:1/'],
   look: ['openSettings', 'look'], keys: ['openSettings', 'keys'], machine: ['openSettings', 'machine'], disk: ['openSettings', 'disk'], net: ['openSettings', 'net'], about: ['openSettings', 'about'],
 };
 const SCREENS = [['phone', { width: 390, height: 844 }, 'light'], ['phone', { width: 390, height: 844 }, 'dark'], ['tablet', { width: 820, height: 1180 }, 'dark']];
