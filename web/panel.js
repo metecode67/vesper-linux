@@ -106,16 +106,11 @@ function meter(d) {
   $('#meters').title = `Processor ${Math.round(d.load * 100)}%, network ${d.rx + d.tx ? mb((d.rx + d.tx) * 1000 / d.ms) + '/s' : 'idle'}${meterText}`;
 }
 const tick = () => { const n = new Date(), c = $('#clock'); c.replaceChildren(n.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })); c.title = n.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }); setTimeout(tick, 60000 - Date.now() % 60000 + 50); };
-tick(); setVolume();
+tick(); setVolume(true);
 function panelBox(e, ...kids) {
   closeMenus(); const r = e.currentTarget.getBoundingClientRect(), m = el('div', { class: 'menu box', role: 'dialog', 'aria-label': e.currentTarget.getAttribute('aria-label') || 'Calendar', tabIndex: -1 }, kids); m.back = document.activeElement;
   m.addEventListener('keydown', ev => { if (ev.key === 'Escape') closeMenus(); else goRound(ev, m); }); $('#layer').append(m); openMenus.push(m);
   m.style.left = clamp(r.right - m.offsetWidth, 6, innerWidth) + 'px'; m.style.top = r.top - m.offsetHeight - 3 + 'px'; m.focus({ preventScroll: true }); return m;
-}
-function volume(e) {
-  const out = el('output', {}, cfg.volume + '%');
-  const s = el('input', { type: 'range', min: 0, max: 100, value: cfg.volume, 'aria-label': 'Volume', oninput: () => { cfg.volume = +s.value; out.textContent = cfg.volume + '%'; setVolume(); }, onchange: saveCfg });
-  panelBox(e, el('div', { class: 'vol' }, s, out)); s.focus();
 }
 function calendar(e) {
   const now = new Date(); let y = now.getFullYear(), m = now.getMonth(); const box = el('div', { class: 'cal' });
