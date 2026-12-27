@@ -116,7 +116,7 @@ static void files(void)
 	ok("link, symlink, rename", !link(f, in("l")) && !symlink("l", in("s")) && !rename(in("s"), in("t")) && readlink(in("t"), b, 16) == 1 && !unlink(in("l")) && !unlink(in("t")));
 	ok("chown32", !chown(f, getuid(), getgid()) && !fchownat(AT_FDCWD, f, -1, -1, 0));
 	ok("chown16", !int80(SYS_chown, (long)f, 0xffff, 0xffff, 0, 0, 0));
-	e = int80(SYS_oldstat, (long)f, (long)b, 0, 0, 0, 0); ok("oldstat", e == 0 || e == -EOVERFLOW);
+	{ long g[16]; e = int80(SYS_oldstat, (long)f, (long)g, 0, 0, 0, 0); } ok("oldstat", e == 0 || e == -EOVERFLOW);
 	{ struct pollfd pf = { fd, POLLIN, 0 }; ok("poll", poll(&pf, 1, 0) == 1 && pf.revents == POLLIN); }
 	n = inotify_init1(IN_NONBLOCK); ok("inotify", n >= 0 && inotify_add_watch(n, dir, IN_CREATE) > 0 && close(open(in("new"), O_CREAT | O_RDWR, 0600)) == 0 && read(n, why, 64) == 32); close(n);
 	unlink(in("new")); unlink(f); unlink(in("copy")); close(fd);
