@@ -205,7 +205,7 @@ let pickedIn = null;                   // the folder of the last time
 function pickPath({ title, save, path, parent = Win.active, button }) {
   return new Promise(done => {
     let over = false; const end = p => { if (over) return; over = true; if (p) pickedIn = dirOf(p); v.close(); w.destroy(); done(p || null); }, b = (label, ic, f) => el('button', { class: 'fb', title: label, 'aria-label': label, onclick: f, html: icon(ic) });
-    const name = el('input', { type: 'text', spellcheck: false, value: path ? baseOf(path) : '', 'aria-label': 'Name' }), here = el('span', { class: 'phere' });
+    const name = el('input', { autofocus: true, type: 'text', spellcheck: false, value: path ? baseOf(path) : '', 'aria-label': 'Name' }), here = el('span', { class: 'phere' });
     const v = new FileView({ el: el('div', { role: 'listbox', 'aria-label': 'Files' }), go: p => go(p), changed: () => { const e = v.sel.size === 1 && v.get([...v.sel][0]); if (e && e.type !== 'd') name.value = e.name; } });
     v.open = n => { const e = v.get(n); if (!e) return; if (e.type === 'd') go(v.pathOf(n)); else { name.value = n; take(); } };
     const go = p => v.load(p).then(ok => { if (ok) here.textContent = v.path; }, e => { toast(e.message, true); if (!v.path && p !== HOME) go(HOME); });
@@ -213,7 +213,7 @@ function pickPath({ title, save, path, parent = Win.active, button }) {
       let p = name.value.trim(); if (!p) return name.focus(); p = p[0] === '/' ? p : p.startsWith('~/') ? HOME + p.slice(1) : join(v.path || HOME, p); const [e] = await fs.stat(p); if (e && e.type === 'd') { name.value = ''; return go(p); }
       if (!save && !e) return toast(`${p} is not there.`, true); if (save && e && p !== path && !await ask({ title: 'Already there', text: `Replace “${baseOf(p)}”?`, buttons: ['Cancel', 'Replace'], parent: w })) return; end(p);
     };
-    const w = new Win({ title, icon: parent ? parent.icon : tile('folder', 'amber'), w: 620, h: 420, min: [300, 240], parent, modal: true, quiet: true, class: 'picker', onclose: () => { end(); return false; }, onfocus: () => { if (!w.root.contains(document.activeElement)) name.focus(); }, content: el('div', { class: 'files' },
+    const w = new Win({ title, icon: parent ? parent.icon : tile('folder', 'amber'), w: 620, h: 420, min: [300, 240], parent, modal: true, quiet: true, class: 'picker', onclose: () => { end(); return false; }, content: el('div', { class: 'files' },
       el('div', { class: 'ftools' }, b('Up', 'up', () => v.up()), b('Home', 'home', () => go(HOME)), b('Desktop', 'screen', () => go(DESKTOP)), here), el('div', { class: 'fstack' }, v.el), el('form', { class: 'pname', onsubmit: e => { e.preventDefault(); take(); } }, el('label', {}, 'Name', name), el('button', { class: 'btn', type: 'button', onclick: () => end() }, 'Cancel'), el('button', { class: 'btn main' }, button || (save ? 'Save' : 'Open')))) });
     w.root.addEventListener('keydown', e => { if (e.key === 'Escape') { end(); e.stopPropagation(); } }); go(path ? dirOf(path) : pickedIn || HOME); name.focus(); name.setSelectionRange(0, name.value.replace(/\.[^.]*$/, '').length);
   });
