@@ -83,6 +83,7 @@ static void handler(int sig, siginfo_t *si, void *uc)
 	struct _libc_fpstate *fp = u->uc_mcontext.fpregs;
 	int k;
 
+	dprintf(2, "sig %d phase %d rip %llx code %d\n", sig, phase, (long long)g[REG_RIP], si->si_code);
 	if (!phase) {
 		if (g[REG_RIP] != (greg_t)enter_insn) {
 			extern int main(int, char **);
@@ -363,7 +364,8 @@ int main(int argc, char **argv)
 			memcpy(data + (far_at - DATA), farm, far_n);
 		memset(cpage, 0xcc, 64);
 		memcpy(cpage, code, codelen);
-		run_real();
+		{ int zz; dprintf(2, "t %lu m32 %d op %x code", (unsigned long)t, m32, ins.op); for (zz = 0; zz < 15; zz++) dprintf(2, " %02x", code[zz]); dprintf(2, " rsp %llx fl %llx mxcsr %x cw %x\n", (long long)in.r[4], (long long)in.fl, in.fp.mxcsr, in.fp.cwd); }
+			run_real(); dprintf(2, "back sig %d rip %llx\n", out.sig, (long long)out.rip);
 
 		/* emulated */
 		memcpy(shadow, init, DSIZE);
