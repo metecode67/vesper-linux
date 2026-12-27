@@ -87,7 +87,7 @@ const hardReset = () => { stop(); start(); };
 const restart = () => guestReady && running ? ctl('B') : hardReset();
 const wipeAll = () => cover('Wipe all storage?', `Everything that Vesper stored in this browser is deleted for good: your files, installed programs and settings${location.protocol === 'file:' ? ', also those of copies made with “Save as HTML” and opened here' : ''}${REMOTE ? '. The system will be loaded again' : ''}.`, [['Cancel', () => cover()], ['Wipe everything', async () => {
   let done = false;
-  cover('Wiping…', 'This takes a moment.', []); stop(); store.close(); await wait(100);
+  cover('Wiping…', 'This takes a moment.', []); stop(); store.close(); if (REMOTE) remote.wipe(); await wait(100);
   try {
     const names = indexedDB.databases ? (await indexedDB.databases()).map(d => d.name).filter(n => /^vesper(-|$)/.test(n)) : [diskName, diskName + '-state', 'vesper-system'];
     await Promise.all(names.map(n => new Promise((ok, no) => { const r = indexedDB.deleteDatabase(n); r.onsuccess = ok; r.onerror = () => no(r.error); r.onblocked = () => setTimeout(() => done || cover('Close the other tab', 'Vesper is open in another tab. Its storage is wiped as soon as that tab is closed.', []), 1500); })));
@@ -113,7 +113,7 @@ async function growDisk(free, all) {   // in MiB.  There should always be some G
 }
 
 // ------------------------------------------------------------- the machine
-let keeping = false, release = null, asked = 0;
+let keeping = false, release = null, asked = 0, yielded = 0;
 const onworker = {
   out(d) { const t = terms.get(d.port); if (t) { t.term.write(d.b); if (Win.active !== t.win) t.win.task.classList.add('news'); } },
   rom(d) { const w = worker; if (!guestReady && !firstPieces.has(d.i)) late.push(d.i); pushing.delete(d.i); piece(d.i).then(v => sendPiece(w, d.i, v), broken); },
@@ -132,7 +132,13 @@ const onworker = {
   async loaded(d) { await forgetSleep(); restorePage(waking.page); const old = waking; waking = null; guest.r(); post({ t: 'goon' }); $('#cover').hidden || cover(); if (d.nogpu) toast('Programs that use 3D graphics may not go on: this browser offers none.', true); if (old.file) toast(`${old.file} goes on, saved ${new Date(old.when).toLocaleString()}.`); },
   async unloadable(d) { waking = null; await forgetSleep(); stop(); cover('The programs could not go on', `The saved state cannot be used: ${d.why}. Your files are there.`, [['Start', () => { cover(); start(); }, true]]); },
   frozen(d) { const f = frozen; frozen = null; if (f) f(d.blocks); },
-  storing(d) { if (d.ok) toast('Everything is stored again.'); else if (d.first) notStored(d); },
+  // The files of the person come before the system, which can be loaded again
+  async storing(d) {
+    if (d.ok) { toast(yielded ? 'Parts of the system were deleted from this browser to make room for your files. They are loaded again when a program needs them.' : 'Everything is stored again.'); yielded = 0; return; }
+    if (!d.first && !yielded) return; const w = worker, again = async ms => { await wait(ms); if (w === worker) post({ t: 'save' }); };
+    if (REMOTE && (d.name === 'QuotaExceededError' || yielded)) { if (yielded % 4) { yielded++; return again(1500); } if (await remote.giveWay()) { yielded++; return again(300); } }      // the browser takes some seconds to free what was deleted
+    yielded = 0; notStored(d);
+  },
   gone() { cover('The browser has deleted the disk', 'Its data for this site was cleared, in the settings of the browser or because the computer ran out of space. What is in this tab now can still be saved, as far as it is there.', [['Start afresh', () => { cover(); stop(); start(); }, true]]); },
   halt(d) { running = false; if (d.why === 1) { stop(); start(); } else powerOff(); },
   panic(d) { cover('The kernel panicked', 'The machine has stopped. Starting again usually helps; if it does not, erase the disk.', [['Start again', () => { cover(); stop(); start(); }, true], ['Look at the console', () => { cover(); newShell(); }], ['Erase the disk…', () => eraseDisk()]], d.s); },
@@ -176,31 +182,29 @@ const powerOff = () => { const kept = keeping; stop(); startCard('Vesper is off'
 // Start downloading on the first visit too. Only the progress indicator depends on how much is cached.
 async function haveSystem() {
   if (remote.filling) return;
-  await remote.look();
-  if (remote.got === remote.size) return;
-  const ring = el('button', { class: 'pb', id: 't-load', onclick: () => toast(ring.title) }), show = () => { const p = Math.floor(remote.got / remote.size * 100); ring.style.setProperty('--at', p + '%'); ring.title = `${mb(remote.got)} of ${mb(remote.size)} of the system are in this browser. Vesper can be used while the rest is loading.`; ring.setAttribute('aria-label', `Loading, ${p}%`); };
-  let last = 0; remote.tell = () => { if (remote.done) { ring.remove(); toast(remote.unkept ? 'The system is loaded, but this browser does not keep it for the next visit.' : 'The whole system is in this browser now. The next start needs no download.'); } else if (performance.now() - last > 200) { last = performance.now(); show(); } };
+  await remote.look(); if (remote.ready) return;
+  const goal = () => Math.max(1, remote.goal), ring = el('button', { class: 'pb', id: 't-load', onclick: () => toast(ring.title) }), show = () => { const n = Math.min(remote.got, goal()), p = Math.floor(n / goal() * 100); ring.style.setProperty('--at', p + '%'); ring.title = `${mb(n)} of ${mb(goal())} of the system are loaded. Vesper can be used while the rest is loading.`; ring.setAttribute('aria-label', `Loading, ${p}%`); };
+  let last = 0; remote.hooks.tell = () => {
+    if (!remote.done) { if (performance.now() - last > 200) { last = performance.now(); show(); } return; }
+    remote.hooks.tell = () => {}; ring.remove();
+    toast(remote.lazy ? 'This browser is set to save data, so only what a start needs was loaded. The rest comes when a program needs it.' : remote.stored === remote.size ? 'The whole system is in this browser now. The next start needs no download.' : remote.ready && remote.stored ? `This browser gives the page little room: ${mb(remote.stored)} of ${mb(remote.size)} of the system stay in it. The next start needs no download, and the rest is loaded when a program needs it.` : 'This browser does not let the page keep the system, so every visit loads what it needs again.');
+  };
   show(); tray.prepend(ring);
 }
 // The first pieces of the image go to the worker without being asked for.  What the machine wants before its turn is sent at once.
 let pushing = new Set(); const late = [];      // late: what a start wanted besides the first pieces (tests/desktop.js: distro/start.list is out of date then)
 const sendPiece = (w, i, v) => { if (w !== worker) return; if (typeof v === 'string') w.postMessage({ t: 'rom', i, v }); else w.postMessage({ t: 'rom', i, v }, [v.buffer]); };
 async function pushFirst(w) {
-  const pending = pushing = new Set(firstPieces);
-  if (REMOTE) { const f = remote.files.root.at(-1), n = PIECES - +META.tail, at = (+META.tail % remote.PER) * STEP; if (Math.floor(+META.tail / remote.PER) === remote.files.root.length - 1) remote.part(f, at, f.size).then(b => { for (let k = 0; k < n; k++) if (pending.delete(+META.tail + k)) sendPiece(w, +META.tail + k, b.slice(k * STEP, (k + 1) * STEP)); }); }
-  for (const i of pending) {
-    if (w !== worker) return;
-    if (REMOTE && i >= +META.tail) continue;
-    const v = REMOTE ? await remote.piece(i, true) : await piece(i);
-    if (pending.delete(i)) sendPiece(w, i, v);
-  }
+  const pending = pushing = new Set(firstPieces), send = async (i, v) => { v = await v; if (pending.delete(i)) sendPiece(w, i, v); };
+  if (REMOTE) return void await Promise.all([...pending].map(i => send(i, remote.image(i, true))));
+  for (const i of pending) { if (w !== worker) return; await send(i, piece(i)); }
 }
 async function start() {
   if (typeof WebAssembly !== 'object' || !WebAssembly.Suspending) {
     cover('This browser is missing a piece', 'Vesper runs every Linux process on its own WebAssembly stack, which needs JavaScript Promise Integration (JSPI). Chrome, Edge and other Chromium browsers have it from version 137 on; other browsers may have it, or a setting for it, by now.', [['Try again', () => location.reload(), true]]);
     return;
   }
-  if (REMOTE) { await haveSystem(); remote.file(remote.files.root[0]); remote.fill(); }
+  if (REMOTE) { await haveSystem(); remote.fill(); }
   const blob = URL.createObjectURL(new Blob([(await arrived('p-worker')).textContent], { type: 'text/javascript' }));
   worker = new Worker(blob); URL.revokeObjectURL(blob); pushFirst(worker).catch(broken);
   worker.onmessage = e => { const f = onworker[e.data.t]; if (f) f(e.data); };
