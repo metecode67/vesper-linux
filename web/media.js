@@ -180,7 +180,7 @@ class Player {
 let playedAt = 0;
 function openPlayer(paths = [], at = 0, view) {
   const p = player ||= new Player(), one = paths.length === 1, show = kind => { p.side.hidden = kind === 'video' || p.list.length < 2; p.drawList(); }; p.win.focus(); if (!paths.length) { if (!p.list.length) p.empty(); return p.win; }
-  if (one && p.list.length && Date.now() - playedAt < 1200) {       // "open *.mp3" says them one by one
+  if (one && p.list.length && Date.now() - playedAt < 1200 && byExt[extOf(paths[0])] === byExt[extOf(p.path)]) {       // "open *.mp3" says them one by one
     if (p.folder) p.list = [p.path]; p.at = p.folder ? 0 : p.at; p.folder = p.wants = null; if (!p.list.includes(paths[0])) p.list.push(paths[0]); show(); playedAt = Date.now(); return p.win;
   }
   playedAt = Date.now(); p.folder = null; const kind = byExt[extOf(paths[at])], me = p.wants = {}; p.list = paths.slice(); p.play(at); show(kind);
