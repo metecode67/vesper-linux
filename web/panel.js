@@ -76,7 +76,7 @@ $('#launch').append(...[['Files', 'folder', () => openFiles(HOME)], ['Web', 'glo
 let hiddenByButton = [];
 function showDesktop() {
   const l = [...Win.all].filter(w => !w.minimized && !w.quiet && w.desk === Win.desk && w.root.isConnected);
-  if (l.length) { hiddenByButton = l; for (const w of l) { w.minimized = true; w.root.classList.add('gone'); if (w.onshow) w.onshow(false); } Win.none(); space.focus({ preventScroll: true }); drawPager(); } else { for (const w of hiddenByButton) if (!w.gone && w.minimized) w.minimize(false); hiddenByButton = []; }
+  if (l.length) { hiddenByButton = l; for (const w of l) { w.minimized = true; w.root.classList.add('gone'); if (w.onshow) w.onshow(false); } Win.none(); toIcons(); drawPager(); } else { for (const w of hiddenByButton) if (!w.gone && w.minimized) w.minimize(false); hiddenByButton = []; }
 }
 const pager = $('#pager'); pager.append(...[0, 1].map(n => el('button', { class: 'desk', title: `Workspace ${n + 1}`, 'aria-label': `Workspace ${n + 1}`, onclick: () => Win.goto(n) })));
 pager.addEventListener('wheel', e => Win.goto(e.deltaY > 0 ? 1 : 0), { passive: true });
