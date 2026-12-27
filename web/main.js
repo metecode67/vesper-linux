@@ -115,7 +115,7 @@ async function growDisk(free, all) {   // in MiB.  There should always be some G
 // ------------------------------------------------------------- the machine
 let keeping = false, release = null, asked = 0;
 const onworker = {
-  out(d) { const t = terms.get(d.port); if (t) { t.term.write(d.b); if (Win.active !== t.win) t.win.task.classList.add('news'); } },
+  out(d) { termOut(d.port, d.b); },
   rom(d) { const w = worker; if (!guestReady && !firstPieces.has(d.i)) late.push(d.i); pushing.delete(d.i); piece(d.i).then(v => sendPiece(w, d.i, v), broken); },
   compiled() {}, log(d) { console.log('machine:', d.s); }, netlog(d) { console.info('net:', d.s); },
   fb(d) { fbSize = [d.w, d.h]; },
@@ -154,8 +154,7 @@ function stop(keepLock) {
   fs.reset(); dusk.reset(); if (screenWin) { screenWin.used = false; screenWin.destroy(); }
   if (deskView) { deskView.close(); deskView = null; $('#icons').replaceChildren(); }
   for (const w of [...Win.all]) if (w.root.classList.contains('filewin')) w.destroy();
-  for (const t of [...terms.values()]) { t.win.destroy(); t.term.dispose(); }
-  terms.clear(); for (const f of starting.values()) f();
+  closeTerms(); for (const f of starting.values()) f();
 }
 // two machines must not write the same disk
 const lockDisk = () => new Promise(ok => {
@@ -218,7 +217,7 @@ async function start() {
   waking = st && { page: st.head.page, when: st.head.when, file: st.name }; let t0 = null;
   if (st) cover('Waking up…', 'Your programs go on in a moment.', []); else { t0 = makeTerm(0, 'Terminal'); t0.term.write('\x1b[38;5;242m'); }    // the kernel's log, until the first prompt
   const size = st ? 0 : cfg.disk; cfg.disk = 0; saveCfg(); asked = size;        // asked for once: if that start fails, the disk is as before
-  const m = { t: 'boot', hold: !!size, state: st && { json: st.head.dev, gz: st.head.gz, mem: st.mem, aux: st.aux }, kernel: await kernel, root: +META.n, initrd: await initrd, blocks, store: keeping || other ? diskName : null, diskSize: MAXDISK * GIB, keep: keeping, memory: automatic() ? MOSTMB : memoryMB(), start: automatic() ? STARTMB : 0, gpu: cfg.gpu, relay: cfg.relay, wisp: cfg.wisp, corsProxy: cfg.corsProxy,
+  const m = { t: 'boot', hold: !!size, state: st && { json: st.head.dev, gz: st.head.gz, mem: st.mem, aux: st.aux }, kernel: await kernel, root: +META.n, initrd: await initrd, blocks, store: keeping || other ? diskName : null, diskSize: MAXDISK * GIB, keep: keeping, memory: automatic() ? AUTOMB : memoryMB(), start: automatic() ? STARTMB : 0, gpu: cfg.gpu, relay: cfg.relay, wisp: cfg.wisp, corsProxy: cfg.corsProxy,
     cmdline: `fb=${cfg.fb} ${size ? `vesper.disk=${size * 1024} ` : ''}${/*@cmdline*/''} ${keeping ? '' : 'vesper.volatile '}${cfg.cmdline}`, sizes: t0 ? [[t0.term.cols, t0.term.rows]] : [] };
   running = true;
   const transfers = [m.kernel.buffer];
@@ -228,5 +227,5 @@ async function start() {
 }
 document.addEventListener('visibilitychange', () => { if (document.hidden) { if (guestReady) ctl('S'); post({ t: 'save' }); } });
 addEventListener('beforeunload', e => { post({ t: 'save' }); if (feeding) e.preventDefault(); });
-window.vesper = { unpack, cfg, terms, post, ctl, fs, dusk, Win, newShell, openFiles, openEditor, openViewer, openPreview, openWeb, openSettings, openScreen, openSoftware, openMonitor, launch, late, saveState, loadState, sleep, get ready() { return guestReady; } };
+window.vesper = { unpack, cfg, terms, post, ctl, fs, dusk, Win, newShell, openFiles, openEditor, openViewer, openPreview, openWeb, setScheme: paintTerms, openSettings, openScreen, openSoftware, openMonitor, launch, late, saveState, loadState, sleep, get ready() { return guestReady; } };
 start();
