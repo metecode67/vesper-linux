@@ -68,8 +68,7 @@ void *x86_walk(struct x86_cpu *c, u64 va, u32 acc)
 		t = &c->tlb_r[(va >> PAGE_SHIFT) & (TLB_SIZE - 1)];
 	}
 	set_pte(pte, __pte(e));
-	t->tag = page;
-	t->add = host - page;
+	x86_tlb_set(c, t, page, host);
 	return (void *)(host + (va & ~PAGE_MASK));
 fault:
 	c->cr2 = va;
