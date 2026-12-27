@@ -1,6 +1,6 @@
 // Terminals: xterm.js in windows with tabs, each terminal on a console of the machine of its own (/dev/hvc0 and up).
 // The shell tells where it is and what it runs with OSC 7 and OSC 133 (distro/files/root/.bashrc).
-const CONSOLES = 8, terms = new Map();             // port -> { port, name, term, fit, view, host: its window, or null while it has none, win: that, if it is the tab in front, cwd, run, last }
+const CONSOLES = 32, terms = new Map();             // port -> { port, name, term, fit, view, host: its window, or null while it has none, win: that, if it is the tab in front, cwd, run, last }
 const DARK = '1b212a e07a78 8fc38b f4b266 7aa5dc c792c4 6cb5a5 cfd5dd 657081 f09c98 aadba4 fbd08f a0c3f0 dfb1dc 93d4c5 f4f6f9', LIGHT = '2b3036 b3373b 3f7d3a 9a6700 2a62b0 8a3f88 22766a 8b9199 6b737c cb474b 4c9246 b07800 3b78cc a5539f 2c8f80 565e67';
 // name, background, text, cursor, selection, the sixteen colours, the least contrast that text gets
 const SCHEMES = {
@@ -169,14 +169,14 @@ function termKey(t, e) {
   if (!f) return true; e.preventDefault(); f(); return false;
 }
 function setFont(n) { cfg.font = clamp(n || 14, 8, 32); saveCfg(); for (const w of TermWin.all) w.zoom(0); }
-function termOut(port, b) { const t = terms.get(port); if (!t) return; t.term.write(b); const w = t.host; if (!w) return; if (w.at !== t) t.tab.classList.add('news'); if (Win.active !== w.win) w.win.task.classList.add('news'); }
+function termOut(port, b) { const n = b.length, seen = () => post({ t: 'seen', port, n }), t = terms.get(port); if (!t) return seen(); t.term.write(b, seen); const w = t.host; if (!w) return; if (w.at !== t) t.tab.classList.add('news'); if (Win.active !== w.win) w.win.task.classList.add('news'); }
 // newShell(): a login shell; with a command, that, in a terminal of its own.  o: cwd, into: a TermWin for a new tab, font, i and n of a program in the menu
 function newShell(cmd, name, o = {}) {
   const c = terms.get(0), back = () => { c.into(o.into || new TermWin(c.name, o)); return c; };
   if (!cmd && !o.cwd && !o.into && c && !c.host) return back();
   if (!guestReady) { toast('The system is still starting.'); return null; }
   let p = 1; while (terms.has(p)) p++;
-  if (p >= CONSOLES) { if (!cmd && c && !c.host) return back(); toast(`All ${CONSOLES} terminals are in use. Close one, or take Foot or XTerm in the menu, which have no such limit.`, true); return null; }
+  if (p >= CONSOLES) { if (!cmd && c && !c.host) return back(); toast(`All ${CONSOLES} terminals are in use. Close one first.`, true); return null; }
   const t = makeTerm(p, cmd && name || 'Terminal', { icon: o.i ? iconFor(o) : undefined, of: o.i ? { n: o.n, i: o.i } : undefined, into: o.into, font: o.font, cwd: o.cwd });
   post({ t: 'size', port: p, cols: t.term.cols, rows: t.term.rows });
   if (cmd) ctl('R', p, (o.cwd ? `cd ${sh(o.cwd)}; ` : '') + cmd); else ctl('L', p, o.cwd || '');
@@ -184,7 +184,7 @@ function newShell(cmd, name, o = {}) {
 }
 function closeShell(port, ended) {
   const t = terms.get(port); if (!t) return;
-  if (!ended) ctl('H', port);
+  if (!ended) ctl('H', port); post({ t: 'seen', port, n: Infinity, gone: true });
   terms.delete(port); if (t.host) t.host.drop(t); t.term.dispose();
 }
 function closeTerms() { for (const t of terms.values()) { if (t.host) t.host.drop(t); t.term.dispose(); } terms.clear(); }

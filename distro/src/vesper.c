@@ -671,7 +671,7 @@ static void list_dir(const char *path)
 	free(b);
 }
 
-static struct { pid_t pid; int port; } shells[16];
+static struct { pid_t pid; int port; } shells[40];
 
 static void environment(void)
 {
@@ -687,9 +687,9 @@ static void open_shell(int port, const char *cmd, const char *dir)
 	unsigned i;
 	pid_t p;
 
-	for (i = 0; i < 16 && shells[i].pid; i++)
+	for (i = 0; i < 40 && shells[i].pid; i++)
 		;
-	if (i == 16)
+	if (i == 40)
 		return;
 	snprintf(tty, sizeof(tty), "/dev/hvc%d", port);
 	if (cmd && asprintf(&script, "%s\nr=$?; [ $r = 0 ] || { printf '\\n" DIM "It ended with status %%s. Press Enter.' $r; read -r _; }", cmd) < 0)
