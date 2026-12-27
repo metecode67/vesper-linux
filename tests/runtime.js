@@ -110,3 +110,5 @@ test('custom Ethernet bypasses Wisp and switching off Wisp closes pending connec
     assert.equal(net.wisp, null);
   } finally { globalThis.WebSocket = original; }
 });
+
+require('./text.js');      // what the editor does with texts

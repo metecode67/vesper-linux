@@ -4,7 +4,7 @@ const guest = {
   r() {
     guestReady = true; const tz = Intl.DateTimeFormat().resolvedOptions().timeZone; if (tz) ctl('T', tz);
     fs.call('exec', '/', 'mkdir -p ' + TRASH + '; for p in java wine; do command -v $p; done').then(r => { has = {}; for (const l of dec.decode(r.data).split('\n')) if (l) has[l.split('/').pop()] = true; loadApps(); }).catch(() => {});
-    deskIcons(); document.body.dataset.ready = '1'; post({ t: 'settled' });
+    deskIcons(); lostDrafts(); document.body.dataset.ready = '1'; post({ t: 'settled' });
     if (asked) { const w = asked; asked = 0; fs.call('space', '/').then(r => { const n = Math.ceil(+r.text.split(' ')[1] / GIB); if (n !== w) toast(`The disk has ${n} GB, not ${w}: ${n > w ? 'what is on it needs more room than that' : 'it could not be made larger'}.`, true); }).catch(() => {}); }
   },
   x(b) { closeShell(b[0], true); },
@@ -84,7 +84,7 @@ const loadDisk = (then, go) => loadFile('.vdisk,.vstate', then, go), loadState =
 let given = null;                      // a saved machine for the next start
 const eraseDisk = () => cover('Erase the disk?', 'Everything you changed or installed is deleted from this browser. The system itself stays.', [['Cancel', () => cover()], ['Erase and restart', async () => { cover(); stop(true); try { await forgetSleep(); await store.clear(); } catch {} start(); }, true]]);
 const hardReset = () => { stop(); start(); };
-const restart = () => guestReady && running ? ctl('B') : hardReset();
+const restart = () => guestReady && running ? turnOff('B') : hardReset();
 const wipeAll = () => cover('Wipe all storage?', `Everything that Vesper stored in this browser is deleted for good: your files, installed programs and settings${location.protocol === 'file:' ? ', also those of copies made with “Save as HTML” and opened here' : ''}${REMOTE ? '. The system will be loaded again' : ''}.`, [['Cancel', () => cover()], ['Wipe everything', async () => {
   let done = false;
   cover('Wiping…', 'This takes a moment.', []); stop(); store.close(); await wait(100);
@@ -227,5 +227,6 @@ async function start() {
 }
 document.addEventListener('visibilitychange', () => { if (document.hidden) { if (guestReady) ctl('S'); post({ t: 'save' }); } });
 addEventListener('beforeunload', e => { post({ t: 'save' }); if (feeding) e.preventDefault(); });
-window.vesper = { unpack, cfg, terms, post, ctl, fs, dusk, Win, newShell, openFiles, openEditor, openViewer, openPreview, openWeb, setScheme: paintTerms, openSettings, openScreen, openSoftware, openMonitor, launch, late, saveState, loadState, sleep, get ready() { return guestReady; } };
+BUILTIN.player = files => openPlayer(files);
+window.vesper = { unpack, cfg, terms, post, ctl, fs, dusk, Win, newShell, openFiles, openEditor, openViewer, openPlayer, openPreview, openWeb, setScheme: paintTerms, openSettings, openScreen, openSoftware, openMonitor, launch, late, saveState, loadState, sleep, get ready() { return guestReady; } };
 start();
