@@ -169,10 +169,13 @@ static const struct block_device_operations wd_fops = {
 
 static int __init wd_init(void)
 {
-	int major = register_blkdev(0, "vd"), i;
+	int major = register_blkdev(0, "vd"), i, err;
 
 	if (major < 0)
 		return major;
+	err = request_irq(WIRQ_DISK, wd_irq, 0, "disk", &waiting);	/* add_disk() reads already */
+	if (err)
+		return err;
 	for (i = 0; i < MAX_DISKS; i++) {
 		u32 sectors = host_disk_sectors(i);
 		struct queue_limits lim = {
@@ -209,6 +212,6 @@ static int __init wd_init(void)
 		else
 			pr_info("vd%c: %u KiB%s\n", 'a' + i, sectors / 2, host_disk_flags(i) & 1 ? ", read-only" : "");
 	}
-	return request_irq(WIRQ_DISK, wd_irq, 0, "disk", &waiting);
+	return 0;
 }
 device_initcall(wd_init);
