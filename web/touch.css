@@ -28,6 +28,7 @@ html { touch-action: pan-x pan-y; -webkit-tap-highlight-color: transparent; -web
   .mi { min-height: 44px; font-size: 15px; padding: 4px 12px 4px 10px; gap: 12px; } .mic, .mic svg, .mic img { width: 21px; height: 21px; } .menu { min-width: 210px; } .mx { width: 48px; } .mx svg { width: 18px; height: 18px; } .mi kbd { display: none; } .wins .mi kbd, .run .mi kbd { display: inline; } .menu hr { margin: 3px 6px; }
   .btn { min-height: 40px; padding: 6px 16px; } .mb { padding: 10px 12px; font-size: 14px; } .place { min-height: 42px; padding: 4px 12px; } .fb { width: 42px; height: 40px; }
   input[type=text], input[type=search], input[type=number], select { min-height: 40px; font-size: 16px; } input[type=checkbox] { width: 20px; height: 20px; margin-top: 0; flex: none; } label.check { padding: 6px 0; margin-bottom: 4px; } input[type=range] { height: 36px; } .mhead button { min-height: 40px; font-size: 13px; } .mrow { height: 42px; }
+  .srow { min-height: 42px; }
   .webtab { height: 40px; } .webtab .fb { width: 40px; height: 38px; } .webtab svg { width: 14px; height: 14px; } .termfind .fb { width: 40px; height: 40px; } .termfind .fb svg { width: 17px; height: 17px; }
   .toast .wb { width: 40px; height: 38px; margin: -6px -8px 0 0; } .pathbar { height: 40px; } .crumb { height: 36px; padding: 0 12px; } .cal { width: 300px; } .days span { padding: 9px 0; }
 }
