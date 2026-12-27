@@ -27,7 +27,7 @@ let out = '', bad = 0, m, N, port, half, cut, asked = []; const log = [];
 const browser = (u, o) => { asked.push(u); const x = new URL(u); if (/^nocors/.test(x.host)) return Promise.reject(new TypeError('Failed to fetch')); return fetch(`http://127.0.0.1:${port}${x.pathname}${x.search}`, o); };
 async function run(cmd, seconds = 60) {
   const id = 'X' + crypto.randomBytes(4).toString('hex'), from = out.length; m.consoleInput(0, Buffer.from(`${cmd}; echo "${id.slice(0, 3)}""${id.slice(3)}"\n`));
-  for (const end = Date.now() + seconds * 1000; Date.now() < end; await wait(5)) { const s = out.slice(from).replace(/\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07|\r/g, ''), k = s.lastIndexOf(id); if (k >= 0) { const at = s.indexOf('""' + id.slice(3)); return s.slice(s.indexOf('\n', at) + 1, k).trim(); } }
+  for (const end = Date.now() + seconds * 1000; Date.now() < end; await wait(5)) { const s = out.slice(from).replace(/\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07|\r/g, ''), k = s.lastIndexOf(id); if (k >= 0) { const at = s.lastIndexOf('""' + id.slice(3), k); return s.slice(s.indexOf('\n', at) + 1, k).trim(); } }
   return 'NO ANSWER ' + out.slice(from).slice(-300);
 }
 const is = (name, got, want, more = '') => { const ok = want instanceof RegExp ? want.test(got) : got === want; bad += !ok; console.log(ok ? 'ok    ' : 'FAILED', name, more, ok ? '' : `\n   got  ${got}\n   want ${want}`); };
@@ -59,4 +59,19 @@ async function fast() {
   await each('relay, 200 requests, one connection', `curl -sS '${at}/small/[1-200]' > /dev/null`, 200); await each('relay, 100 requests, a connection each', `curl -sS -H 'Connection: close' '${at}/small/[1-100]' > /dev/null`, 100); await each('relay, 200 requests, 40 at a time', `curl -sS -Z -H 'Connection: close' '${at}/small/[1-200]' > /dev/null`, 200);
   await rate(`relay, ${D / 4} MB, 4 at a time`, `curl -sS -Z -o /dev/null -o /dev/null -o /dev/null -o /dev/null -w '%{speed_download}\\n' ${`${at}/data/${D / 4} `.repeat(4)}`);
 }
-async function tests() {}
+async function tests() {
+  const zeros = n => md5(Buffer.alloc(n)), at = `http://site.test:${port}`, own = md5(data(5));
+  is('the browser: http', await run('curl -sS http://site.test/small/1'), 'small 1'); is('the browser: https', await run('curl -sS https://site.test/small/2'), 'small 2');
+  is('the browser: 5 MB, both ways', await run('for s in http https; do curl -sS $s://site.test/data/5 | md5sum; head -c 9000000 /dev/zero | curl -sS -T - $s://site.test/sum; done'), `${own}  -\n9000000 ${zeros(9e6)}\n${own}  -\n9000000 ${zeros(9e6)}`);
+  is('a site that does not allow it', await run('curl -sS http://nocors.test/small/3 | head -1'), /^Vesper: the browser could not fetch/); is('another port, without a relay', await run(`curl -sS ${at}/ 2>&1`), /onnect/);
+  const [p, url] = await relay(); N.setWisp(url);
+  is('the relay, at once after it is chosen', await run(`curl -sS ${at}/small/4`), 'small 4');
+  is('the relay: 8 downloads at the same time', await run(`(for i in 1 2 3 4 5 6 7 8; do curl -sS ${at}/data/5 | md5sum & done; wait)`), Array(8).fill(own + '  -').join('\n'));
+  is('the relay: an upload', await run(`head -c 30000000 /dev/zero | curl -sS -T - ${at}/sum`), `30000000 ${zeros(3e7)}`);
+  is('a program that has said all still gets its answer', await run(`printf 12345 | nc half.test ${half}`), 'got 5');
+  is('a slow reader holds only itself up', await run(`((curl -sS --limit-rate 3M ${at}/data/40 | md5sum) & sleep 1; time -p curl -sS ${at}/small/5; wait)`), new RegExp(`small 5\nreal +[0-2]\\.[^]*${md5(data(40))}`));
+  is('a connection that is cut', await run(`curl -sS http://half.test:${cut}/ 2>&1 | tail -c 60; echo; curl -sS http://site.test:1/ 2>&1`), /onnect/);
+  is('nobody left behind', String([...N.conns.values()].filter(c => c.state !== 'closed' && !c.gotFin).length + N.wisp.streams.size), '0');
+  // The relay goes away: the browser takes over what it can
+  asked = []; p.kill('SIGKILL'); await wait(100); is('without the relay the browser does it', await run('curl -sS --max-time 5 https://site.test/small/6'), 'small 6'); is('and was asked', String(asked.length > 0), 'true');
+}
