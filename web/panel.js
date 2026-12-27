@@ -47,7 +47,7 @@ const BUILTIN = { files: () => openFiles(HOME), terminal: () => newShell(), edit
 // ------------------------------------------------------------- the menu
 const inCategory = (id, names) => [...APPS.filter(a => a.c === id && (!a.if || has[a.if])), ...extra.filter(a => !a.hidden && !known.some(k => k.x === a.id) && (CATS.find(c => a.cats.some(x => c[3].split(' ').includes(x))) || CATS[0])[0] === id)].sort((a, b) => collate(a.n, b.n));
 const asItem = a => ({ label: a.n, icon: iconFor(a), title: a.d, run: () => runApp(a), ctx: a.h ? null : () => [{ label: 'Add to the desktop', icon: 'plus', run: () => pin(a) }] });
-const leaveMenu = () => [{ label: 'Sleep', icon: 'moon', title: 'Keep the programs that are open in this browser, and go on later', run: () => sleep() }, { label: 'Restart', icon: 'reload', run: () => ctl('B') }, { label: 'Shut down', icon: 'power', run: () => ctl('Q') }];
+const leaveMenu = () => [{ label: 'Sleep', icon: 'moon', title: 'Keep the programs that are open in this browser, and go on later', run: () => sleep() }, { label: 'Restart', icon: 'reload', run: () => turnOff('B') }, { label: 'Shut down', icon: 'power', run: () => turnOff('Q') }];
 function startMenu(show = !openMenus.some(m => m.start)) {
   closeMenus(); if (!show) return; if (guestReady) loadApps(); const r = $('#start').getBoundingClientRect();
   const m = popup([...CATS.map(([id, n, ic]) => inCategory(id).length ? { label: n, icon: ic, sub: () => inCategory(id).map(asItem) } : null), '-',
