@@ -76,7 +76,7 @@ $('#launch').append(...[['Files', 'folder', () => openFiles(HOME)], ['Web', 'glo
 let hiddenByButton = [];
 function showDesktop() {
   const l = [...Win.all].filter(w => !w.minimized && !w.quiet && w.desk === Win.desk && w.root.isConnected);
-  if (l.length) { hiddenByButton = l; for (const w of l) { w.minimized = true; w.root.classList.add('gone'); if (w.onshow) w.onshow(false); } Win.none(); toIcons(); drawPager(); } else { for (const w of hiddenByButton) if (!w.gone && w.minimized) w.minimize(false); hiddenByButton = []; }
+  if (l.length) { hiddenByButton = l; for (const w of l) { w.minimized = true; w.root.classList.add('gone'); if (w.onshow) w.onshow(false); } Win.none(); space.focus({ preventScroll: true }); drawPager(); } else { for (const w of hiddenByButton) if (!w.gone && w.minimized) w.minimize(false); hiddenByButton = []; }
 }
 const pager = $('#pager'); pager.append(...[0, 1].map(n => el('button', { class: 'desk', title: `Workspace ${n + 1}`, 'aria-label': `Workspace ${n + 1}`, onclick: () => Win.goto(n) })));
 pager.addEventListener('wheel', e => Win.goto(e.deltaY > 0 ? 1 : 0), { passive: true });
@@ -106,16 +106,11 @@ function meter(d) {
   $('#meters').title = `Processor ${Math.round(d.load * 100)}%, network ${d.rx + d.tx ? mb((d.rx + d.tx) * 1000 / d.ms) + '/s' : 'idle'}${meterText}`;
 }
 const tick = () => { const n = new Date(), c = $('#clock'); c.replaceChildren(n.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })); c.title = n.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }); setTimeout(tick, 60000 - Date.now() % 60000 + 50); };
-tick(); setVolume();
+tick(); setVolume(true);
 function panelBox(e, ...kids) {
   closeMenus(); const r = e.currentTarget.getBoundingClientRect(), m = el('div', { class: 'menu box', role: 'dialog', 'aria-label': e.currentTarget.getAttribute('aria-label') || 'Calendar', tabIndex: -1 }, kids); m.back = document.activeElement;
   m.addEventListener('keydown', ev => { if (ev.key === 'Escape') closeMenus(); else goRound(ev, m); }); $('#layer').append(m); openMenus.push(m);
   m.style.left = clamp(r.right - m.offsetWidth, 6, innerWidth) + 'px'; m.style.top = r.top - m.offsetHeight - 3 + 'px'; m.focus({ preventScroll: true }); return m;
-}
-function volume(e) {
-  const out = el('output', {}, cfg.volume + '%');
-  const s = el('input', { type: 'range', min: 0, max: 100, value: cfg.volume, 'aria-label': 'Volume', oninput: () => { cfg.volume = +s.value; out.textContent = cfg.volume + '%'; setVolume(); }, onchange: saveCfg });
-  panelBox(e, el('div', { class: 'vol' }, s, out)); s.focus();
 }
 function calendar(e) {
   const now = new Date(); let y = now.getFullYear(), m = now.getMonth(); const box = el('div', { class: 'cal' });

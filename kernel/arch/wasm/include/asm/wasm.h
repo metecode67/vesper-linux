@@ -74,9 +74,15 @@ u32 WASM_IMPORT(host_gpu_capsets)(void);	/* 0: there is none */
 void WASM_IMPORT(host_gpu_queue)(u32 queue, u32 size, u32 desc, u32 avail, u32 used);	/* queue ~0: reset */
 void WASM_IMPORT(host_gpu_notify)(u32 queue);
 
-/* sound */
-void WASM_IMPORT(host_snd_ctl)(u32 op, u32 rate, u32 channels);
-u32 WASM_IMPORT(host_snd_write)(u32 buf, u32 len);
+/* sound (see drivers/sound.c): streams 0 to 31; positions and lengths are frames */
+void WASM_IMPORT(host_snd_open)(u32 stream, u32 rate, u32 channels, u32 format, u32 len);	/* from the start; len: of the buffer */
+void WASM_IMPORT(host_snd_run)(u32 stream, u32 on);		/* or pause */
+void WASM_IMPORT(host_snd_stop)(u32 stream, u32 cut);		/* cut: what has not been heard yet is dropped */
+void WASM_IMPORT(host_snd_write)(u32 stream, double at, u32 buf, u32 n);
+double WASM_IMPORT(host_snd_pos)(u32 stream, double most);	/* where its clock is, but no more than most */
+u32 WASM_IMPORT(host_snd_delay)(u32 stream);			/* from there to the ear */
+void WASM_IMPORT(host_snd_vol)(u32 stream, u32 left, u32 right);	/* 65536: as it is */
+u32 WASM_IMPORT(host_snd_master)(u32 set);			/* the panel's volume, 0 to 100, and 256: not mute; ~0: only tell */
 
 /* JIT: compile a wasm module located in guest memory; returns table index */
 u32 WASM_IMPORT(host_jit_compile)(u32 code, u32 len, u32 slot);

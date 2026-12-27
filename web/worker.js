@@ -91,20 +91,11 @@ function draw() {
 }
 function kick() { still = 0; if (!drawing && visible && fb && ctx) { drawing = true; raf(draw); } }
 
-// ---- sound: the page plays it, here is only the clock
-let sndRate = 0, sndCh = 2, sndEnd = 0;
-const sound = {
-  ctl(on, rate, ch) { sndOn = !!on; if (on) { sndRate = rate; sndCh = ch; sndEnd = 0; } send({ t: 'snd', on, rate, ch }); },
-  write(b) {
-    const now = performance.now();
-    sndEnd = Math.max(sndEnd, now) + b.length / 2 / sndCh / sndRate * 1000;
-    send({ t: 'pcm', b }, [b.buffer]);
-    return sndEnd - now;
-  },
-};
+// ---- sound
+const card = new SoundCard({ tell: send });
 
 // ---- the running machine, saved
-let asked = {}, goOn = null, sndOn = false;
+let asked = {}, goOn = null;
 const squeeze = (s, on) => on ? s.pipeThrough(new CompressionStream('gzip')) : s, unsqueeze = (b, on) => on ? b.stream().pipeThrough(new DecompressionStream('gzip')) : b.stream();
 // unstored() already took independent copies. Give those buffers to the page.
 function sendCopy(message) {
@@ -117,7 +108,7 @@ async function saveState(img, why) {   // the machine waits for this
   try {
     if (m.gpu) await m.gpu.idle(); await folders.settle();
     const pictures = [...pics].map(([id, p]) => ({ id, w: p.w, h: p.h, res: p.res || null, rgba: p.x ? p.x.getImageData(0, 0, p.w, p.h).data : null }));
-    const { json, bytes } = flat({ mem: img.state, fb: fb && [fb.base, fb.w, fb.h, fb.stride], snd: [sndOn, sndRate, sndCh], gpu: m.gpu && m.gpu.save(), net: await net.save(), pics: pictures, conq: m.conq }), it = img.data();
+    const { json, bytes } = flat({ mem: img.state, fb: fb && [fb.base, fb.w, fb.h, fb.stride], snd: card.save(), gpu: m.gpu && m.gpu.save(), net: await net.save(), pics: pictures, conq: m.conq }), it = img.data();
     const mem = await new Response(squeeze(new ReadableStream({ pull(c) { const { done, value } = it.next(); if (done) c.close(); else c.enqueue(value); } }), asked.gz)).blob(), aux = await new Response(squeeze(new Blob(bytes).stream(), asked.gz)).blob();
     await disk.freeze(); const go = new Promise(r => { goOn = r; }); sendCopy({ t: 'state', json, mem, aux }); await go;
   } catch (e) { send({ t: 'state', why: e.message || String(e) }); }
@@ -126,7 +117,7 @@ async function loadState(st, mod) {    // up to the moment when it goes on
   const dev = st.dev; await m.load(mod, dev.mem, unsqueeze(st.mem, st.gz)); for (const k in dev.conq) if (dev.conq[k]) m.conq[k] = dev.conq[k];
   if (dev.fb) setupFb(...dev.fb); if (dev.gpu && m.gpu) m.gpu.load(dev.gpu);
   for (const p of dev.pics) { const x = { w: p.w, h: p.h, res: p.res }; pics.set(p.id, x); if (p.rgba) win.soft(x, p.id).putImageData(new ImageData(p.rgba, p.w, p.h), 0, 0); }
-  const go = new Promise(r => { goOn = r; }); send({ t: 'loaded', nogpu: !!dev.gpu && !m.gpu }); await go; if (dev.snd[0]) sound.ctl(...dev.snd); m.resume(dev.mem); for (let i = 0; i < 32; i++) { m.consoleRead(i, Infinity); m.pumpConsole(i); } ctl(enc8('Y'));
+  const go = new Promise(r => { goOn = r; }); send({ t: 'loaded', nogpu: !!dev.gpu && !m.gpu }); await go; card.load(dev.snd); m.resume(dev.mem); for (let i = 0; i < 32; i++) { m.consoleRead(i, Infinity); m.pumpConsole(i); } ctl(enc8('Y'));
 }
 
 // ---- boot
@@ -148,7 +139,7 @@ const handlers = {
     for (;;) try {
       m = new Machine({
         unpack: UNPACK && !d.relay ? new Unpacker({ wasm: UNPACK, irq: () => { if (m && m.x && !m.halted) m.irq(IRQ.UNPACK); }, log: s => send({ t: 'log', s }) }) : null,
-        memoryMB: d.memory, startMB: d.start, disks, folders, console: consoleOut, flow: true, sound, fb: setupFb, pause: () => { if (outSize) flushOut(); },
+        memoryMB: d.memory, startMB: d.start, disks, folders, console: consoleOut, flow: true, sound: card, fb: setupFb, pause: () => { if (outSize) flushOut(); },
         halt: async why => { flushOut(); await folders.settle(); await disk.finish(); send({ t: 'halt', why }); },
         panic: s => { flushOut(); send({ t: 'panic', s }); },
         crash: e => { flushOut(); send({ t: 'crash', s: String(e && e.stack || e) }); },
@@ -183,6 +174,8 @@ const handlers = {
   input(d) { m && m.input(d.dev, d.ev); kick(); },
   canvas(d) { screen = d.canvas; if (fb) { screen.width = fb.w; screen.height = fb.h; } ctx = screen.getContext('2d', { alpha: false, desynchronized: true }); prev = null; kick(); },
   show(d) { visible = d.on; prev = null; kick(); },
+  speaker(d) { card.connect(d.port); }, latency(d) { card.latency = d.s; },
+  volume(d) { card.volume = [d.v, d.on ? 1 : 0]; if (m && m.x && !m.halted) m.irq(IRQ.SOUND); },
   relay(d) { if (net) net.setWisp(d.url); },
   pic(d) {
     const p = pics.get(d.id), old = p && p.x && p.c; if (!p) return;

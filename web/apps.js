@@ -34,7 +34,9 @@ function openScreen(byGuest) {
   return w;
 }
 
-// ------------------------------------------------------------- sound
+// ------------------------------------------------------------- 
+<<<<<<< HERE
+sound
 let audio = null, gain = null, sndAt = 0, sndRate = 44100, sndCh = 2;
 const setVolume = () => { if (gain) gain.gain.value = (cfg.volume / 100) ** 2; const b = $('#t-snd'); if (b) b.innerHTML = icon(cfg.volume ? 'sound' : 'mute'); };
 const wakeAudio = () => { if (!audio) { try { audio = new AudioContext({ latencyHint: 'interactive' }); gain = audio.createGain(); gain.connect(audio.destination); setVolume(); } catch { return; } } if (audio.state === 'suspended') audio.resume(); };
@@ -51,7 +53,11 @@ function pcm(b) {
 }
 
 // ------------------------------------------------------------- 
-<<<<<<< HERE
+<<<<<<<
+=======
+files from and to
+>>>>>>> THERE
+ HERE
 text editor
 function openEditor(path, draft) {   // draft: text that is not saved yet
   for (const w of Win.all) if (w.editing && w.editing() === path && path) return w.focus();
@@ -211,6 +217,6 @@ function openSettings(page = 'look') {
   };
   const body = el('div', { class: 'setbody' }), nav = el('nav', { class: 'places' }), box = el('div', { class: 'settings' }, nav, body);
   settingsWin = new Win({ title: 'Settings', icon: tile('sliders', 'ash'), w: 680, h: 480, min: [340, 260], content: box, ondestroy: () => { settingsWin = null; } });
-  settingsWin.page = p => { settingsWin.at = p; const had = nav.contains(document.activeElement) || document.activeElement === settingsWin.root; nav.replaceChildren(...Object.entries(PAGES).map(([k, [n, ic]]) => { const b = el('button', { 'aria-current': k === p ? 'page' : undefined, class: 'place' + (k === p ? ' on' : ''), onclick: () => settingsWin.page(k), html: icon(ic) }); b.append(el('span', {}, n)); return b; })); body.replaceChildren(el('h2', {}, PAGES[p][0]), ...PAGES[p][2]()); body.scrollTop = 0; const on = $('.on', nav); on.scrollIntoView({ block: 'nearest', inline: 'center' }); if (had) on.focus({ preventScroll: true }); };
+  settingsWin.page = p => { settingsWin.at = p; const had = nav.contains(document.activeElement); nav.replaceChildren(...Object.entries(PAGES).map(([k, [n, ic]]) => { const b = el('button', { 'aria-current': k === p ? 'page' : undefined, class: 'place' + (k === p ? ' on' : ''), onclick: () => settingsWin.page(k), html: icon(ic) }); b.append(el('span', {}, n)); return b; })); body.replaceChildren(el('h2', {}, PAGES[p][0]), ...PAGES[p][2]()); body.scrollTop = 0; const on = $('.on', nav); on.scrollIntoView({ block: 'nearest', inline: 'center' }); if (had) on.focus({ preventScroll: true }); };
   settingsWin.page(page);
 }
