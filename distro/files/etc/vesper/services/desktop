@@ -1,6 +1,6 @@
 #!/bin/sh
 # programs with windows talk to this, and it talks to the page
 export XDG_RUNTIME_DIR=/run/user/0
-rm -f /tmp/.X0-lock /tmp/.X11-unix/X0
+[ ! -e /tmp/.X0-lock ] || /bin/busybox rm -f /tmp/.X0-lock /tmp/.X11-unix/X0
 export HOME=/root
-exec nice -n -10 /usr/lib/vesper/dusk
+exec /bin/busybox nice -n -10 /usr/lib/vesper/dusk
