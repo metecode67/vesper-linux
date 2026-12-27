@@ -32,12 +32,12 @@ else require('child_process').execFileSync('clang', ['--target=wasm32-unknown-un
   '-idirafter', 'build/linux/include/linux', '-Wl,--no-entry', '-Wl,-z,stack-size=65536', '-Wl,--export=__heap_base', 'web/unpack.c', '-o', 'build/unpack.wasm'], { stdio: 'inherit', cwd: R });
 const inline = f => `Uint8Array.from(atob('${rd(f).toString('base64')}'), c => c.charCodeAt(0))`;
 const worker = strip(['tls', 'net', 'tgsi', 'gpu', 'gpudraw', 'text7', 'flat', 'machine', 'blocks', 'disk', 'unpack', 'worker'].map(f => txt(`web/${f}.js`)).join('\n').replace('/*@chacha*/', () => `useChaCha(() => ${inline('build/chacha.wasm')}, () => ${inline('build/chacha0.wasm')});`).replace('/*@unpack*/null', () => inline('build/unpack.wasm')));
-const ui = strip("(() => {\n'use strict';\n" + ['blocks', 'text7', 'base', 'system', 'icons', 'desk', 'apps', 'term', 'files', 'browser', 'guest', 'panel', 'software', 'monitor', 'state', 'main'].map(f => txt(`web/${f}.js`)).join('\n') + '\n})();').replace("/*@wisp*/''", () => JSON.stringify(txt('tools/wisp.py')).replace(/</g, '\\x3c')).replace('/*@apps*/[]', () => JSON.stringify(JSON.parse(txt('distro/apps.json'))));
+const ui = strip("(() => {\n'use strict';\n" + ['blocks', 'text7', 'base', 'system', 'icons', 'desk', 'apps', 'term', 'files', 'browser', 'guest', 'panel', 'touch', 'software', 'monitor', 'state', 'main'].map(f => txt(`web/${f}.js`)).join('\n') + '\n})();').replace("/*@wisp*/''", () => JSON.stringify(txt('tools/wisp.py')).replace(/</g, '\\x3c')).replace('/*@apps*/[]', () => JSON.stringify(JSON.parse(txt('distro/apps.json'))));
 const data = { kernel: take('kernel', () => gz(rd('build/vmlinux.wasm'))), root: take('root', () => rd(env('ROOT') || 'build/root.sqfs')), initrd: take('initrd', () => gz(rd('build/initrd.cpio'))), disk: take('disk', () => gz(sparse('build/disk.img'))) };
 // a running machine can only go on with the very same kernel and programs
 const machine = [data.kernel, data.root].reduce((h, b) => h.update(b), require('crypto').createHash('sha256')).digest('hex').slice(0, 16);
 const js = [...['xterm', 'fit', 'web-links', 'webgl', 'unicode11', 'serialize'].map(lib), `const VERSION=${JSON.stringify(version)},KERNEL=${JSON.stringify(kver)},MACHINE=${JSON.stringify(machine)};`, ui].join('\n;\n');
-const page = txt('web/index.html').replace('/*@css*/', () => txt(`${npm}xterm/css/xterm.css`) + txt('web/style.css')).replace('/*@js*/', () => js);
+const page = txt('web/index.html').replace('/*@css*/', () => txt(`${npm}xterm/css/xterm.css`) + txt('web/style.css') + txt('web/touch.css')).replace('/*@js*/', () => js);
 const tag = (id, more = '', text = '') => `<script type="text/plain" id="${id}"${more}>${text}</script>\n`;
 // The page's code comes first, then what the machine needs to start (web/system.js): of the image first its end, from the table
 // of inodes on, and its beginning, where distro/build.sh puts the files of distro/start.list.
