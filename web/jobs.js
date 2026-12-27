@@ -11,8 +11,8 @@ class Job {                            // one line of the window.  stop(), hold(
   }
   static fit() { const b = $('.jobs', Job.win.body), n = b.childElementCount, w = Job.win; if (!n) { Job.win = null; w.onclose = null; w.destroy(); return; } w.h = Math.min(420, b.scrollHeight && n * 92); w.keepIn(); w.apply(); }
   hold(on) { this.held = on; if (on) this.heldAt = performance.now(); else this.heldFor += performance.now() - this.heldAt; this.wait.textContent = on ? 'Go on' : 'Pause'; this.onhold(on); if (on) this.text.textContent = 'Waiting'; }
-  tell(done, all, files, name) {       // bytes of how many; -1: still counting
-    this.at = [done, all, files, name]; if (!this.row || this.held) return; const now = performance.now() - this.heldFor, [t, d] = this.last, count = `${files.toLocaleString()} file${files === 1 ? '' : 's'}`;
+  tell(done, all, name, files = 0) {       // bytes of how many; -1: still counting
+    this.at = [done, all, name, files]; if (!this.row || this.held) return; const now = performance.now() - this.heldFor, [t, d] = this.last, count = `${files.toLocaleString()} file${files === 1 ? '' : 's'}`;
     if (now - t > 900) { if (t && done >= d) { const r = (done - d) / (now - t) * 1000; this.rate = this.rate ? this.rate * .7 + r * .3 : r; } this.last = [now, done]; }
     if (done < 0 || !all) { this.bar.removeAttribute('value'); this.text.textContent = done < 0 ? `Counting: ${count}, ${mb(all)}` : files ? count : 'Working…'; }
     else { this.bar.value = done / all; this.text.textContent = `${mb(done)} of ${mb(all)}${this.rate > 1 && now - this.t0 > 2500 ? `, ${mb(this.rate)}/s, about ${span((all - done) / this.rate)} left` : ''}`; }
@@ -113,7 +113,7 @@ async function extract(path, password) {
   // into a folder of its own, unless there is only one thing in it; the last line says what came out of it
   const all = `t=$(mktemp -d ./.extract-XXXXXX) && cd "$t" && { ${cmd}; } || { r=$?; cd ..; rm -rf "$t"; exit $r; }; set -- $(ls -A | head -2 | wc -l); cd ..; if [ $1 = 1 ]; then f=$(ls -A "$t"); [ -e "$f" ] || { mv "$t/$f" . && rmdir "$t"; printf '\\n%s' "$f"; exit; }; fi; d=${sh(stem)}; k=2; while [ -e "$d" ]; do d=${sh(stem)}" ($k)"; k=$((k+1)); done; chmod 755 "$t"; mv "$t" "$d"; printf '\\n%s' "$d"`;
   await guard((async () => {
-    let j = null; const see = percent((p, f) => { if (j) j(p, f); }), r = await jobs.run(`Extracting ${n}`, 'exec', dir, all, ...input, { onpart: d => { out = (out + dec.decode(d)).slice(-4000); see(d); }, tellme: t => { j = (p, f) => t(size * p / 100, size, 0, f); } });
+    let j = null; const see = percent((p, f) => { if (j) j(p, f); }), r = await jobs.run(`Extracting ${n}`, 'exec', dir, all, ...input, { onpart: d => { out = (out + dec.decode(d)).slice(-4000); see(d); }, tellme: t => { j = (p, f) => t(size * p / 100, size, f); } });
     if (+r.text) {
       if (/password|encrypted/i.test(out)) { const a = await ask({ title: 'A password is needed', text: password ? 'That was not the right one.' : `“${n}” can only be opened with a password.`, fields: [{ name: 'p', type: 'password', label: 'Password' }], buttons: ['Cancel', 'Extract'], icon: tile('lock', 'amber') }); if (a) return extract(path, a.values.p); return; }
       throw new Error(out.trim().split('\n').filter(l => l.trim() && !/%/.test(l)).slice(-3).join('\n') || `${n} could not be extracted`);

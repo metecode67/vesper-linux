@@ -3,8 +3,8 @@
  *
  * A request is ID \0 WORD \0 ARGUMENT \0 ...  An answer is a letter, ID \0 and
  * data: d (a part of it), e (the end, it worked), x (it did not, and why),
- * p (progress: "DONE TOTAL FILES NAME" in bytes, -1 while it still counts), q (a question, see
- * "moving things"), w (something changed where a watch is).
+ * p (progress: "DONE TOTAL NAME" \0 "FILES", in bytes, -1 while it still counts), q (a question,
+ * see "moving things"), w (something changed where a watch is).
  * Work that takes a while is done by a child, so the rest can go on: "pause ID", "resume ID", "cancel ID", "answer ID LETTER".
  */
 #define _GNU_SOURCE
@@ -245,7 +245,7 @@ static void progress(const char *name, bool force)
 	if (!force && (t.tv_sec - told.tv_sec) * 1000 + (t.tv_nsec - told.tv_nsec) / 1000000 < 120)
 		return;
 	told = t;
-	reply('p', "%lld %lld %lld %s", done, total, files, name);
+	reply('p', "%lld %lld %s%c%lld", done, total, name, 0, files);
 }
 static bool there(const char *p) { struct stat s; return !lstat(p, &s); }
 static const char *undo_dir(const char *id) { static char b[100]; snprintf(b, sizeof(b), UNDO "/%s", id); return b; }
@@ -1406,7 +1406,7 @@ static void search_tick(const char *where)
 	told = t;
 	if (n_out > n_head)
 		flush_part();
-	reply('p', "%lld %lld %lld %s", done, total, files, where);
+	reply('p', "%lld %lld %s%c%lld", done, total, where, 0, files);
 	head('d');
 }
 static void walk(void)

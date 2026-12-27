@@ -2,7 +2,7 @@
 const GONE = 'The machine was restarted';
 const fs = {
   n: 0, calls: new Map(), up: false, queue: [], watchers: new Map(),
-  // -> { data, text }; more: { onpart(bytes), onprogress(done, all, files, name), onquestion(kind, strings, bytes) -> a letter, or a promise of it, id(its number) }
+  // -> { data, text }; more: { onpart(bytes), onprogress(done, all, name, files), onquestion(kind, strings, bytes) -> a letter, or a promise of it, id(its number) }
   call(op, ...a) {
     const more = typeof a[a.length - 1] === 'object' && !Array.isArray(a[a.length - 1]) ? a.pop() : {}, id = String(++this.n), args = a.flat();
     if (more.id) more.id(id);
@@ -21,7 +21,7 @@ const fs = {
     if (kind === 'w') { const w = this.watchers.get(id); if (w && !w.t) w.t = setTimeout(() => { w.t = 0; if (this.watchers.has(id)) w.f(); }, 160); return; }
     const c = this.calls.get(id); if (!c) return;
     if (kind === 'd') { if (c.more.onpart) c.more.onpart(d); else c.parts.push(d); }
-    else if (kind === 'p') { if (c.more.onprogress) { const [, a, t, k, n] = /^(-?\d+) (-?\d+) (\d+) ([^]*)$/.exec(dec.decode(d)); c.more.onprogress(+a, +t, +k, n); } }
+    else if (kind === 'p') { if (c.more.onprogress) { const [, a, t, n, k] = /^(-?\d+) (-?\d+) ([^\0]*)\0?(\d*)$/.exec(dec.decode(d)); c.more.onprogress(+a, +t, n, +k); } }
     else if (kind === 'q') { const [what, ...l] = dec.decode(d).split('\0'); Promise.resolve(c.more.onquestion ? c.more.onquestion(what, l) : 'x').catch(() => 'x').then(x => this.send('0', 'answer', id, x)); }
     else { this.calls.delete(id); if (kind === 'e') c.ok({ data: cat(...c.parts), text: dec.decode(d) }); else c.no(new Error(dec.decode(d))); }
   },
