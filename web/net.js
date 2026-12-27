@@ -270,13 +270,12 @@ class Input {
 }
 
 // WebSocket messages in a TCP connection
-function wsFrame(op, b, mask) {
-  const n = b.length, k = n < 126 ? 2 : n < 65536 ? 4 : 10, r = new Uint8Array(k + (mask ? 4 : 0) + n), v = new DataView(r.buffer); r[0] = 0x80 | op; r[1] = (mask ? 128 : 0) | (k === 2 ? n : k === 4 ? 126 : 127);
+function wsFrame(op, b) {
+  const n = b.length, k = n < 126 ? 2 : n < 65536 ? 4 : 10, r = new Uint8Array(k + n), v = new DataView(r.buffer); r[0] = 0x80 | op; r[1] = k === 2 ? n : k === 4 ? 126 : 127;
   if (k === 4) v.setUint16(2, n); else if (k === 10) v.setBigUint64(2, BigInt(n));
-  if (!mask) { r.set(b, k); return r; }
-  const m = crypto.getRandomValues(new Uint8Array(4)); r.set(m, k); for (let i = 0; i < n; i++) r[k + 4 + i] = b[i] ^ m[i & 3]; return r;
+  r.set(b, k); return r;
 }
-async function* wsRead(input) {        // [kind, bytes], put together; of the control messages each by itself
+async function* wsRead(input) {        // [kind, bytes], put together; the control messages come in between
   let kind = 0, parts = [], size = 0;
   for (;;) {
     const [a, b] = await input.exactly(2), op = a & 15; let n = b & 127; if (n === 126) { const x = await input.exactly(2); n = x[0] << 8 | x[1]; } else if (n === 127) { const x = await input.exactly(8); n = Number(new DataView(x.buffer, x.byteOffset, 8).getBigUint64(0)); }
@@ -660,28 +659,16 @@ class Network {
     return `Vesper gateway\nto guest ${this.rx} bytes, from guest ${this.tx} bytes, ${this.conns.size} connections\nrelay: ${!w ? 'none' : l.length ? `connected to ${new URL(w.url).host}, ${w.streams.size} streams${l.length > 1 ? ` on ${l.length} connections` : ''}` : `not connected to ${new URL(w.url).host}: ${w.why || 'no answer yet'}`}\nnames looked up:\n${[...this.names].map(([a, n]) => `  ${ipStr(a)}  ${n}`).join('\n')}\n`;
   }
 
-  // ---- the page asks a server in the machine
-  // -> { status, text, headers, body }; with onbody(bytes) the body comes in pieces, after onhead({ status, text, headers })
-  async request(port, { method = 'GET', path = '/', headers = {}, body, onhead, onbody, signal } = {}) {
-    const c = await this.connect(port), input = new Input(c); let lost = false; c.onclose = () => { lost = input.over = true; input.stir(); };
-    const stop = () => { input.over = lost = true; input.stir(); c.reset(); }; if (signal) { if (signal.aborted) stop(); signal.addEventListener('abort', stop); }
-    const h = { host: `vesper:${port}`, 'user-agent': 'Vesper-Preview', accept: '*/*' }; for (const k in headers) h[k.toLowerCase()] = headers[k]; if (typeof body === 'string') body = enc8(body); if (body || !/^(GET|HEAD)$/.test(method)) h['content-length'] = body ? body.length : 0; h.connection = 'close';
-    c.write(enc8(`${method} ${path} HTTP/1.1\r\n${Object.entries(h).map(([k, v]) => `${k}: ${v}`).join('\r\n')}\r\n\r\n`)); if (body) c.write(body);
-    let q; do { q = await input.head(); if (!q) throw new Error('it closed the connection without an answer'); } while (/^HTTP\/\S+ 1\d\d/.test(q.line));
-    const [, status = 0, text = ''] = /^HTTP\/\S+ (\d+) ?(.*)/.exec(q.line) || [], r = { status: +status, text, headers: q.h }, parts = [], each = onbody || (b => { parts.push(b); });
-    if (onhead) onhead(r);
-    if (method !== 'HEAD' && status !== '204' && status !== '304' && !await input.body(q.h, each)) for (let b; b = await input.some();) await each(b);
-    if (lost && !/chunked/i.test(q.h['transfer-encoding'] || '') && q.h['content-length'] === undefined) throw new Error('it was cut off');
-    c.end(); return onbody ? r : { ...r, body: cat(...parts) };
-  }
-  get(port, path = '/') { const s = new AbortController(), t = setTimeout(() => s.abort(), 20000); return this.request(port, { path, signal: s.signal }).finally(() => clearTimeout(t)); }
-  // a WebSocket to a server in the machine -> { protocol, send(string or bytes), close(code) }
-  async talk(port, path = '/', { protocols = [], onmessage, onclose = () => {} } = {}) {
-    const c = await this.connect(port), input = new Input(c), key = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16)))); c.onclose = () => { input.over = true; input.stir(); };
-    c.write(enc8(`GET ${path} HTTP/1.1\r\nHost: vesper:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${key}\r\n${protocols.length ? `Sec-WebSocket-Protocol: ${protocols.join(', ')}\r\n` : ''}\r\n`));
-    const q = await input.head(); if (!q || !/^HTTP\/1\.1 101/.test(q.line) || q.h['sec-websocket-accept'] !== await wsAccept(key)) { c.reset(); throw new Error(q ? `no WebSocket there: ${q.line}` : 'it closed the connection without an answer'); }
-    (async () => { let code = 1006; try { for await (const [kind, b] of wsRead(input)) if (kind === 9) c.write(wsFrame(10, b, true)); else if (kind === 8) { code = b.length > 1 ? b[0] << 8 | b[1] : 1005; c.write(wsFrame(8, b, true)); break; } else if (kind < 3) onmessage(kind === 1 ? dec8(b) : b); } catch { /* it is gone */ } c.end(); onclose(code); })();
-    return { protocol: q.h['sec-websocket-protocol'] || '', send: d => c.write(typeof d === 'string' ? wsFrame(1, enc8(d), true) : wsFrame(2, d, true)), close: (code = 1000) => c.write(wsFrame(8, Uint8Array.of(code >> 8, code & 255), true)) };
+  // the page asks a server in the machine: get(8000, '/x') -> { status, headers, body }
+  async get(port, path = '/') {
+    const c = await this.connect(port), input = new Input(c), parts = [], each = b => { parts.push(b); }; let lost = '';
+    const over = why => { lost = why; input.over = true; input.stir(); }, t = setTimeout(() => { over('no answer'); c.reset(); }, 20000); c.onclose = () => over('it was cut off');
+    try {
+      c.write(enc8(`GET ${path} HTTP/1.1\r\nHost: vesper:${port}\r\nUser-Agent: Vesper-Preview\r\nAccept: */*\r\nConnection: close\r\n\r\n`));
+      const q = await input.head(), h = q ? q.h : {}, status = q ? +q.line.split(' ')[1] : 0; if (!q) throw new Error(lost || 'it closed the connection without an answer');
+      if (status !== 204 && status !== 304 && !await input.body(h, each)) { for (let b; b = await input.some();) each(b); if (lost) throw new Error(lost); }
+      c.end(); return { status, headers: h, body: cat(...parts) };
+    } finally { clearTimeout(t); }
   }
 }
 

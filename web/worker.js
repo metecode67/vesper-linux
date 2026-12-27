@@ -135,7 +135,6 @@ async function compileKernel(b) {
   const response = new Response(gunzip(b), { headers: { 'Content-Type': 'application/wasm' } });
   return WebAssembly.compileStreaming ? WebAssembly.compileStreaming(response) : WebAssembly.compile(await response.arrayBuffer());
 }
-const talks = new Map();
 const handlers = {
   async boot(d) {
     const st = d.state; if (st) try { st.dev = unflat(st.json, new Uint8Array(await new Response(unsqueeze(st.aux, st.gz)).arrayBuffer())); d.memory = st.dev.mem.bytes / 1048576; } catch (e) { send({ t: 'unloadable', why: e.message }); return; }
@@ -194,10 +193,7 @@ const handlers = {
   async freeze() { await disk.freeze(); sendCopy({ t: 'frozen' }); },
   savestate(d) { asked = d; ctl(enc8('Z')); }, goon() { if (goOn) goOn(); goOn = null; },
   gpudebug(d) { if (!m || !m.gpu) return; Object.assign(m.gpu, d.set); if (d.lose) { const x = m.gpu.gl.getExtension('WEBGL_lose_context'); x.loseContext(); setTimeout(() => x.restoreContext(), 300); } },
-  // the page asks a server in the machine: once, or with a WebSocket that stays
-  async get(d) { try { const r = await net.request(d.port, d); send({ t: 'got', id: d.id, r }, [r.body.buffer]); } catch (e) { send({ t: 'got', id: d.id, err: e.message }); } },
-  async talk(d) { const tell = (ev, data) => send({ t: 'talk', id: d.id, ev, data }); try { const s = await net.talk(d.port, d.path, { protocols: d.protocols, onmessage: b => tell('message', b), onclose: c => { talks.delete(d.id); tell('close', c); } }); talks.set(d.id, s); tell('open', s.protocol); } catch (e) { tell('close', e.message); } },
-  say(d) { const s = talks.get(d.id); if (s) d.close ? s.close(d.close) : s.send(d.data); },
+  async get(d) { try { const r = await net.get(d.port, d.path); send({ t: 'got', id: d.id, r }, [r.body.buffer]); } catch (e) { send({ t: 'got', id: d.id, err: e.message }); } },
 };
 onmessage = e => { const f = handlers[e.data.t]; if (f) f(e.data); };
 addEventListener('online', () => { if (net) net.shaken(); });
