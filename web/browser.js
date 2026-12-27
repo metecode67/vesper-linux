@@ -161,11 +161,16 @@ const webShim = function (D) {
     const S = self, early = [], load = S.importScripts.bind(S), get = S.fetch.bind(S), abs = u => new URL(u, at).href; S.__place = new URL(at); S.__vesper = { import: (base, name) => import(new URL(name, base).href), meta: url => ({ url }) }; S.importScripts = (...l) => load(...l.map(abs)); S.fetch = (i, o) => get(typeof i === 'string' || i instanceof URL ? abs(i) : i, o);
     const wait = async e => { e.stopImmediatePropagation(); if (!e.data || !e.data.vesperScript) { early.push(e); return; } S.removeEventListener('message', wait); if (e.data.module) await import(e.data.vesperScript); else load(e.data.vesperScript); for (const m of early) S.dispatchEvent(new MessageEvent('message', { data: m.data, ports: [...m.ports] })); }; S.addEventListener('message', wait);
   };
+  // the parts that its script names go along: the page's site may need its cookies for them
+  const withParts = async (t, at, deep = 0) => {
+    for (const [all, x] of deep < 5 ? t.matchAll(/\bimportScripts\s*\(((?:\s*(?:"[^"\n]+"|'[^'\n]+')\s*,?)+)\)/g) : []) try { const l = await Promise.all([...x.matchAll(/["']([^"']+)["']/g)].map(async m => { const r = await text(new URL(m[1], at).href); return quote(blob(await withParts(r.text, r.url, deep + 1), 'text/javascript')); })); t = t.replace(all, () => `importScripts(${l})`); } catch {}
+    return placed(t, quote(at));
+  };
   if (W.Worker) W.Worker = class Worker extends W.Worker {
     constructor(u, o = {}) {
       const x = abs(u); if (!/^http/.test(x)) { super(x, o); return; } if (new URL(x).origin !== D.origin) throw new DOMException(`Script at '${x}' cannot be accessed from origin '${D.origin}'.`, 'SecurityError');
       super(blob(`(${workerShim})(${quote(x)})`, 'text/javascript'), { name: o.name || '' }); const module = o.type === 'module';
-      (module ? mods.ready(mods.source(x)) : text(x).then(r => blob(placed(r.text, quote(x)), 'text/javascript'))).then(vesperScript => super.postMessage({ vesperScript, module }), () => failed(this));
+      (module ? mods.ready(mods.source(x)) : text(x).then(async r => blob(await withParts(r.text, r.url), 'text/javascript'))).then(vesperScript => super.postMessage({ vesperScript, module }), () => failed(this));
     }
   };
   // what could not be loaded from here: through the machine.  The page hears of an error only if that fails, too
@@ -173,7 +178,7 @@ const webShim = function (D) {
   W.addEventListener('error', async e => {
     let t = e.target, tag = t && t.tagName; if (!e.isTrusted) return;
     if (tag === 'SOURCE' && /^(VIDEO|AUDIO)$/.test((t.parentNode || t).tagName)) { t = t.parentNode; if (t.vesperTried) return; e.stopImmediatePropagation(); clearTimeout(t.vesperLate); t.vesperLate = setTimeout(() => { if (t.networkState === 3) film(t, [...t.querySelectorAll('source')].filter(s => !s.type || t.canPlayType(s.type)).map(s => s.src)); }, 50); return; }
-    if (!/^(IMG|SCRIPT|LINK|INPUT|VIDEO|AUDIO)$/.test(tag || '') || tag === 'LINK' && !/stylesheet/i.test(t.rel)) return; const u = tag === 'LINK' ? t.href : t.currentSrc || t.src; if (!/^http/.test(u || '') || t.vesperTried === u) return; t.vesperTried = u; e.stopImmediatePropagation();
+    if (!/^(IMG|SCRIPT|LINK|INPUT|VIDEO|AUDIO)$/.test(tag || '') || tag === 'LINK' && !/stylesheet/i.test(t.rel)) return; const at = tag === 'LINK' ? t.href : t.currentSrc || t.src, u = at && abs(at); if (!/^http/.test(u || '') || t.vesperTried === u) return; t.vesperTried = u; e.stopImmediatePropagation();
     if (/^(VIDEO|AUDIO)$/.test(tag)) { film(t, [u]); return; }
     try {
       const a = answer(await ask({ load: u, css: tag === 'LINK' })), type = (a.headers.get('content-type') || '').split(';')[0]; if (!a.ok) throw new TypeError();
