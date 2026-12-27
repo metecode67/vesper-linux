@@ -1,1 +1,1 @@
-process.env.DIRECT = process.env.SERVE = process.env.TALK = 1; process.env.PROGRAMS = 'dosbox; mupdf; hexchat'; require('./x-try.js');
+process.env.DIRECT = process.env.SERVE = 1; process.env.PROGRAMS = 'dosbox; superTux; geany; gimp; mupdf; hexchat; teeworlds; netsurf-browser=netsurf-gtk3; aisleriot; gnucash; firefox; stellarium=-'; process.env.REMOVE = 1; process.env.LOOK = 20; require('./x-try.js');

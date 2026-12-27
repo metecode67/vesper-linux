@@ -518,14 +518,41 @@ static void looking(void)
  * with the descriptions of these and of all that belongs to them, each behind a line with its hash and length (0: there is none).
  */
 #define AT_ONCE 14
+static int page_load(const char *url)		/* -> to read from, or -1 */
+{
+	char b[512];
+	int f = open("/dev/unpack", O_RDWR | O_CLOEXEC);
+
+	snprintf(b, sizeof(b), "%s", url);
+	if (f >= 0 && ioctl(f, UNPACK_LOAD, b)) {
+		close(f);
+		f = -1;
+	}
+	return f;
+}
+static char *page_text(int f, size_t *n)	/* all of it.  NULL: that did not work.  It closes f */
+{
+	size_t cap = 1 << 18;
+	char *b = grow(NULL, cap);
+	ssize_t r = -1;
+
+	for (*n = 0; f >= 0 && (r = read(f, b + *n, cap - *n - 1)) > 0; *n += r)
+		if (cap - *n - r < 1 << 16)
+			b = grow(b, cap *= 2);
+	if (f >= 0)
+		close(f);
+	b[*n] = 0;
+	if (!r)
+		return b;
+	free(b);
+	return NULL;
+}
 static bool by_page(void)
 {
 	static bool cannot;
-	static char *all;		/* p->text points into it */
-	size_t n, cap;
+	size_t n;
 	int f[16], k = 0, m = 0;
-	char url[512], *b, *e;
-	ssize_t r = 0;
+	char url[512], *b, *e, *all;		/* p->text points into it */
 
 	for (struct path *p = paths; p && !cannot; p = p->next) {
 		if (p->state != 1)
@@ -534,26 +561,20 @@ static bool by_page(void)
 			snprintf(url, sizeof(url), "%s/", cache);
 		sprintf(url + strlen(url), "%s%s", m ? "+" : "", p->hash);
 		if (++m == AT_ONCE) {
-			f[k++] = open("/dev/unpack", O_RDWR | O_CLOEXEC);
 			strcat(url, ".closure");
-			cannot |= f[k - 1] < 0 || ioctl(f[k - 1], UNPACK_LOAD, url);
+			cannot |= (f[k++] = page_load(url)) < 0;
 			m = 0;
 			if (k == 16)
 				break;
 		}
 	}
 	if (m && !cannot) {
-		f[k++] = open("/dev/unpack", O_RDWR | O_CLOEXEC);
 		strcat(url, ".closure");
-		cannot |= f[k - 1] < 0 || ioctl(f[k - 1], UNPACK_LOAD, url);
+		cannot |= (f[k++] = page_load(url)) < 0;
 	}
-	for (int i = 0; i < k && !cannot; i++) {
-		all = b = grow(NULL, cap = 1 << 20);
-		for (n = 0; (r = read(f[i], b + n, cap - n - 1)) > 0; n += r)
-			if (cap - n - r < 1 << 16)
-				all = b = grow(b, cap *= 2);
-		cannot = r < 0;
-		b[n] = 0;
+	for (int i = 0; i < k; i++) {
+		all = b = page_text(f[i], &n);
+		cannot |= !b;
 		for (; !cannot && strlen(b) > HASH + 1 && (e = strchr(b, '\n')); b = e) {
 			struct path *p = path_of(b);
 			size_t len = strtoul(b + HASH + 1, NULL, 10);
@@ -567,9 +588,6 @@ static bool by_page(void)
 			looking();
 		}
 	}
-	for (int i = 0; i < k; i++)
-		if (f[i] >= 0)
-			close(f[i]);
 	for (struct path *p = paths; p && !cannot; p = p->next)
 		if (p->state == 1 && p->text) {
 			wanted--;
@@ -1602,12 +1620,20 @@ static void only_with_program(struct path **l, bool *ok, int n, const char *name
 	bool has[64] = { 0 }, any = false;
 	struct xfer *x;
 	CURLcode res;
-	char u[256];
+	char u[64][128], *t;
+	int f[64];
+	size_t len;
 
+	for (int i = 0; i < n; i++) {
+		snprintf(u[i], sizeof(u[i]), "%s/%s.ls", cache, l[i]->hash);
+		f[i] = ok[i] ? page_load(u[i]) : -1;
+	}
 	for (int i = 0; i < n; i++)
-		if (ok[i]) {
-			snprintf(u, sizeof(u), "%s/%s.ls", cache, l[i]->hash);
-			start(u, l[i]);
+		if (ok[i] && (t = page_text(f[i], &len))) {
+			any |= has[i] = *t == '{' && has_program(t, name);
+			free(t);
+		} else if (ok[i]) {
+			start(u[i], l[i]);
 		}
 	while ((x = ended(&res, true))) {
 		for (int i = 0; i < n; i++)
@@ -1673,7 +1699,10 @@ static struct path *choose(struct pkg *k)
 				ok[i] = has[i];
 		}
 	}
-	more = left > 2 && has_lesser(k);
+	left = 0;
+	for (int i = 0; i < n; i++)
+		left += ok[i] && fits(l[i]) > 0;
+	more = left > 1 && has_lesser(k);
 	for (int i = 0; i < n; i++) {
 		struct path **c;
 		int m = 0;
