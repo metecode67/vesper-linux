@@ -174,6 +174,8 @@ static void folder_send(struct fuse_iqueue *fiq, struct fuse_req *req)
 
 	fuse_request_assign_unique(fiq, req);
 	r = fiq->connected ? msg_fill(f, req) : -ENOTCONN;
+	if (r == -E2BIG && req->in.h.opcode == FUSE_SYMLINK)	/* there are none, long ones neither */
+		r = -EPERM;
 	if (!r)
 		r = host_folder_ask(A32(&msg));
 	if (r == LATER) {
@@ -258,6 +260,7 @@ static int folder_get_tree(struct fs_context *fsc)
 	fc->release = fuse_free_conn;
 	fc->sync_fs = true;
 	fc->no_interrupt = 1;
+	fc->no_getxattr = fc->no_setxattr = fc->no_listxattr = fc->no_removexattr = 1;
 	fc->use_pages_for_kvec_io = true;
 	fc->max_pages_limit = min_t(u32, fc->max_pages_limit, MOST_PAGES);
 
