@@ -116,8 +116,8 @@ sink.addEventListener('blur', () => { osk.mods.clear(); osk.draw(); });
 }
 // two fingers make its letters larger and smaller
 addEventListener('touchstart', e => {
-  const view = e.touches.length === 2 && e.target.closest && e.target.closest('.term'); if (!view) return;
-  const far = l => Math.hypot(l[0].clientX - l[1].clientX, l[0].clientY - l[1].clientY), d = far(e.touches), size = cfg.font, move = ev => { if (ev.touches.length !== 2) return; ev.preventDefault(); ev.stopPropagation(); const n = clamp(Math.round(size * far(ev.touches) / d), 8, 32); if (n !== cfg.font) setFont(n); };
+  const view = e.touches.length === 2 && e.target.closest && e.target.closest('.term'); if (!view) return; const t = [...terms.values()].find(t => view.contains(t.term.element)), host = t && t.host;      // host: the window with its tabs, which has a size of its own
+  const far = l => Math.hypot(l[0].clientX - l[1].clientX, l[0].clientY - l[1].clientY), d = far(e.touches), size = host ? host.font : cfg.font, move = ev => { if (ev.touches.length !== 2) return; ev.preventDefault(); ev.stopPropagation(); const n = clamp(Math.round(size * far(ev.touches) / d), 8, 32); if (host) { if (n !== host.font) host.zoom(n - host.font); } else if (n !== cfg.font) setFont(n); };
   const end = () => { view.removeEventListener('touchmove', move, true); removeEventListener('touchend', end, true); removeEventListener('touchcancel', end, true); }; view.addEventListener('touchmove', move, { passive: false, capture: true }); addEventListener('touchend', end, true); addEventListener('touchcancel', end, true);
 }, { passive: true, capture: true });
 
