@@ -115,7 +115,7 @@ function sendCopy(message) {
 async function saveState(img, why) {   // the machine waits for this
   flushOut(); if (!img) return send({ t: 'state', why });
   try {
-    if (m.gpu) await m.gpu.idle();
+    if (m.gpu) await m.gpu.idle(); await folders.settle();
     const pictures = [...pics].map(([id, p]) => ({ id, w: p.w, h: p.h, res: p.res || null, rgba: p.x ? p.x.getImageData(0, 0, p.w, p.h).data : null }));
     const { json, bytes } = flat({ mem: img.state, fb: fb && [fb.base, fb.w, fb.h, fb.stride], snd: [sndOn, sndRate, sndCh], gpu: m.gpu && m.gpu.save(), net: await net.save(), pics: pictures, conq: m.conq }), it = img.data();
     const mem = await new Response(squeeze(new ReadableStream({ pull(c) { const { done, value } = it.next(); if (done) c.close(); else c.enqueue(value); } }), asked.gz)).blob(), aux = await new Response(squeeze(new Blob(bytes).stream(), asked.gz)).blob();
@@ -135,8 +135,10 @@ async function compileKernel(b) {
   const response = new Response(gunzip(b), { headers: { 'Content-Type': 'application/wasm' } });
   return WebAssembly.compileStreaming ? WebAssembly.compileStreaming(response) : WebAssembly.compile(await response.arrayBuffer());
 }
+const folders = new Folders({ tell: (name, what, more) => send({ t: 'folder', name, what, more }), log: s => send({ t: 'log', s }) });       // of this computer, see folder.js
 const handlers = {
   async boot(d) {
+    send({ t: 'folder', what: 'start' });
     const st = d.state; if (st) try { st.dev = unflat(st.json, new Uint8Array(await new Response(unsqueeze(st.aux, st.gz)).arrayBuffer())); d.memory = st.dev.mem.bytes / 1048576; } catch (e) { send({ t: 'unloadable', why: e.message }); return; }
     const disks = [new RomDisk({ size: d.root, read: async i => { const v = await romPiece(i); return typeof v === 'string' ? unpack(v, Math.min(RomDisk.STEP, d.root - i * RomDisk.STEP)) : v; } })];
     const store = d.store && new BlockStore(d.store);
@@ -146,8 +148,8 @@ const handlers = {
     for (;;) try {
       m = new Machine({
         unpack: UNPACK && !d.relay ? new Unpacker({ wasm: UNPACK, irq: () => { if (m && m.x && !m.halted) m.irq(IRQ.UNPACK); }, log: s => send({ t: 'log', s }) }) : null,
-        memoryMB: d.memory, startMB: d.start, disks, console: consoleOut, flow: true, sound, fb: setupFb, pause: () => { if (outSize) flushOut(); },
-        halt: async why => { flushOut(); await disk.finish(); send({ t: 'halt', why }); },
+        memoryMB: d.memory, startMB: d.start, disks, folders, console: consoleOut, flow: true, sound, fb: setupFb, pause: () => { if (outSize) flushOut(); },
+        halt: async why => { flushOut(); await folders.settle(); await disk.finish(); send({ t: 'halt', why }); },
         panic: s => { flushOut(); send({ t: 'panic', s }); },
         crash: e => { flushOut(); send({ t: 'crash', s: String(e && e.stack || e) }); },
         log: s => send({ t: 'log', s }),
@@ -195,4 +197,9 @@ const handlers = {
   gpudebug(d) { if (!m || !m.gpu) return; Object.assign(m.gpu, d.set); if (d.lose) { const x = m.gpu.gl.getExtension('WEBGL_lose_context'); x.loseContext(); setTimeout(() => x.restoreContext(), 300); } },
   async get(d) { try { const r = await net.get(d.port, d.path); send({ t: 'got', id: d.id, r }, [r.body.buffer]); } catch (e) { send({ t: 'got', id: d.id, err: e.message }); } },
 };
+handlers.folder = async d => {
+  if (d.op === 'add') { folders.connect(d.name, d.handle || new FolderList(d.name, d.files, d.paths), d.write); return; } if (d.op === 'drop') return folders.disconnect(d.name); if (d.op === 'write') return folders.allow(d.name, d.on);
+  try { send({ t: 'folder', id: d.id, r: d.op === 'file' ? await folders.file(d.name, d.path) : folders.unsaved(d.name) }); } catch (e) { send({ t: 'folder', id: d.id, err: typeof e === 'number' ? 'It is not there any more.' : e.message || String(e) }); }
+};
+onmessageerror = () => { send({ t: 'folder', what: 'refused' }); };
 onmessage = e => { const f = handlers[e.data.t]; if (f) f(e.data); };

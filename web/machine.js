@@ -10,7 +10,7 @@
 // whole system to run from a file:// page.
 'use strict';
 
-const IRQ = { TIMER: 1, CONSOLE: 2, NET: 3, INPUT: 4, SOUND: 5, CTL: 6, DISK: 7, GPU: 8, UNPACK: 9 };
+const IRQ = { TIMER: 1, CONSOLE: 2, NET: 3, INPUT: 4, SOUND: 5, CTL: 6, DISK: 7, GPU: 8, UNPACK: 9, FOLDER: 10 };
 
 // WebAssembly has no SIMD on processors without SSSE3 and SSE 4.1, from before 2008 or so, and in some virtual machines
 const SIMD = WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]));
@@ -22,6 +22,7 @@ class Machine {
     this.u8 = new Uint8Array(this.memory.buffer);
     this.u32 = new Uint32Array(this.memory.buffer);
     this.gpu = opts.gpu ? opts.gpu(this.memory, { irq: () => this.irq(IRQ.GPU), log: s => opts.log && opts.log(s) }) : null;
+    if (opts.folders) opts.folders.attach(this.u8, () => { if (this.x && !this.halted) this.irq(IRQ.FOLDER); });
     this.past = 0;                     // what the clock showed when a loaded machine was saved, less what it showed at the start here
     this.waiting = new Map();          // task -> resume function
     this.wake = null;                  // resumes the idle loop
@@ -193,6 +194,12 @@ class Machine {
       host_unpack_packed: id => m.o.unpack ? m.o.unpack.packed(id) : 0,
       host_unpack_sha256: (id, p) => { const h = m.o.unpack && m.o.unpack.sha(id); if (h) m.u8.set(h, p >>> 0); return h ? 1 : 0; },
       host_unpack_close: id => { if (m.o.unpack) m.o.unpack.close(id); },
+      host_folder_open: (p, n) => m.o.folders ? m.o.folders.open(m.str(p, n)) : 0,
+      host_folder_close: id => { if (m.o.folders) m.o.folders.close(id); },
+      host_folder_ask: p => m.o.folders ? m.o.folders.ask(p) : -107,
+      host_folder_next: p => m.o.folders ? m.o.folders.next(p) : 0,
+      host_folder_take: p => m.o.folders.take(p),
+      host_folder_forget: (id, node, n) => { if (m.o.folders) m.o.folders.forget(id, node, n); },
       host_simd: () => m.o.simd === false || !SIMD ? 0 : 1,
       host_gpu_capsets: () => m.gpu ? m.gpu.capsets() : 0,
       host_gpu_queue: (q, size, desc, avail, used) => { m.gpu && m.gpu.queue(q >>> 0, size, desc >>> 0, avail >>> 0, used >>> 0); },
