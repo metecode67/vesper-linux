@@ -32,12 +32,12 @@ static void xget(u32 r)
 	if (r > 15)			/* AVX borrows what is here for SSE */
 		r = J.vget[r - 16];
 	if (r >= L_X0) {
-		if (r >= L_U0)
-			lget(r);
-		else if (r >= L_Y0)
+		if (r - L_X0 < 16)
+			xget(r - L_X0);
+		else if (r - L_Y0 < 16)
 			yget(r - L_Y0);
 		else
-			xget(r - L_X0);
+			lget(r);
 		return;
 	}
 	J.xused |= 1u << r;
@@ -49,12 +49,12 @@ static void xset(u32 r)
 		u32 l = J.vset[r - 16];
 
 		J.vget[r - 16] = l;	/* from now on it is that one */
-		if (l >= L_U0)
-			lset(l);
-		else if (l >= L_Y0)
+		if (l - L_X0 < 16)
+			xset(l - L_X0);
+		else if (l - L_Y0 < 16)
 			yset(l - L_Y0);
 		else
-			xset(l - L_X0);
+			lset(l);
 		return;
 	}
 	J.xused |= 1u << r;

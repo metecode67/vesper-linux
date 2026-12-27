@@ -158,6 +158,11 @@ static void lane_shift(u32 op, u32 z, u32 v, u32 n)
 
 /* ---------------------------------------------------------------- FMA */
 
+#ifdef JIT_CHECK
+#define NAN_CHECK 1
+#else
+#define NAN_CHECK 0
+#endif
 /* a, b and what is added are in locals; the result stays on the stack.  neg: 1 the product, 2 what is added, 4 and 8 only its even or odd lanes */
 static void madd(bool d, u32 a, u32 b, u32 z, u32 neg)
 {
@@ -166,12 +171,20 @@ static void madd(bool d, u32 a, u32 b, u32 z, u32 neg)
 
 	if (x86_fused && x86_simd) {
 		vget(a); vget(b); vget(z);
-		if (neg & 2)
-			vconst2(sign), SIMD(81);
-		else if (neg & 12)
-			d ? vconst(neg & 4 ? sign : 0, neg & 8 ? sign : 0) : vconst2(neg & 4 ? 0x80000000ULL : 1ULL << 63), SIMD(81);
+		if (neg & ~1) {			/* a NaN keeps its sign */
+			vget(z); vget(z); SIMD(d ? 71 : 65);
+			if (neg & 2)
+				vconst2(sign);
+			else
+				d ? vconst(neg & 4 ? sign : 0, neg & 8 ? sign : 0) : vconst2(neg & 4 ? 0x80000000ULL : 1ULL << 63);
+			SIMD(78); SIMD(81);
+		}
 		SIMD((d ? 0x107 : 0x105) + (neg & 1));		/* relaxed_madd, relaxed_nmadd */
-		return;
+		if (!NAN_CHECK)
+			return;
+		/* which of two NaNs wins is up to the browser; the tester would see that everywhere */
+		lset(L_V); lget(L_V); lget(L_V); SIMD(d ? 72 : 66); SIMD(83);
+		IF();
 	}
 	/* once per lane, in C */
 	vget(a);
@@ -182,6 +195,11 @@ static void madd(bool d, u32 a, u32 b, u32 z, u32 neg)
 		c32((neg & 3) | (neg & (k & 1 ? 8 : 4) ? 2 : 0));
 		call(d ? H_FMA64 : H_FMA32);
 		lane(d ? 30 : 28, k);
+	}
+	if (x86_fused && x86_simd) {
+		lset(L_V);
+		END();
+		lget(L_V);
 	}
 }
 static bool fma(u32 op)
