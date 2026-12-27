@@ -19,7 +19,7 @@ exports.lnk = ({ target, args, dir, about, icon, index = 0 }) => {
 };
 
 // a window that shows its name, or a line of text; `lib` adds a library that it cannot do without, `icon` a colour
-exports.build = (dir, name, { bits = 64, console = false, lib, icon, title = name, code } = {}) => {
+exports.build = (dir, name, { bits = 64, console = false, lib, icon, title = name, code, more = [] } = {}) => {
   const cc = (bits === 64 ? 'x86_64' : 'i686') + '-w64-mingw32-', out = path.join(dir, name), t = out + '.tmp', o = []; fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.writeFileSync(t + '.c', code || (console ? '#include <stdio.h>\nint main(int c, char **v) { printf("hello from %s\\n", c > 1 ? v[1] : "a console program"); return 3; }\n' : `#include <windows.h>
 static LRESULT CALLBACK f(HWND w, UINT m, WPARAM a, LPARAM b) { if (m == WM_DESTROY) PostQuitMessage(0); return DefWindowProcA(w, m, a, b); }
@@ -27,13 +27,13 @@ int WINAPI WinMain(HINSTANCE i, HINSTANCE p, LPSTR c, int s) {
 	WNDCLASSA k = { .lpfnWndProc = f, .hInstance = i, .lpszClassName = "test", .hbrBackground = (HBRUSH)(COLOR_WINDOW + 1), .hIcon = LoadIconA(i, MAKEINTRESOURCEA(1)) }; MSG m;
 	RegisterClassA(&k); CreateWindowA("test", ${JSON.stringify(title)}, WS_OVERLAPPEDWINDOW | WS_VISIBLE, 60, 60, 300, 200, 0, 0, i, 0);
 	while (GetMessageA(&m, 0, 0, 0)) DispatchMessageA(&m); return 0; }\n`));
-  if (lib) { fs.writeFileSync(t + '.def', `LIBRARY ${lib}\nEXPORTS\nneeded\n`); run(cc + 'dlltool', '-d', t + '.def', '-l', path.join(dir, 'libtmp.a')); fs.appendFileSync(t + '.c', '\n__declspec(dllimport) int needed(void); int (*keep)(void) = needed;\n'); o.push('-L' + dir, '-ltmp'); }
+  if (lib) { const f = 'from_' + lib.replace(/\W/g, '_'); fs.writeFileSync(t + '.def', `LIBRARY ${lib}\nEXPORTS\n${f}\n`); run(cc + 'dlltool', '-d', t + '.def', '-l', path.join(dir, 'libtmp.a')); fs.appendFileSync(t + '.c', `\n__declspec(dllimport) int ${f}(void); int (*keep)(void) = ${f};\n`); o.push('-L' + dir, '-ltmp'); }
   if (icon) {
     fs.writeFileSync(t + '.ico', exports.ico([[16, bmp(16, [0, 0, 0])], [48, bmp(48, icon)], [256, png(256, icon)]]));
     fs.writeFileSync(t + '.rc', `1 ICON "${t}.ico"\n1 VERSIONINFO\nFILEVERSION 1,2,3,4\nBEGIN\nBLOCK "StringFileInfo"\nBEGIN\nBLOCK "040904b0"\nBEGIN\nVALUE "CompanyName", "Test company"\nVALUE "FileDescription", "A test"\nVALUE "ProductName", ${JSON.stringify(title)}\nVALUE "ProductVersion", "1.2"\nEND\nEND\nBLOCK "VarFileInfo"\nBEGIN\nVALUE "Translation", 0x409, 1200\nEND\nEND\n`);
     run(cc + 'windres', t + '.rc', t + '.o'); o.push(t + '.o');
   }
-  run(cc + 'gcc', '-Os', '-s', ...(console ? [] : ['-mwindows']), ...(/\.dll$/i.test(name) ? ['-shared'] : []), '-o', out, t + '.c', ...o); for (const f of fs.readdirSync(path.dirname(out))) if (f.includes('.tmp')) fs.unlinkSync(path.join(path.dirname(out), f)); return out;
+  run(cc + 'gcc', '-Os', '-s', ...(console ? [] : ['-mwindows']), ...(/\.dll$/i.test(name) ? ['-shared'] : []), '-o', out, t + '.c', ...o, ...more); for (const f of fs.readdirSync(path.dirname(out))) if (f.includes('.tmp')) fs.unlinkSync(path.join(path.dirname(out), f)); return out;
 };
 // the same program with something changed in its header
 exports.patch = (from, to, f) => { const b = Buffer.from(fs.readFileSync(from)), pe = b.readUInt32LE(60); fs.writeFileSync(to, f(b, pe, pe + 24 + (b.readUInt16LE(pe + 24) === 0x20b ? 112 : 96)) || b); return to; };

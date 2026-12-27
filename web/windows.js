@@ -72,3 +72,4 @@ function openWindowsPrograms() {
   w.redraw = draw; w.look = look; draw(); loadApps().then(look); return w;
 }
 APPS.push({ n: 'Windows Programs', d: 'Installed ones, their settings, and drive C:', h: 'windows', i: ['glass', 'wine'], if: 'wine', c: 'win' }); BUILTIN.windows = () => openWindowsPrograms();
+queueMicrotask(() => Object.assign(window.vesper, { runWindows, openWindowsPrograms }));
