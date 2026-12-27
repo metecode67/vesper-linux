@@ -1,8 +1,13 @@
 /*
  * winpe.h: reads Windows programs (.exe, .dll), their shortcuts (.lnk) and Wine's registry, without starting Wine.
- * For winapp.c, which says what a program needs, and for filesd.c, which shows icons and what is in the start menu.
+ * For winapp.c, which the command wine asks, and for filesd.c, which tells the page about icons, the start menu and what a program needs.
  */
+#include <stddef.h>
+#include <strings.h>
 #include <sys/mman.h>
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
 
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -12,8 +17,8 @@ static u16 le16(const u8 *p) { return p[0] | p[1] << 8; }
 static u32 le32(const u8 *p) { return p[0] | p[1] << 8 | p[2] << 16 | (u32)p[3] << 24; }
 
 /* ------------------------------------------------------------ files in memory */
-struct file { const u8 *m; size_t n; };
-static bool win_map(struct file *f, const char *path)
+struct win_file { const u8 *m; size_t n; bool copy; };
+static bool win_map(struct win_file *f, const char *path)
 {
 	int fd = open(path, O_RDONLY | O_CLOEXEC);
 	struct stat s;
@@ -23,24 +28,27 @@ static bool win_map(struct file *f, const char *path)
 	if (fd < 0)
 		return false;
 	if (!fstat(fd, &s) && S_ISREG(s.st_mode) && s.st_size) {
-		f->m = mmap(NULL, s.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+		f->copy = s.st_size < 1 << 18;	/* somebody may cut the file off while it is read: harmless for a copy */
+		f->m = f->copy ? malloc(s.st_size) : mmap(NULL, s.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
 		if (f->m == MAP_FAILED)
 			f->m = NULL;
-		else
-			f->n = s.st_size;
+		if (f->m)
+			f->n = f->copy ? pread(fd, (void *)f->m, s.st_size, 0) : s.st_size;
 	} else {
 		errno = EINVAL;
 	}
 	close(fd);
 	return f->m;
 }
-static void win_unmap(struct file *f)
+static void win_unmap(struct win_file *f)
 {
-	if (f->m)
+	if (f->m && f->copy)
+		free((void *)f->m);
+	else if (f->m)
 		munmap((void *)f->m, f->n);
 	f->m = NULL;
 }
-static const u8 *part(const struct file *f, size_t at, size_t n) { return at <= f->n && n <= f->n - at ? f->m + at : NULL; }
+static const u8 *win_part(const struct win_file *f, size_t at, size_t n) { return at <= f->n && n <= f->n - at ? f->m + at : NULL; }
 
 /* UTF-16 or Windows' western letters, as UTF-8 */
 static size_t put_char(char *to, size_t at, size_t max, u32 c)
@@ -88,7 +96,7 @@ static void win_text(char *to, size_t max, const u8 *p, size_t n, bool wide)
 /* ------------------------------------------------------------ programs and libraries */
 enum { DIR_IMPORT = 1, DIR_RESOURCE = 2, DIR_DELAY = 13, DIR_NET = 14 };
 struct pe {
-	struct file f;
+	struct win_file f;
 	const u8 *sec, *dir;
 	int n_sec, n_dir, machine, subsystem, flags;
 	bool wide;
@@ -103,11 +111,11 @@ static bool pe_open(struct pe *p, const char *path)
 	memset(p, 0, sizeof(*p));
 	if (!win_map(&p->f, path))
 		return false;
-	h = part(&p->f, 0, 64);
+	h = win_part(&p->f, 0, 64);
 	if (!h || memcmp(h, "MZ", 2))
 		return false;
 	at = le32(h + 60);
-	h = part(&p->f, at, 24);
+	h = win_part(&p->f, at, 24);
 	if (!h || memcmp(h, "PE\0\0", 4)) {
 		p->old = h && !memcmp(h, "NE", 2) ? 'W' : 'D';
 		return false;
@@ -116,8 +124,8 @@ static bool pe_open(struct pe *p, const char *path)
 	p->n_sec = le16(h + 6);
 	size = le16(h + 20);
 	p->flags = le16(h + 22);
-	o = part(&p->f, at + 24, size);
-	p->sec = part(&p->f, at + 24 + size, p->n_sec * 40);
+	o = win_part(&p->f, at + 24, size);
+	p->sec = win_part(&p->f, at + 24 + size, p->n_sec * 40);
 	if (!o || !p->sec || size < 96)
 		return false;
 	p->wide = le16(o) == 0x20b;
@@ -334,7 +342,7 @@ static bool win_path(const char *w, char *to, size_t max)
 struct lnk { char target[1024], args[1024], dir[1024], about[256], icon[1024]; int index; bool special; };
 static bool lnk_read(struct lnk *l, const char *path)
 {
-	struct file f;
+	struct win_file f;
 	const u8 *h, *q;
 	size_t at = 76;
 	u32 flags, n, i;
@@ -343,7 +351,7 @@ static bool lnk_read(struct lnk *l, const char *path)
 	memset(l, 0, sizeof(*l));
 	if (!win_map(&f, path))
 		return false;
-	h = part(&f, 0, 76);
+	h = win_part(&f, 0, 76);
 	if (!h || le32(h) != 76 || le32(h + 4) != 0x21401)
 		goto out;
 	ok = true;
@@ -352,13 +360,13 @@ static bool lnk_read(struct lnk *l, const char *path)
 	wide = flags & 0x80;
 	l->special = flags & 0x1000;	/* Windows Installer has to be asked where it leads */
 	if (flags & 1) {
-		q = part(&f, at, 2);
+		q = win_part(&f, at, 2);
 		at += q ? 2 + le16(q) : 0;
 	}
 	if (flags & 2) {
-		q = part(&f, at, 28);
+		q = win_part(&f, at, 28);
 		n = q ? le32(q) : 0;
-		if (q && (q = part(&f, at, n)) && n >= 28 && le32(q + 8) & 1) {
+		if (q && (q = win_part(&f, at, n)) && n >= 28 && le32(q + 8) & 1) {
 			u32 head = le32(q + 4), a = le32(q + 16), s = le32(q + 24);
 
 			if (head >= 36 && n >= 36 && le32(q + 28) && le32(q + 28) < n) {
@@ -375,16 +383,16 @@ static bool lnk_read(struct lnk *l, const char *path)
 	for (i = 2; i < 7; i++) {	/* about, relative path, folder, arguments, icon */
 		static const struct { size_t at, n; } to[] = { { offsetof(struct lnk, about), 256 }, { 0, 0 }, { offsetof(struct lnk, dir), 1024 }, { offsetof(struct lnk, args), 1024 }, { offsetof(struct lnk, icon), 1024 } };
 
-		if (!(flags & 1 << i) || !(q = part(&f, at, 2)))
+		if (!(flags & 1 << i) || !(q = win_part(&f, at, 2)))
 			continue;
 		n = le16(q);
 		at += 2;
-		q = part(&f, at, n << wide);
+		q = win_part(&f, at, n << wide);
 		if (q && to[i - 2].n)
 			win_text((char *)l + to[i - 2].at, to[i - 2].n, q, n, wide);
 		at += (size_t)n << wide;
 	}
-	while ((q = part(&f, at, 8)) && (n = le32(q)) >= 8 && (q = part(&f, at, n))) {
+	while ((q = win_part(&f, at, 8)) && (n = le32(q)) >= 8 && (q = win_part(&f, at, n))) {
 		if (le32(q + 4) == 0xa0000001 && n >= 788 && !*l->target) {	/* a target with %VARIABLES% */
 			win_text(l->target, sizeof(l->target), q + 268, 260, true);
 			if (!*l->target)
@@ -404,12 +412,18 @@ static const char *win_ext(const char *name)
 
 	return s && !strpbrk(s, "/\\") ? s + 1 : "";
 }
+static bool win_has_icon(const char *path)
+{
+	const char *x = win_ext(path);
+
+	return !strcasecmp(x, "exe") || !strcasecmp(x, "lnk") || !strcasecmp(x, "ico") || !strcasecmp(x, "dll");
+}
 /* the icon of an .exe, .dll, .ico or .lnk, as a file .ico */
 static u8 *win_icon(const char *path, size_t *n)
 {
 	char at[PATH_MAX];
 	const char *x = win_ext(path);
-	struct file f;
+	struct win_file f;
 	struct pe p;
 	u8 *b = NULL;
 
@@ -502,3 +516,228 @@ static const char *win_base(const char *w)
 
 	return s > t ? s + 1 : t ? t + 1 : w;
 }
+
+/* ------------------------------------------------------------ what a program is, and why it would not start */
+struct win_look {
+	const char *kind;	/* program, library, driver, dos, win16, script, msi, shortcut, none */
+	int bits;
+	bool console, net;
+	char name[200], company[200], version[80], path[PATH_MAX];
+	int bad;		/* 1: it cannot start.  2: Wine will not find what is missing, or knows more than this does */
+	char why[1200];
+};
+#define WIN_CPP "It is part of Microsoft's Visual C++ package (vc_redist), which many installers bring along: run the program's installer, or that package."
+#define WIN_FILM "It is part of Windows' own functions for sound and films, which Vesper does not have."
+#define WIN_HARD "It is for hardware that a browser tab does not have."
+#define WIN_CL "It is for computing on the graphics card, which a browser cannot do."
+/* names of libraries, and what is to be said when they are missing; the first that fits counts */
+static const char *const win_known[][2] = {
+	{ "mfc ", WIN_CPP }, { "msvc ", WIN_CPP },
+	{ "atl ", WIN_CPP }, { "vcomp ", WIN_CPP },
+	{ "msvbvm ", "It is Microsoft's Visual Basic runtime, which the program's installer should bring along." },
+	{ "d3d12 ", "The program wants Direct3D 12, which a browser cannot do. Perhaps its settings offer Direct3D 11 or OpenGL." },
+	{ "vulkan ", "The program wants Vulkan, which a browser cannot do. Perhaps its settings offer Direct3D 11 or OpenGL." },
+	{ "mf.dll", WIN_FILM }, { "mfplat ", WIN_FILM }, { "mfreadwrite ", WIN_FILM }, { "wmvcore ", WIN_FILM }, { "wmasf ", WIN_FILM }, { "evr ", WIN_FILM },
+	{ "winscard ", WIN_HARD }, { "wintab32 ", WIN_HARD }, { "winusb ", WIN_HARD }, { "wpcap ", WIN_HARD }, { "opencl ", WIN_CL }, { "nvcuda ", WIN_CL },
+	{ "", "It belongs next to the program. Unpack the whole archive or copy the whole folder, not the program alone, or run its installer." } };
+struct win_search { char dir[PATH_MAX], sys[PATH_MAX], own[PATH_MAX]; int machine, n_seen, n_miss; char seen[128][64], miss[32][64]; };
+/* an exact name first, then in small letters, as most are written, and only then a look at all that is there */
+static bool win_in(const char *dir, const char *name, char *to, size_t max)
+{
+	char low[128];
+	size_t i;
+
+	for (i = 0; name[i] && i < sizeof(low) - 1; i++)
+		low[i] = tolower(name[i]);
+	low[i] = 0;
+	snprintf(to, max, "%s/%s", dir, low);
+	if (!access(to, F_OK))
+		return true;
+	snprintf(to, max, "%s", dir);
+	return win_find(to, max, name, strlen(name));
+}
+static void win_need(const char *name, void *arg)
+{
+	struct win_search *s = arg;
+	char at[PATH_MAX], b[64];
+	struct pe p;
+	int i;
+
+	snprintf(b, sizeof(b), "%s%s", name, *win_ext(name) ? "" : ".dll");
+	/* these are names for other libraries, which Wine knows by heart */
+	if (!strncasecmp(b, "api-ms-", 7) || !strncasecmp(b, "ext-ms-", 7) || strpbrk(b, "/\\"))
+		return;
+	for (i = 0; i < s->n_seen; i++)
+		if (!strcasecmp(s->seen[i], b))
+			return;
+	if (s->n_seen == 128)
+		return;
+	strcpy(s->seen[s->n_seen++], b);
+	if (win_in(s->own, b, at, sizeof(at)) || win_in(s->sys, b, at, sizeof(at)))
+		return;
+	if (win_in(s->dir, b, at, sizeof(at))) {	/* its own ones may want something, too */
+		if (pe_open(&p, at) && p.machine == s->machine)
+			pe_imports(&p, win_need, s);
+		pe_close(&p);
+		return;
+	}
+	if (s->n_miss < 32)
+		strcpy(s->miss[s->n_miss++], b);
+}
+static bool win_starts(const char *name, const char *with)
+{
+	size_t n = strlen(with);
+
+	return n && with[n - 1] == ' ' ? !strncasecmp(name, with, n - 1) : !strcasecmp(name, with) || !n;
+}
+static void __attribute__((format(printf, 3, 4))) win_bad(struct win_look *l, int how, const char *f, ...)
+{
+	size_t n = strlen(l->why);
+	va_list a;
+
+	if (!l->bad || how < l->bad)
+		l->bad = how;
+	va_start(a, f);
+	vsnprintf(l->why + n, sizeof(l->why) - n, f, a);
+	va_end(a);
+}
+static void win_missing(struct win_look *l, struct win_search *s, const char *name)
+{
+	size_t i;
+	int j, n;
+
+	for (i = 0; i < sizeof(win_known) / sizeof(*win_known); i++) {	/* what is missing for the same reason goes into one sentence */
+		char list[600] = "";
+
+		for (j = n = 0; j < s->n_miss; j++) {
+			if (!*s->miss[j] || !win_starts(s->miss[j], win_known[i][0]))
+				continue;
+			if (n++ < 6)
+				snprintf(list + strlen(list), sizeof(list) - strlen(list), "%s%s", n > 1 ? ", " : "", s->miss[j]);
+			*s->miss[j] = 0;
+		}
+		if (n)
+			win_bad(l, 2, "%s%s needs %s, which %s not here. %s", l->bad ? "\n" : "", name, list, n > 1 ? "are" : "is", n > 1 && !strncmp(win_known[i][1], "It belongs", 10) ? "They belong next to the program. Unpack the whole archive or copy the whole folder, not the program alone, or run its installer." : win_known[i][1]);
+	}
+}
+static void win_look(struct win_look *l, const char *path)
+{
+	static struct win_search s;
+	const char *x = win_ext(path), *name = win_base(path);
+	char b[PATH_MAX];
+	size_t end = 0;
+	struct pe p;
+	int i;
+
+	memset(l, 0, sizeof(*l));
+	l->kind = "none";
+	snprintf(l->path, sizeof(l->path), "%s", path);
+	if (!strcasecmp(x, "lnk")) {
+		static struct lnk k;
+
+		l->kind = "shortcut";
+		if (!lnk_read(&k, path))
+			win_bad(l, 1, "%s is damaged: it is no shortcut.", name);
+		else if (!k.special && *k.target && !win_path(k.target, b, sizeof(b)))
+			win_bad(l, 1, "This shortcut leads to %s, which is not there any more.", k.target);
+		else if (!k.special && *k.target && strcasecmp(win_ext(b), "lnk") && !strcasecmp(win_ext(b), "exe"))
+			win_look(l, b);
+		return;
+	}
+	if (!strcasecmp(x, "bat") || !strcasecmp(x, "cmd")) {
+		l->kind = "script";
+		l->console = true;
+		return;
+	}
+	if (!strcasecmp(x, "msi") || !strcasecmp(x, "msp")) {
+		l->kind = "msi";
+		return;
+	}
+	if (!pe_open(&p, path)) {
+		const u8 *h = win_part(&p.f, 0, p.f.n < 64 ? p.f.n : 64);
+
+		if (!h)
+			win_bad(l, 1, errno == EINVAL ? "%s is empty. Perhaps it was not copied or downloaded completely." : "%s cannot be read.", name);
+		else if (p.old == 'W')
+			l->kind = "win16", win_bad(l, 1, "%s was made for Windows 3 (16 bits). Such programs do not run here.", name);
+		else if (p.old)
+			l->kind = "dos", win_bad(l, 1, "%s was made for DOS. DOSBox runs such programs: look for it in Software.", name);
+		else if (memmem(h, p.f.n < 64 ? p.f.n : 64, "<", 1) && !memchr(h, 0, p.f.n < 64 ? p.f.n : 64))
+			win_bad(l, 1, "%s is no program: there is a web page inside. Its download went wrong.", name);
+		else
+			win_bad(l, 1, "%s is no Windows program.%s", name, memcmp(h, "MZ", p.f.n < 2 ? 1 : 2) ? "" : " It seems to be damaged.");
+		pe_close(&p);
+		return;
+	}
+	l->kind = p.flags & 0x2000 ? "library" : p.subsystem == 1 ? "driver" : "program";
+	l->bits = p.wide ? 64 : 32;
+	l->console = p.subsystem == 3;
+	l->net = pe_dir(&p, DIR_NET, NULL);
+	pe_version(&p, "ProductName", l->name, sizeof(l->name));
+	if (!*l->name)
+		pe_version(&p, "FileDescription", l->name, sizeof(l->name));
+	pe_version(&p, "CompanyName", l->company, sizeof(l->company));
+	pe_version(&p, "ProductVersion", l->version, sizeof(l->version));
+	for (i = 0; i < p.n_sec; i++) {
+		size_t e = (size_t)le32(p.sec + 40 * i + 16) + le32(p.sec + 40 * i + 20);
+
+		if (le32(p.sec + 40 * i + 16) && e > end)
+			end = e;
+	}
+	snprintf(s.dir, sizeof(s.dir), "%.*s", name > path ? (int)(name - path - 1) : 1, name > path ? path : ".");
+	snprintf(s.sys, sizeof(s.sys), "%s/drive_c/windows/%s", win_prefix(), p.wide ? "system32" : "syswow64");
+	snprintf(s.own, sizeof(s.own), "/usr/lib/wine/%s-windows", p.wide ? "x86_64" : "i386");
+	s.machine = p.machine;
+	s.n_seen = s.n_miss = 0;
+	if (p.machine != 0x14c && p.machine != 0x8664)
+		win_bad(l, 1, "%s was made for %s processors. Look for a version for x64 or x86.", name, p.machine == 0xaa64 || p.machine == 0x1c4 || p.machine == 0x1c0 || p.machine == 0xa641 ? "ARM" : "other");
+	else if (end > p.f.n + 4096)
+		win_bad(l, 1, "%s is incomplete: a part of the file is missing. Copy or download it again.", name);
+	else if (p.flags & 0x2000)
+		win_bad(l, 1, "%s is a library, which belongs to a program and cannot be started by itself.", name);
+	else if (p.subsystem == 1)
+		win_bad(l, 1, "%s is a driver or a part of Windows, which cannot be started by itself.", name);
+	else if (p.subsystem >= 10 && p.subsystem <= 13)
+		win_bad(l, 1, "%s is a program for the start of a computer (EFI), not for Windows.", name);
+	else if (l->net && !win_in(s.sys, "mscoree.dll", b, sizeof(b)))
+		win_bad(l, 1, "%s was made for Microsoft's .NET, which the Windows programs here do not have. Look for a version of it that does not need .NET, or for a similar program in Software.", name);
+	else if (!l->net) {
+		pe_imports(&p, win_need, &s);
+		win_missing(l, &s, name);
+		/* what .NET 5 and later starts with: a small ordinary program, and the real one in a library beside it */
+		snprintf(b, sizeof(b), "%.*s.runtimeconfig.json", (int)(strlen(path) - (*x ? strlen(x) + 1 : 0)), path);
+		if (!access(b, F_OK)) {
+			snprintf(b, sizeof(b), "%s/hostfxr.dll", s.dir);
+			if (access(b, F_OK) && !win_path("C:\\Program Files\\dotnet\\host", b, sizeof(b)) && !win_path("C:\\Program Files (x86)\\dotnet\\host", b, sizeof(b))) {
+				l->net = true;
+				win_bad(l, 2, "%s%s needs Microsoft's .NET, which is not here. Many programs are offered a second time with .NET inside: look for a \"self-contained\" version.", l->bad ? "\n" : "", name);
+			}
+		}
+	}
+	pe_close(&p);
+}
+/* as the shell wants it */
+static void win_quote(char *to, size_t max, const char *s)
+{
+	size_t n = 0;
+
+	to[n++] = '\'';
+	for (; *s && n + 6 < max; s++)
+		if (*s == '\'')
+			n += sprintf(to + n, "'\\''");
+		else
+			to[n++] = *s;
+	to[n++] = '\'';
+	to[n] = 0;
+}
+/* the command that starts what a shortcut leads to.  With arguments Wine's own "start" has to take them apart, which costs a moment */
+static void win_command(const struct shortcut *s, char *to, size_t max)
+{
+	char at[PATH_MAX];
+
+	memcpy(to, "wine ", 5);
+	if (s->l.special || *s->l.args || strcasecmp(win_ext(s->l.target), "exe") || !win_path(s->l.target, at, sizeof(at)))
+		snprintf(at, sizeof(at), "%s", s->path);
+	win_quote(to + 5, max - 5, at);
+}
+#pragma GCC diagnostic pop
