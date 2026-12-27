@@ -1,4 +1,4 @@
-// Programs that are part of the page: terminals, the screen, editor, viewer, web preview, settings.
+// Programs that are part of the page: the screen, editor, viewer, web preview, settings.
 let worker = null, running = false, guestReady = false;
 const post = (m, tr) => worker && worker.postMessage(m, tr || []);
 const ctl = (op, ...parts) => {
@@ -6,62 +6,6 @@ const ctl = (op, ...parts) => {
   r[0] = op.charCodeAt(0); let o = 1; for (const x of b) { r.set(x, o); o += x.length; }
   post({ t: 'ctl', b: r }, [r.buffer]);
 };
-
-// ------------------------------------------------------------- terminals
-const theme = { background: '#0c0f14', foreground: '#d9dde3', cursor: '#f4b266', cursorAccent: '#0c0f14', selectionBackground: '#3b4a5e', black: '#1b212a', red: '#e07a78', green: '#8fc38b', yellow: '#f4b266', blue: '#7aa5dc', magenta: '#c792c4', cyan: '#6cb5a5', white: '#cfd5dd', brightBlack: '#657081', brightRed: '#f09c98', brightGreen: '#aadba4', brightYellow: '#fbd08f', brightBlue: '#a0c3f0', brightMagenta: '#dfb1dc', brightCyan: '#93d4c5', brightWhite: '#f4f6f9' };
-const terms = new Map();             // port -> { term, fit, win }
-function makeTerm(port, name, opts = {}) {
-  const view = el('div', { class: 'term' }), a = area();
-  const t = { port, name, o: opts.icon ? opts.of : undefined };
-  const win = t.win = new Win({ title: name, icon: opts.icon || tile('terminal', 'ink'), w: Math.min(760, a.w - 24), h: Math.min(470, a.h - 60), min: [260, 120], content: view, class: 'termwin', hidden: true,
-    onfocus: () => t.term.focus(), onclose: () => { if (port) closeShell(port); else { win.root.remove(); win.task.remove(); win.away = true; Win.next(win); } return false; } });
-  document.body.append(win.root); win.apply(true);
-  const term = t.term = new Terminal({ fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--mono'), fontSize: cfg.font, theme, cursorBlink: true, scrollback: 8000, allowProposedApi: true, macOptionIsMeta: true });
-  const fit = t.fit = new FitAddon.FitAddon();
-  term.loadAddon(fit); term.loadAddon(new WebLinksAddon.WebLinksAddon((e, u) => visit(u)));
-  term.loadAddon(new Unicode11Addon.Unicode11Addon()); term.unicode.activeVersion = '11';
-  term.loadAddon(t.keep = new SerializeAddon.SerializeAddon()); term.open(view);
-  try { const g = new WebglAddon.WebglAddon(); g.onContextLoss(() => g.dispose()); term.loadAddon(g); } catch {}
-  term.onData(d => post({ t: 'in', port, b: enc.encode(d) }));
-  term.onBinary(d => post({ t: 'in', port, b: Uint8Array.from(d, c => c.charCodeAt(0)) }));
-  term.onResize(({ cols, rows }) => post({ t: 'size', port, cols, rows }));
-  term.parser.registerOscHandler(52, () => true);
-  term.onTitleChange(s => { if (s) win.setTitle(s.length < 3 && name ? name : s); });
-  const copy = () => { const s = term.getSelection(); if (s) copied(s, true); }, paste = () => navigator.clipboard.readText().then(s => term.paste(s), () => toast('Press Ctrl+Shift+V to paste here.'));
-  term.attachCustomKeyEventHandler(e => {
-    if (e.type !== 'keydown') return true;
-    if (e.ctrlKey && e.shiftKey && e.code === 'KeyC') { copy(); e.preventDefault(); return false; }
-    if (e.ctrlKey && e.shiftKey && e.code === 'KeyV') return false;
-    if (e.ctrlKey && !e.altKey && (e.key === '+' || e.key === '=' || e.key === '-')) { setFont(cfg.font + (e.key === '-' ? -1 : 1)); e.preventDefault(); return false; }
-    return true;
-  });
-  view.addEventListener('contextmenu', e => { e.preventDefault(); popup([{ label: 'Copy', icon: 'copy', key: 'Ctrl+Shift+C', off: !term.hasSelection(), run: copy }, { label: 'Paste', icon: 'paste', key: 'Ctrl+Shift+V', run: paste }, '-', { label: 'Select all', run: () => term.selectAll() }, { label: 'Clear', run: () => term.clear() }, '-', { label: 'Larger text', key: 'Ctrl++', run: () => setFont(cfg.font + 1) }, { label: 'Smaller text', key: 'Ctrl+-', run: () => setFont(cfg.font - 1) }, '-', { label: 'New terminal', icon: 'terminal', run: () => newShell() }], e.clientX, e.clientY); });
-  view.addEventListener('dragover', e => { if (e.dataTransfer.types.includes(DND)) { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'copy'; } });
-  view.addEventListener('drop', e => { const d = e.dataTransfer.getData(DND); if (d) { e.preventDefault(); e.stopPropagation(); term.paste(JSON.parse(d).map(sh).join(' ') + ' '); term.focus(); } });
-  new ResizeObserver(() => { if (view.clientWidth) fit.fit(); }).observe(view);
-  if (opts.saved) { term.resize(opts.saved.cols, opts.saved.rows); term.write(opts.saved.text); }
-  win.root.remove(); win.show(); fit.fit(); terms.set(port, t);
-  return t;
-}
-const setFont = n => { cfg.font = clamp(n || 14, 8, 32); saveCfg(); for (const t of terms.values()) { t.term.options.fontSize = cfg.font; t.fit.fit(); } };
-// newShell(): a login shell; with a command, that, in a terminal of its own
-function newShell(cmd, name, o = {}) {
-  const c = terms.get(0);
-  if (!cmd && !o.cwd && c && c.win.away) { c.win.away = false; $('#tasks').append(c.win.task); $('#windows').append(c.win.root); c.win.focus(); c.fit.fit(); return c; }
-  if (!guestReady) { toast('The system is still starting.'); return null; }
-  let p = 1; while (terms.has(p)) p++;
-  if (p > 7) { toast('All eight terminals are in use. Foot and XTerm, in the menu, have no such limit.', true); return null; }
-  const t = makeTerm(p, name || 'Terminal', { icon: o.i ? iconFor(o) : undefined, of: o.i ? { n: o.n, i: o.i } : undefined });
-  post({ t: 'size', port: p, cols: t.term.cols, rows: t.term.rows });
-  if (o.cwd) cmd = `cd ${sh(o.cwd)}; exec bash`;
-  if (cmd) ctl('R', p, cmd); else ctl('L', p);
-  return t;
-}
-function closeShell(port, ended) {
-  const t = terms.get(port); if (!t) return;
-  if (!ended) ctl('H', port);
-  terms.delete(port); t.win.destroy(); t.term.dispose();
-}
 
 // ------------------------------------------------------------- the framebuffer
 let screenWin = null, fbSize = [1024, 768];
@@ -221,7 +165,7 @@ function openSettings(page = 'look') {
   const note = (...t) => el('p', { class: 'note' }, ...t);
   const changed = el('div', { class: 'btns', hidden: true }, el('button', { class: 'btn main', onclick: () => restart() }, 'Restart with these sizes'));
   const sizes = () => { const m = memorySlider(), d = diskSlider(); return [autoSwitch([m, d], () => { changed.hidden = false; }), m, d]; };
-  const memorySlider = () => slider('Memory', 256, MOSTMB, 128, memoryMB(), gb, v => { cfg.memory = v; saveCfg(); changed.hidden = false; }, `What all programs together can use. The default is ${gb(MOSTMB)}.`);
+  const memorySlider = () => slider('Memory', 256, MOSTMB, 128, memoryMB(), gb, v => { cfg.memory = v; saveCfg(); changed.hidden = false; }, `What all programs together can use. The default is ${gb(AUTOMB)}.`);
   const diskSlider = () => {
     const box = el('div', {}), full = 'As much as this machine may store in the browser. Only what is really used takes up space.';
     fs.call('space', '/').then(async r => {
@@ -230,13 +174,15 @@ function openSettings(page = 'look') {
     }).catch(() => {});
     return box;
   };
+  const shortcuts = () => [el('h3', {}, 'Shortcuts'), el('table', { class: 'keys', html: [['Ctrl+Alt+T', 'Terminal'], ['Ctrl+Alt+F', 'Files'], ['Ctrl+Alt+R', 'Run a program or a command'], ['Ctrl+Alt+Esc', 'Programs'], ['Ctrl+Alt+Tab', 'Next window: hold Ctrl and Alt, press Tab again for the one after that'], ['Ctrl+Alt+W', 'All windows. Delete closes one'], ['Ctrl+Alt+Space', 'What the window in front can do: move, size, close'], ['Ctrl+Alt+← →', 'Left half, right half'], ['Ctrl+Alt+↑ ↓', 'Maximize, smaller again'], ['Ctrl+Alt+D', 'Show the desktop'], ['Ctrl+Alt+PgUp, PgDn', 'First, second workspace'], ['Ctrl+Alt+P', 'To the panel. Arrow keys go along it, Esc leaves it'], ['Ctrl+Shift+C, V', 'Copy and paste in terminals']].map(([k, t]) => `<tr><td><kbd>${k}</kbd></td><td>${t}</td></tr>`).join('') }), note('In full screen (Programs, below) Alt+Tab switches between the windows of Vesper, too, and Esc reaches the programs.')];
+  const finger = () => [el('h3', {}, 'With a finger'), el('table', { class: 'keys', html: [['Tap', 'Click'], ['Hold, let go', 'Right button'], ['Hold, then move', 'Drag'], ['Move, or two fingers', 'Scroll'], ['Two fingers apart', 'Zoom, in terminals the size of the text'], ['Hold the title', 'What the window can do'], ['Keyboard in the panel', 'Writing in programs with windows. In terminals a tap is enough']].map(([k, t]) => `<tr><td><kbd>${k}</kbd></td><td>${t}</td></tr>`).join('') })];
   const PAGES = {
     look: ['Desktop', 'image', () => [
-      el('h3', {}, 'Wallpaper'), el('div', { class: 'walls' }, Object.entries(WALLS).map(([k, [n, f]]) => { const s = f(), b = el('button', { class: 'wallpic' + (cfg.wall === k ? ' on' : ''), title: n, onclick: () => { cfg.wall = k; saveCfg(); wallpaper(); settingsWin.page('look'); } }, el('i', { html: '' }), n); if (s) b.firstChild.style.backgroundImage = `url("${url(s)}")`; return b; })), note('Any picture in the file manager can be used as well: right-click it.'),
+      el('h3', {}, 'Wallpaper'), el('div', { class: 'walls' }, Object.entries(WALLS).map(([k, [n, f]]) => { const s = f(), b = el('button', { class: 'wallpic' + (cfg.wall === k ? ' on' : ''), title: n, onclick: () => { cfg.wall = k; saveCfg(); wallpaper(); settingsWin.page('look'); } }, el('i', { html: '' }), n); if (s) b.firstChild.style.backgroundImage = `url("${url(s)}")`; return b; })), note('Any picture in the file manager can be used as well: ' + (coarse.matches ? 'hold it.' : 'right-click it.')),
       field('Colours', sel('theme', [['dark', 'Dark'], ['light', 'Light']], undefined, () => { document.documentElement.dataset.look = cfg.theme; })),
       field('Text size in terminals', el('input', { type: 'number', min: 8, max: 32, value: cfg.font, onchange: e => setFont(+e.target.value) })),
       check('sharp', 'Sharp windows on high-density screens', () => dusk.screen()), note('Wayland programs then draw four times as many pixels, which takes them longer. X11 programs stay as they are.')]],
-    keys: ['Keyboard', 'keyboard', () => [field('Layout, for programs with windows', sel('keys', [['auto', 'Automatic'], ...LAYOUTS], undefined, () => dusk.screen()), 'Terminals and the rest of the desktop follow your browser.'), el('h3', {}, 'Shortcuts'), el('table', { class: 'keys', html: [['Ctrl+Alt+T', 'Terminal'], ['Ctrl+Alt+F', 'Files'], ['Ctrl+Alt+Esc', 'Programs'], ['Ctrl+Alt+Tab', 'Next window'], ['Ctrl+Alt+← →', 'Left half, right half'], ['Ctrl+Alt+↑ ↓', 'Maximize, smaller again'], ['Ctrl+Shift+C, V', 'Copy and paste in terminals']].map(([k, t]) => `<tr><td><kbd>${k}</kbd></td><td>${t}</td></tr>`).join('') }), note('In full screen (Programs, below) more keys reach the machine, such as Esc and Alt+Tab.')]],
+    keys: ['Keyboard', 'keyboard', () => [field('Layout, for programs with windows', sel('keys', [['auto', 'Automatic'], ...LAYOUTS], undefined, () => dusk.screen()), 'Terminals and the rest of the desktop follow your browser.'), ...(coarse.matches ? [...finger(), ...shortcuts()] : navigator.maxTouchPoints ? [...shortcuts(), ...finger()] : shortcuts())]],
     machine: ['Machine', 'chip', () => [el('div', { class: 'btns' }, el('button', { class: 'btn main', onclick: () => ctl('B') }, 'Restart'), el('button', { class: 'btn', onclick: () => ctl('Q') }, 'Shut down'), el('button', { class: 'btn warn', onclick: () => hardReset() }, 'Reset')),
       ...sizes(), changed, el('h3', {}, 'More'), note('What is changed here counts from the next start on.'), field('Screen, for programs without windows', sel('fb', [['640x480', '640 × 480'], ['800x600', '800 × 600'], ['1024x768', '1024 × 768'], ['1280x720', '1280 × 720'], ['1280x800', '1280 × 800'], ['1600x900', '1600 × 900'], ['1920x1080', '1920 × 1080']])), field('Extra kernel command line', text('cmdline', 'quiet')), el('h3', {}, '3D graphics'), check('gpu', 'Let programs use the graphics card of this computer'), note(gpuName ? `Now in use: ${gpuName}${/swiftshader|llvmpipe|software|basic render/i.test(gpuName) ? '. This is a program that draws without a graphics card, so 3D is slow. Hardware acceleration may be off in the browser.' : '.'}` : cfg.gpu ? `Not in use: this browser does not offer WebGL 2 at the moment${gpuWhy ? ` (${gpuWhy})` : ''}. The emulated processor draws 3D instead, which is very slow. Mostly it helps to turn on “Use graphics acceleration when available” in the settings of the browser and to start it again.` : 'Off: the emulated processor draws 3D, which is very slow.')]],
     disk: ['Save and load', 'db', () => { const s = note(''); if (navigator.storage && navigator.storage.estimate) navigator.storage.estimate().then(e => { s.textContent = keeping ? `This browser stores ${mb(e.usage || 0)} for Vesper.` : 'Changes are not being kept at the moment.'; });
@@ -257,7 +203,7 @@ function openSettings(page = 'look') {
     about: ['About', 'star', () => [el('div', { class: 'about', html: LOGO + `<h2>Vesper Linux ${VERSION}</h2><p>Linux ${KERNEL}, compiled to WebAssembly</p>` }), note('A whole computer in one web page: a real Linux kernel, an x86 processor that translates programs to WebAssembly, and a desktop whose windows are part of the page. Nothing is sent anywhere except what programs in it send.'), note('Built from Linux, musl, glibc, BusyBox, wlroots, Xwayland, Mesa, Wine, OpenJDK and many more free programs. Their licences are in ', el('code', {}, '/usr/share/licenses'), ', the source of Vesper itself is in ', el('code', {}, '/usr/src/vesper'), '.')]],
   };
   const body = el('div', { class: 'setbody' }), nav = el('nav', { class: 'places' }), box = el('div', { class: 'settings' }, nav, body);
-  settingsWin = new Win({ title: 'Settings', icon: tile('sliders', 'ash'), w: 680, h: 480, min: [340, 260], content: box, ondestroy: () => { settingsWin = null; }, onfocus: () => {} });
-  settingsWin.page = p => { nav.replaceChildren(...Object.entries(PAGES).map(([k, [n, ic]]) => { const b = el('button', { class: 'place' + (k === p ? ' on' : ''), onclick: () => settingsWin.page(k), html: icon(ic) }); b.append(el('span', {}, n)); return b; })); body.replaceChildren(el('h2', {}, PAGES[p][0]), ...PAGES[p][2]()); body.scrollTop = 0; };
+  settingsWin = new Win({ title: 'Settings', icon: tile('sliders', 'ash'), w: 680, h: 480, min: [340, 260], content: box, ondestroy: () => { settingsWin = null; } });
+  settingsWin.page = p => { const had = nav.contains(document.activeElement); nav.replaceChildren(...Object.entries(PAGES).map(([k, [n, ic]]) => { const b = el('button', { 'aria-current': k === p ? 'page' : undefined, class: 'place' + (k === p ? ' on' : ''), onclick: () => settingsWin.page(k), html: icon(ic) }); b.append(el('span', {}, n)); return b; })); body.replaceChildren(el('h2', {}, PAGES[p][0]), ...PAGES[p][2]()); body.scrollTop = 0; const on = $('.on', nav); on.scrollIntoView({ block: 'nearest', inline: 'center' }); if (had) on.focus({ preventScroll: true }); };
   settingsWin.page(page);
 }
