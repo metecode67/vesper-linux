@@ -82,7 +82,7 @@ COND_SYSCALL(uprobe);
  * sigaction that musl does not fill in: the return from any signal handler
  * then kills the program.  Without this feature it does fine.
  */
-static long wasm_prctl(const struct pt_regs *regs)
+long wasm_prctl(const struct pt_regs *regs)
 {
 	return (int)regs->di == PR_SET_SYSCALL_USER_DISPATCH ? -EINVAL : __x64_sys_prctl(regs);
 }

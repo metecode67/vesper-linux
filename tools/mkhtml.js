@@ -3,6 +3,7 @@
 //   build/vmlinux.wasm, build/root.sqfs, build/initrd.cpio, build/disk.img
 // FROM=SITE node tools/mkhtml.js ...: the page anew, but with the system of a finished website (a checkout of gh-pages), so that a change to
 // the page can be tried without building anything else.  What is in build/ all the same, such as a new kernel, goes first with WITH=kernel,root
+// FROM=vesper.html ...: with that of a finished single file
 'use strict';
 const fs = require('fs'), path = require('path'), zlib = require('zlib');
 const R = path.join(__dirname, '..'), rd = f => fs.readFileSync(path.join(R, f)), txt = f => rd(f).toString();
@@ -18,9 +19,15 @@ function sparse(file) {
   for (let i = 0; i * B < size; i++) { fs.readSync(fd, buf, 0, B, i * B); if (!buf.equals(zero)) { const h = Buffer.alloc(4); h.writeUInt32BE(i); parts.push(h, Buffer.from(buf)); } }
   return Buffer.concat(parts);
 }
-const { pack: text7 } = require('../web/text7.js');
-const FROM = env('FROM') && path.resolve(env('FROM')), WITH = (env('WITH') || '').split(','), site = FROM && fs.readFileSync(path.join(FROM, 'index.html'), 'latin1');
-const old = k => Buffer.concat(new RegExp(`id="p-${k}"[^>]* data-src="([^"]*)"`).exec(site)[1].split(' ').map(x => fs.readFileSync(path.join(FROM, x.split(':')[0]))));
+const { pack: text7, unpack } = require('../web/text7.js');
+const FROM = env('FROM') && path.resolve(env('FROM')), WITH = (env('WITH') || '').split(','), whole = FROM && fs.statSync(FROM).isFile() && fs.readFileSync(FROM), site = FROM && (whole ? whole.subarray(0, 4 << 20) : fs.readFileSync(path.join(FROM, 'index.html'))).toString('latin1');
+// the elements of a finished single file: id -> [attributes, where its text starts, and ends]
+const parts = new Map(); if (whole) for (let at = 0, mark = '<script type="text/plain" id="'; (at = whole.indexOf(mark, at)) >= 0;) { const from = whole.indexOf('>', at) + 1, end = whole.indexOf('</script>', from), [, id, more] = /id="([^"]*)"([^>]*)/.exec(whole.subarray(at, from)); parts.set(id, [more, from, end]); at = end; }
+const old = k => {
+  if (!whole) return Buffer.concat(new RegExp(`id="p-${k}"[^>]* data-src="([^"]*)"`).exec(site)[1].split(' ').map(x => fs.readFileSync(path.join(FROM, x.split(':')[0]))));
+  const n = +/ data-n="(\d+)"/.exec(parts.get('p-' + k)[0])[1], bytes = (id, n) => { const [, from, end] = parts.get(id); return Buffer.from(unpack(whole.toString('utf8', from, end), n).buffer); };
+  return k !== 'root' ? bytes('p-' + k, n) : Buffer.concat(Array.from({ length: Math.ceil(n / 458752) }, (_, i) => bytes('r-' + i, Math.min(458752, n - i * 458752))));
+};
 const take = (k, make) => FROM && !WITH.includes(k) ? old(k) : make();
 const kver = FROM && !WITH.includes('kernel') ? /,KERNEL="([^"]+)"/.exec(site)[1] : /UTS_RELEASE "([^"]+)"/.exec(txt('build/linux/include/generated/utsrelease.h'))[1];
 fs.mkdirSync(path.join(R, 'build'), { recursive: true });
@@ -32,7 +39,7 @@ else require('child_process').execFileSync('clang', ['--target=wasm32-unknown-un
   '-idirafter', 'build/linux/include/linux', '-Wl,--no-entry', '-Wl,-z,stack-size=65536', '-Wl,--export=__heap_base', 'web/unpack.c', '-o', 'build/unpack.wasm'], { stdio: 'inherit', cwd: R });
 const inline = f => `Uint8Array.from(atob('${rd(f).toString('base64')}'), c => c.charCodeAt(0))`;
 const worker = strip(['tls', 'net', 'tgsi', 'gpu', 'gpudraw', 'text7', 'flat', 'machine', 'blocks', 'disk', 'unpack', 'worker'].map(f => txt(`web/${f}.js`)).join('\n').replace('/*@chacha*/', () => `useChaCha(() => ${inline('build/chacha.wasm')}, () => ${inline('build/chacha0.wasm')});`).replace('/*@unpack*/null', () => inline('build/unpack.wasm')));
-const ui = strip("(() => {\n'use strict';\n" + ['blocks', 'text7', 'base', 'system', 'icons', 'desk', 'apps', 'term', 'transfer', 'jobs', 'files', 'text', 'editor', 'media', 'browser', 'guest', 'panel', 'touch', 'software', 'monitor', 'state', 'main'].map(f => txt(`web/${f}.js`)).join('\n') + '\n})();').replace("/*@wisp*/''", () => JSON.stringify(txt('tools/wisp.py')).replace(/</g, '\\x3c')).replace('/*@apps*/[]', () => JSON.stringify(JSON.parse(txt('distro/apps.json'))));
+const ui = strip("(() => {\n'use strict';\n" + ['blocks', 'text7', 'base', 'site', 'system', 'icons', 'desk', 'apps', 'term', 'transfer', 'jobs', 'files', 'text', 'editor', 'media', 'browser', 'guest', 'panel', 'touch', 'software', 'monitor', 'state', 'main'].map(f => txt(`web/${f}.js`)).join('\n') + '\n})();').replace("/*@wisp*/''", () => JSON.stringify(txt('tools/wisp.py')).replace(/</g, '\\x3c')).replace('/*@apps*/[]', () => JSON.stringify(JSON.parse(txt('distro/apps.json'))));
 const data = { kernel: take('kernel', () => gz(rd('build/vmlinux.wasm'))), root: take('root', () => rd(env('ROOT') || 'build/root.sqfs')), initrd: take('initrd', () => gz(rd('build/initrd.cpio'))), disk: take('disk', () => gz(sparse('build/disk.img'))) };
 // a running machine can only go on with the very same kernel and programs
 const machine = [data.kernel, data.root].reduce((h, b) => h.update(b), require('crypto').createHash('sha256')).digest('hex').slice(0, 16);
