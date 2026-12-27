@@ -1,10 +1,10 @@
 // node tests/starttime.js PAGE.html [N]: how long it takes from opening the website to a prompt and to the desktop, the first time and later, with slow
-// connections; next to it the page that is on the web now (the branch gh-pages), if git can get it.  Medians of N visits
+// connections, with an image that is packed as in a release (not with QUICK=1); next to it the page that is on the web now (the branch gh-pages), if git can get it.  Medians of N visits
 'use strict';
-const { chromium } = require('playwright'), fs = require('fs'), path = require('path'), { execFileSync } = require('child_process'), { makeSite, Site, watch, temp } = require('./startlib.js');
+const { chromium } = require('playwright'), fs = require('fs'), path = require('path'), { execFileSync } = require('child_process'), { makeSite, best, Site, watch, temp } = require('./startlib.js');
 const N = +process.argv[3] || 3, limit = setTimeout(() => { console.log('LIMIT'); process.exit(3); }, (+process.env.T || 600) * 1000), mid = l => l.slice().sort((a, b) => a - b)[l.length >> 1];
 (async () => {
-  const sites = { now: makeSite(process.argv[2] || 'vesper.html') };
+  const page = process.argv[2] || 'vesper.html', quick = makeSite(page), t0 = Date.now(), sites = { now: process.env.QUICK ? quick : makeSite(page, { WITH: 'root', ROOT: best(quick) }) }; console.log(`packed in ${Math.round((Date.now() - t0) / 1000)} s`);
   if (!process.env.ALONE) try { const d = temp('live'); execFileSync('git', ['fetch', '-q', '--depth', '1', 'origin', 'gh-pages']); execFileSync('sh', ['-c', 'git archive FETCH_HEAD | tar x -C "$1"', 'sh', d]); sites.live = d; } catch (e) { console.log('no page to compare with:', e.message.split('\n')[0]); }
   for (const [name, dir] of Object.entries(sites)) {
     console.log(`== ${name}: index.html ${fs.statSync(path.join(dir, 'index.html')).size}`);
