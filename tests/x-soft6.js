@@ -1,0 +1,1 @@
+process.env.PROGRAMS = `stellarium; octave=$octave-cli --version | head -n 1; R=$R --version | head -n 1; gitg; retroarch; xmoto; feh=feh /usr/share/pixmaps; lmms; darktable; gthumb; wireshark`; require('./x-try.js');

@@ -12,6 +12,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <glob.h>
 #include <lzma.h>
 #include <openssl/evp.h>
 #include <signal.h>
@@ -23,6 +24,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
 #include <sys/statvfs.h>
 #include <sys/time.h>
 #include <sys/wait.h>
@@ -197,15 +199,19 @@ static size_t take(char *p, size_t s, size_t n, void *arg)
 	x->b[x->n] = 0;
 	return n;
 }
+static void ready(void)
+{
+	if (multi)
+		return;
+	curl_global_init(CURL_GLOBAL_DEFAULT);
+	multi = curl_multi_init();
+	curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, 48L);
+}
 static struct xfer *start(const char *url, void *tag)
 {
 	struct xfer *x = calloc(1, sizeof(*x));
 
-	if (!multi) {
-		curl_global_init(CURL_GLOBAL_DEFAULT);
-		multi = curl_multi_init();
-		curl_multi_setopt(multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, 48L);
-	}
+	ready();
 	snprintf(x->url, sizeof(x->url), "%s", url);
 	x->tag = tag;
 	x->c = curl_easy_init();
@@ -253,26 +259,101 @@ static void drop(struct xfer *x)
 
 /* ------------------------------------------------------ store descriptions */
 
+/*
+ * The kernel can unpack, too, and much faster: see drivers/unpack.c in arch/wasm.  Or the page around the machine loads and
+ * unpacks an archive, several at the same time, and we only read what was in it.
+ */
+struct unpack {
+	uint64_t in, out;
+	uint32_t in_len, out_len, in_used, out_used, done, pad;
+};
+#define UNPACK_START	_IO('U', 1)
+#define UNPACK_RUN	_IOWR('U', 2, struct unpack)
+#define UNPACK_SHA256	_IOR('U', 3, unsigned char[32])
+#define UNPACK_LOAD	_IOW('U', 4, char[512])
+#define UNPACK_LOADED	_IOR('U', 5, uint64_t)
+
 struct path {
-	char hash[HASH + 1], *name, *url, *comp, *narhash, **ref;
+	char hash[HASH + 1], *name, *url, *comp, *narhash, *sig, **ref;
+	char *text;			/* its description, which came without having been asked for */
 	double file, nar;
 	int refs, state;		/* 1 asked for, 2 known, 3 does not exist */
-	bool here;
-	struct path *next;
+	int round;			/* of collect() */
+	int users;
+	bool here, followed, started, keep;
+	struct path *next, *same;
 };
-static struct path *paths;
+static struct path *paths, *by_hash[1024];
 
 static struct path *path_of(const char *hash)
 {
-	struct path *p;
+	struct path *p, **b = &by_hash[(hash[0] * 961 + hash[1] * 31 + hash[2]) & 1023];
 
-	for (p = paths; p; p = p->next)
+	for (p = *b; p; p = p->same)
 		if (!memcmp(p->hash, hash, HASH))
 			return p;
 	p = calloc(1, sizeof(*p));
 	memcpy(p->hash, hash, HASH);
+	p->same = *b;
+	*b = p;
 	p->next = paths;
 	return paths = p;
+}
+
+/*
+ * A library of Nixpkgs brings along everything that it could ever be used with: SDL a program for dialogs, that one GTK 4, that
+ * one all there is for films, and that a voice; 200 MB for a small game.  These are the parts that nothing asks for in this
+ * machine: drivers for graphics cards that it cannot have, the programs of systemd, plugins for speech and studio equipment, tools for those
+ * who build the library.  No other file of the one on the left is linked with them.  What is installed is checked as ever;
+ * `vpkg install --all` leaves nothing out.
+ */
+static const struct { const char *of, *not, *note; } spare[] = {
+	{ "onnxruntime", "clr roctracer miopen hipfft rocm-smi rccl hipblas" },		/* AMD's, 9 GB of what Firefox wants */
+	{ "sdl3", "zenity" },
+	{ "libdecor", "gtk+3" },
+	{ "gstreamer", "python3" },
+	{ "gst-plugins-bad", "flite wildmidi openal-soft gtk+3 chromaprint lilv lrdf libajantv2 spandsp svt-av1 srt neon mjpegtools libdc1394" },
+	{ "libcanberra", "systemd gstreamer" },
+	{ "pipewire", "libcanberra ffmpeg-headless roc-toolkit ffado libcamera lilv bluez webrtc-audio-processing gst-plugins-base gstreamer avahi libmysofa ldacBT libfreeaptx fdk-aac liblc3 sbc vulkan-loader readline ncurses libjack2" },
+	{ "systemd", "gnupg curl cryptsetup kexec-tools kbd elfutils gnutar libbpf tpm2-tss libmicrohttpd qrencode kmod util-linux-minimal coreutils linux-pam libpwquality p11-kit audit libapparmor libarchive libfido2 openssl" },
+	{ "systemd-minimal", "kmod util-linux-minimal coreutils" },
+	{ "qtbase", "mariadb-connector-c unixODBC libpq gtk+3 pkg-config-wrapper dbus-dev" },
+	{ "fltk", "gcc-wrapper" },
+	{ "mlt", "opencv" },
+	{ "frei0r-plugins", "opencv" },
+	{ "emacs", "mailutils" },
+	{ "vlc", "samba" },
+	{ "gvfs", "samba" },
+	{ "octave", "openjdk", "Java" },
+	{ "R", "openjdk", "Java" },
+	{ "hedgewars", "regex-tdfa resourcet vector-algorithms utf8-string split mono-traversable network random vector-stream bitvec conduit SHA primitive vector unordered-containers os-string unliftio-core entropy splitmix network-bsd regex-base hashable sandi ghc hslogger numactl", "its server" },
+};
+#define SPARE (int)(sizeof(spare) / sizeof(*spare))
+static bool everything;
+
+static bool named(const char *store_name, const char *name, size_t n)	/* HASH-name, and then perhaps -1.2.3 */
+{
+	const char *s = store_name + HASH + 1;
+
+	return !strncmp(s, name, n) && (!s[n] || (s[n] == '-' && isdigit((unsigned char)s[n + 1])));
+}
+static int spare_of(struct path *p)
+{
+	for (int i = 0; i < SPARE && !everything; i++)
+		if (named(p->name, spare[i].of, strlen(spare[i].of)))
+			return i;
+	return -1;
+}
+static bool unused(int row, const char *ref)
+{
+	const char *w, *end;
+
+	for (w = row < 0 ? "" : spare[row].not; *w; w = end + strspn(end, " ")) {
+		end = strchrnul(w, ' ');
+		if (named(ref, w, end - w))
+			return true;
+	}
+	return false;
 }
 static size_t unb64(const char *s, unsigned char *out, size_t max)
 {
@@ -308,12 +389,14 @@ static bool plain(const char *name)		/* nothing that leaves the store */
 {
 	return strlen(name) > HASH + 1 && name[HASH] == '-' && !strchr(name, '/') && name[0] != '.' && strspn(name, "0123456789abcdfghijklmnpqrsvwxyz") >= HASH;
 }
-/* Take in a description and check who signed it. */
-static void parse(struct path *p, char *t, bool check)
+static bool parse(struct path *p, const char *text)	/* a description; false: it makes no sense */
 {
-	char *l, *next, *v, *sig = NULL, *text, *r;
-	size_t kn = strlen(key_name), n = 0, cap;
+	char *t = strdup(text), *l, *next, *v, *r;
+	size_t kn = strlen(key_name);
+	bool ok = true;
 
+	p->refs = 0;
+	p->name = p->url = p->comp = p->narhash = p->sig = NULL;
 	for (l = t; *l; l = next) {
 		next = strchrnul(l, '\n');
 		if (*next)
@@ -329,29 +412,32 @@ static void parse(struct path *p, char *t, bool check)
 		else if (!strcmp(l, "FileSize")) p->file = atof(v);
 		else if (!strcmp(l, "NarSize")) p->nar = atof(v);
 		else if (!strcmp(l, "NarHash")) p->narhash = strdup(v);
-		else if (!strcmp(l, "Sig") && !strncmp(v, key_name, kn) && v[kn] == ':') sig = v + kn + 1;
+		else if (!strcmp(l, "Sig") && !strncmp(v, key_name, kn) && v[kn] == ':') p->sig = strdup(v + kn + 1);
 		else if (!strcmp(l, "References"))
 			for (r = strtok(v, " "); r; r = strtok(NULL, " ")) {
-				if (!plain(r))
-					die("bad reference in the description of %s", p->hash);
+				ok &= plain(r);
 				p->ref = grow(p->ref, (p->refs + 1) * sizeof(char *));
 				p->ref[p->refs++] = strdup(r);
 			}
 	}
-	if (!p->name || !plain(p->name) || memcmp(p->name, p->hash, HASH) || !p->url || !p->narhash)
-		die("the description of %s makes no sense", p->hash);
-	p->state = 2;
-	if (!check)
-		return;
-	for (cap = 512, n = 0; n < (size_t)p->refs; n++)
-		cap += strlen(p->ref[n]) + 16;
-	text = grow(NULL, cap + strlen(p->name));
+	free(t);
+	return ok && p->name && plain(p->name) && !memcmp(p->name, p->hash, HASH) && p->url && p->comp && p->narhash;
+}
+static bool signed_well(struct path *p)
+{
+	size_t n, cap = 512 + strlen(p->name);
+	char *text;
+	bool ok;
+
+	for (int i = 0; i < p->refs; i++)
+		cap += strlen(p->ref[i]) + 16;
+	text = grow(NULL, cap);
 	n = sprintf(text, "1;" STORE "/%s;%s;%.0f;", p->name, p->narhash, p->nar);
 	for (int i = 0; i < p->refs; i++)
 		n += sprintf(text + n, "%s" STORE "/%s", i ? "," : "", p->ref[i]);
-	if (!sig || !verify(sig, text, n))
-		die("%s is not signed by %s", p->name, key_name);
+	ok = p->sig && verify(p->sig, text, n);
 	free(text);
+	return ok;
 }
 static bool present(struct path *p)
 {
@@ -360,113 +446,218 @@ static bool present(struct path *p)
 	snprintf(b, sizeof(b), STORE "/%s", p->name);
 	return !access(b, F_OK);
 }
+/* What was learnt before.  For what is still to be loaded the signature is checked again. */
 static bool from_db(struct path *p)
 {
 	char b[512], *t;
+	bool ok;
 
 	snprintf(b, sizeof(b), DB "/info/%s", p->hash);
 	t = slurp(b, NULL);
 	if (!t)
 		return false;
-	parse(p, t, false);
+	ok = parse(p, t);
 	free(t);
-	p->here = present(p);
-	if (!p->here) {
-		char h[HASH + 1];
-		struct path *next = p->next;
-
-		memcpy(h, p->hash, sizeof(h));
-		memset(p, 0, sizeof(*p));
-		memcpy(p->hash, h, sizeof(h));
-		p->next = next;
-	}
-	return p->here;
+	p->here = ok && present(p);
+	if (!p->here && !(ok && signed_well(p)))
+		return false;
+	p->state = 2;
+	return true;
 }
+static void learn(struct path *p, const char *t)	/* a description that has just come */
+{
+	char f[512], tmp[600];
+	FILE *o;
+
+	if (!parse(p, t))
+		die("the description of %s makes no sense", p->hash);
+	if (!signed_well(p))
+		die("%s is not signed by %s", p->name, key_name);
+	snprintf(f, sizeof(f), DB "/info/%s", p->hash);
+	snprintf(tmp, sizeof(tmp), "%s.new", f);
+	o = fopen(tmp, "w");
+	if (o && (fputs(t, o) < 0) + (fclose(o) != 0) == 0)
+		rename(tmp, f);
+	p->state = 2;
+	p->here = present(p);
+}
+static int wanted;			/* so many are asked for and have not come */
 static void ask(struct path *p)
 {
-	char u[256];
-
 	if (p->state || from_db(p))
 		return;
-	snprintf(u, sizeof(u), "%s/%s.narinfo", cache, p->hash);
+	if (p->text) {
+		if (*p->text)
+			learn(p, p->text);
+		else
+			p->state = 3;
+		return;
+	}
 	p->state = 1;
-	start(u, p);
+	wanted++;
 }
-/* Learn about everything reachable from the paths already asked for. */
-static void settle(void)
+static void follow(struct path *p)
+{
+	int row = spare_of(p);
+
+	p->followed = true;
+	for (int i = 0; i < p->refs; i++)
+		if (!unused(row, p->ref[i]))
+			ask(path_of(p->ref[i]));
+}
+static void looking(void)
+{
+	static int n;
+
+	if (isatty(2) && !(++n % 5))
+		fprintf(stderr, "\r\033[K" DIM "  %d descriptions" OFF, n);
+}
+/*
+ * The page can ask for many at the same time, and sees by itself what each asks for: web/unpack.js answers HASH+HASH.closure
+ * with the descriptions of these and of all that belongs to them, each behind a line with its hash and length (0: there is none).
+ */
+#define AT_ONCE 14
+static bool by_page(void)
+{
+	static bool cannot;
+	static char *all;		/* p->text points into it */
+	size_t n, cap;
+	int f[16], k = 0, m = 0;
+	char url[512], *b, *e;
+	ssize_t r = 0;
+
+	for (struct path *p = paths; p && !cannot; p = p->next) {
+		if (p->state != 1)
+			continue;
+		if (!m)
+			snprintf(url, sizeof(url), "%s/", cache);
+		sprintf(url + strlen(url), "%s%s", m ? "+" : "", p->hash);
+		if (++m == AT_ONCE) {
+			f[k++] = open("/dev/unpack", O_RDWR | O_CLOEXEC);
+			strcat(url, ".closure");
+			cannot |= f[k - 1] < 0 || ioctl(f[k - 1], UNPACK_LOAD, url);
+			m = 0;
+			if (k == 16)
+				break;
+		}
+	}
+	if (m && !cannot) {
+		f[k++] = open("/dev/unpack", O_RDWR | O_CLOEXEC);
+		strcat(url, ".closure");
+		cannot |= f[k - 1] < 0 || ioctl(f[k - 1], UNPACK_LOAD, url);
+	}
+	for (int i = 0; i < k && !cannot; i++) {
+		all = b = grow(NULL, cap = 1 << 20);
+		for (n = 0; (r = read(f[i], b + n, cap - n - 1)) > 0; n += r)
+			if (cap - n - r < 1 << 16)
+				all = b = grow(b, cap *= 2);
+		cannot = r < 0;
+		b[n] = 0;
+		for (; !cannot && strlen(b) > HASH + 1 && (e = strchr(b, '\n')); b = e) {
+			struct path *p = path_of(b);
+			size_t len = strtoul(b + HASH + 1, NULL, 10);
+
+			if (len >= n - (e + 1 - all))
+				break;
+			e += 1 + len;
+			*e++ = 0;		/* a newline */
+			if (!p->text)
+				p->text = e - 1 - len;
+			looking();
+		}
+	}
+	for (int i = 0; i < k; i++)
+		if (f[i] >= 0)
+			close(f[i]);
+	for (struct path *p = paths; p && !cannot; p = p->next)
+		if (p->state == 1 && p->text) {
+			wanted--;
+			if (*p->text)
+				learn(p, p->text);
+			else
+				p->state = 3;
+		}
+	return !cannot;
+}
+static void by_curl(void)
 {
 	struct xfer *x;
 	struct path *p;
 	CURLcode res;
-	bool more;
-	int n = 0;
+	char u[256];
 
 	do {
-		while ((x = ended(&res, true))) {
-			long code = 0;
-
-			p = x->tag;
-			curl_easy_getinfo(x->c, CURLINFO_RESPONSE_CODE, &code);
-			if (res == CURLE_OK && x->n) {
-				char f[512];
-				FILE *o;
-
-				snprintf(f, sizeof(f), DB "/info/%s", p->hash);
-				o = fopen(f, "w");
-				if (o) {
-					fwrite(x->b, 1, x->n, o);
-					fclose(o);
-				}
-				parse(p, x->b, true);
-				p->here = present(p);
-				for (int i = 0; i < p->refs; i++)
-					ask(path_of(p->ref[i]));
-				if (isatty(2) && !(++n % 5))
-					fprintf(stderr, "\r\033[K" DIM "  %d descriptions" OFF, n);
-			} else if (code == 404 || code == 403) {
-				p->state = 3;
-			} else if (x->tries) {
-				die("%s: %s", x->url, res ? curl_easy_strerror(res) : "empty answer");
-			} else {
-				start(x->url, p)->tries = 1;
-			}
-			drop(x);
-		}
-		more = false;
 		for (p = paths; p; p = p->next)
-			if (p->state == 2)
-				for (int i = 0; i < p->refs; i++) {
-					struct path *q = path_of(p->ref[i]);
+			if (p->state == 1 && !p->started) {
+				snprintf(u, sizeof(u), "%s/%s.narinfo", cache, p->hash);
+				start(u, p);
+				p->started = true;
+			}
+		if (!(x = ended(&res, true)))
+			break;
+		p = x->tag;
+		long code = 0;
 
-					if (!q->state) {
-						ask(q);
-						more = true;
-					}
-				}
-	} while (more);
+		curl_easy_getinfo(x->c, CURLINFO_RESPONSE_CODE, &code);
+		if (res == CURLE_OK && x->n) {
+			wanted--;
+			learn(p, x->b);
+			follow(p);
+			looking();
+		} else if (code == 404 || code == 403) {
+			wanted--;
+			p->state = 3;
+		} else if (x->tries == 5) {
+			die("%s does not answer (%s). Is there a connection? What has been loaded so far is kept", cache + 7, res ? curl_easy_strerror(res) : "empty answer");
+		} else {
+			usleep(250000 << x->tries);
+			start(x->url, p)->tries = x->tries + 1;
+		}
+		drop(x);
+	} while (wanted);
 }
-static void collect(struct path *p, struct path **list, int *n)
+/* Learn about everything reachable from the paths already asked for. */
+static void settle(void)
 {
-	for (int i = 0; i < *n; i++)
-		if (list[i] == p)
-			return;
+	for (bool more = true; more || wanted;) {
+		more = false;
+		for (struct path *p = paths; p; p = p->next)
+			if (p->state == 2 && !p->followed) {
+				follow(p);
+				more = true;
+			}
+		if (!more && wanted) {
+			more = true;		/* what comes now may ask for others */
+			if (!by_page())
+				by_curl();
+		}
+	}
+}
+#define MOST_PATHS 32768
+static int round_g;
+static void collect_(struct path *p, struct path **list, int *n)
+{
+	int row;
+
+	if (p->round == round_g || *n == MOST_PATHS)
+		return;
+	p->round = round_g;
 	list[(*n)++] = p;
+	row = p->state == 2 ? spare_of(p) : -1;
 	for (int i = 0; i < p->refs; i++)
-		collect(path_of(p->ref[i]), list, n);
+		if (!unused(row, p->ref[i]))
+			collect_(path_of(p->ref[i]), list, n);
 }
-static int count_paths(void)
+static void collect(struct path *p, struct path **list, int *n)		/* what it needs, itself first; adds to a list that is not empty */
 {
-	struct path *p;
-	int n = 0;
-
-	for (p = paths; p; p = p->next)
-		n++;
-	return n;
+	if (!*n)
+		round_g++;
+	collect_(p, list, n);
 }
 /* 1: for this processor, -1: for another one, 0: cannot tell */
 static int fits(struct path *root)
 {
-	struct path **l = calloc(count_paths() + 1, sizeof(*l));
+	struct path **l = calloc(MOST_PATHS, sizeof(*l));
 	int n = 0, r = 0;
 
 	collect(root, l, &n);
@@ -477,20 +668,6 @@ static int fits(struct path *root)
 }
 
 /* -------------------------------------------------------------- unpacking */
-
-/*
- * The kernel can unpack, too, and much faster: see drivers/unpack.c in arch/wasm.  Or the page around the machine loads and
- * unpacks an archive, several at the same time, and we only read what was in it.
- */
-struct unpack {
-	uint64_t in, out;
-	uint32_t in_len, out_len, in_used, out_used, done, pad;
-};
-#define UNPACK_START	_IO('U', 1)
-#define UNPACK_RUN	_IOWR('U', 2, struct unpack)
-#define UNPACK_SHA256	_IOR('U', 3, unsigned char[32])
-#define UNPACK_LOAD	_IOW('U', 4, char[512])
-#define UNPACK_LOADED	_IOR('U', 5, uint64_t)
 
 struct in {
 	CURL *c;
@@ -505,6 +682,11 @@ struct in {
 	bool eof, done, paused;
 	int elf_x86, elf_arm;
 	CURLcode res;
+	/* when the connection breaks, it goes on from there: `raw` bytes had come, `before` when it broke the last time */
+	double raw, before, skip;
+	int tries;
+	struct in *broken;
+	time_t again;
 	char kind;
 	struct path *path;
 	double got, *total;
@@ -518,6 +700,9 @@ static double *share;		/* set in a process that only unpacks one part: where to 
 static void bar(bool force)
 {
 	static struct timespec last;
+	static double at;
+	static time_t since;
+	bool silent;
 	struct timespec now;
 	struct winsize w = { .ws_col = 80 };
 	static int page = -1;
@@ -535,8 +720,13 @@ static void bar(bool force)
 	if (!force && (now.tv_sec - last.tv_sec) * 1000 + (now.tv_nsec - last.tv_nsec) / 1000000 < 80)
 		return;
 	last = now;
+	if (at != all_got || !since) {
+		at = all_got;
+		since = now.tv_sec;
+	}
+	silent = now.tv_sec - since > 5 && all_got < all_file;
 	if (page) {
-		fprintf(stderr, "@ %.0f %.0f\n", all_got, all_file);
+		fprintf(stderr, "@ %.0f %.0f%s\n", all_got, all_file, silent ? " waiting" : "");
 		return;
 	}
 	ioctl(2, TIOCGWINSZ, &w);
@@ -545,16 +735,26 @@ static void bar(bool force)
 	fprintf(stderr, "\r\033[K  " AMBER);
 	for (int i = 0; i < len; i++)
 		fputs(i < on ? "━" : i == on ? DIM "─" : "─", stderr);
-	fprintf(stderr, OFF " %s / %s  " DIM "%.*s" OFF, mb(all_got), mb(all_file), w.ws_col > len + 34 ? w.ws_col - len - 34 : 0, all_what ? all_what : "");
+	fprintf(stderr, OFF " %s / %s  " DIM "%.*s" OFF, mb(all_got), mb(all_file), w.ws_col > len + 34 ? w.ws_col - len - 34 : 0, silent ? "waiting for the network" : all_what ? all_what : "");
 }
 static size_t feed(char *p, size_t s, size_t n, void *arg)
 {
 	struct in *in = arg;
 
+	size_t all = s * n;
+
 	if (in->in_n - in->in_o > (4 << 20)) {
 		in->paused = true;
 		return CURL_WRITEFUNC_PAUSE;
 	}
+	if (in->skip > 0) {		/* the server began anew */
+		size_t k = in->skip < n ? in->skip : n;
+
+		in->skip -= k;
+		p += k;
+		n -= k;
+	}
+	in->raw += n;
 	if (in->in_o) {
 		memmove(in->buf, in->buf + in->in_o, in->in_n - in->in_o);
 		in->in_n -= in->in_o;
@@ -566,20 +766,39 @@ static size_t feed(char *p, size_t s, size_t n, void *arg)
 	in->in_n += n;
 	all_got += n;
 	bar(false);
-	return n;
+	return all;
 }
+static struct in *broken;
 static void transfers(void)			/* what has come in the meantime, for all of them */
 {
 	int running, left;
-	struct in *whose;
+	struct in *whose, **q;
 	CURLMsg *m;
 
 	curl_multi_perform(multi, &running);
 	while ((m = curl_multi_info_read(multi, &left)))
 		if (m->msg == CURLMSG_DONE) {
 			curl_easy_getinfo(m->easy_handle, CURLINFO_PRIVATE, &whose);
-			whose->eof = true;
 			whose->res = m->data.result;
+			if (whose->raw > whose->before)
+				whose->tries = 0;
+			whose->before = whose->raw;
+			whose->eof = !whose->res || whose->res == CURLE_WRITE_ERROR || whose->tries++ == 8;
+			if (whose->eof)
+				continue;
+			curl_multi_remove_handle(multi, whose->c);
+			whose->skip = whose->res == CURLE_RANGE_ERROR ? whose->raw : 0;
+			curl_easy_setopt(whose->c, CURLOPT_RESUME_FROM_LARGE, (curl_off_t)(whose->skip ? 0 : whose->raw));
+			whose->again = time(NULL) + (1 << whose->tries) / 2;
+			whose->broken = broken;
+			broken = whose;
+		}
+	for (q = &broken; (whose = *q);)
+		if (time(NULL) >= whose->again) {
+			*q = whose->broken;
+			curl_multi_add_handle(multi, whose->c);
+		} else {
+			q = &whose->broken;
 		}
 }
 #define AHEAD 16
@@ -628,7 +847,7 @@ static void more(struct in *in)		/* at least one more byte of the archive */
 			return;
 		}
 		if (!n || in->begun)
-			die(n ? "%s could not be loaded to its end, or is damaged" : "%s ends too early", in->what);
+			die(n ? "%s could not be loaded to its end, or is damaged. What came before it is kept: installing goes on from there" : "%s ends too early", in->what);
 		/* perhaps it can be reached in another way */
 		close(in->host);
 		in->host = -1;
@@ -654,7 +873,7 @@ static void more(struct in *in)		/* at least one more byte of the archive */
 			continue;
 		}
 		if (in->in_o == in->in_n && in->eof && in->res)
-			die("%s: %s", in->what, curl_easy_strerror(in->res));
+			die("%s: %s. What came before it is kept: installing goes on from there", in->what, curl_easy_strerror(in->res));
 		if (in->done)
 			die("%s ends too early", in->what);
 		if (in->kernel >= 0) {
@@ -749,6 +968,12 @@ static void expect(struct in *in, const char *w)
 	if (strcmp(str(in, b, sizeof(b)), w))
 		die("%s: '%s' expected, not '%s'", in->what, w, b);
 }
+static void cannot_write(const char *path)
+{
+	if (errno == ENOSPC || errno == EDQUOT || errno == EIO)
+		die("the disk is full, or the browser gives Vesper no more room. Remove something; `vpkg clean` takes away what was loaded in vain");
+	die("%s: %s", path, strerror(errno));
+}
 static void node(struct in *in, char *path, size_t at)
 {
 	char t[4096];
@@ -765,7 +990,7 @@ static void node(struct in *in, char *path, size_t at)
 
 		fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
 		if (fd < 0)
-			die("%s: %s", path, strerror(errno));
+			cannot_write(path);
 		for (;;) {
 			str(in, t, sizeof(t));
 			if (!strcmp(t, ")"))
@@ -790,7 +1015,7 @@ static void node(struct in *in, char *path, size_t at)
 				}
 				first = false;
 				if (write(fd, in->out + in->out_o, k) != (ssize_t)k)
-					die("%s: %s", path, strerror(errno));
+					cannot_write(path);
 				in->out_o += k;
 				left -= k;
 			}
@@ -805,7 +1030,7 @@ static void node(struct in *in, char *path, size_t at)
 		expect(in, ")");
 	} else if (!strcmp(t, "directory")) {
 		if (mkdir(path, 0755))
-			die("%s: %s", path, strerror(errno));
+			cannot_write(path);
 		while (!strcmp(str(in, t, sizeof(t)), "entry")) {
 			size_t n;
 
@@ -857,6 +1082,7 @@ static struct in *begin(struct path *p)
 }
 static void by_ourselves(struct in *in, const char *url)
 {
+	ready();
 	in->c = curl_easy_init();
 	curl_easy_setopt(in->c, CURLOPT_URL, url);
 	curl_easy_setopt(in->c, CURLOPT_PRIVATE, in);
@@ -866,12 +1092,20 @@ static void by_ourselves(struct in *in, const char *url)
 	curl_easy_setopt(in->c, CURLOPT_FOLLOWLOCATION, 1L);
 	curl_easy_setopt(in->c, CURLOPT_USERAGENT, "vpkg");
 	curl_easy_setopt(in->c, CURLOPT_BUFFERSIZE, 262144L);
+	curl_easy_setopt(in->c, CURLOPT_CONNECTTIMEOUT, 30L);
+	curl_easy_setopt(in->c, CURLOPT_LOW_SPEED_LIMIT, 1L);
+	curl_easy_setopt(in->c, CURLOPT_LOW_SPEED_TIME, 30L);
 	curl_multi_add_handle(multi, in->c);
 }
 static void finish(struct in *in)
 {
 	if (in->host >= 0)
 		close(in->host);
+	for (struct in **q = &broken; *q; q = &(*q)->broken)
+		if (*q == in) {
+			*q = in->broken;
+			break;
+		}
 	if (in->c) {
 		curl_multi_remove_handle(multi, in->c);
 		curl_easy_cleanup(in->c);
@@ -1082,6 +1316,46 @@ static struct path *unpack_together(struct path **l, int n)	/* -> one that is fo
 	return other;
 }
 
+/* A file takes whole blocks of the disk.  With all that Nixpkgs has, that makes 3 to 8 % more than is in them. */
+static double on_disk(struct path *p)
+{
+	return p->nar * 1.05 + 8192;
+}
+static double room(void)
+{
+	struct statvfs v;
+
+	return statvfs(STORE, &v) ? 1e18 : (double)v.f_bavail * v.f_bsize;
+}
+#define DISK "/proc/1/fd/9"		/* where vesperd reaches it.  Without a disk, changes are in memory */
+/* The page makes the disk larger when it gets full, if it may.  So let it look full for a moment, and see. */
+static bool make_room(double need)
+{
+	double had = room();
+	struct statvfs v;
+	fsblkcnt_t was;
+	struct statfs fs;
+	int f;
+
+	if (need < had)
+		return true;
+	if (statfs(DISK, &fs) || fs.f_type != 0xef53)
+		return false;
+	statvfs(STORE, &v);
+	was = v.f_blocks;
+	f = open(STORE "/.room", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+	unlink(STORE "/.room");
+	if (f < 0 || (had > 1e9 && posix_fallocate(f, 0, had - 1e9)))
+		return false;
+	for (int i = 0; i < 60 && need >= room() + (had > 1e9 ? had - 1e9 : 0); i++) {	/* it goes in steps of 8 GB */
+		if (i == 30 && !statvfs(STORE, &v) && v.f_blocks == was)
+			break;
+		usleep(200000);
+	}
+	close(f);
+	return need < room();
+}
+
 /* --------------------------------------------------------------- profile */
 
 static void link_dir(const char *from, const char *to)
@@ -1109,7 +1383,7 @@ static void link_dir(const char *from, const char *to)
 	}
 	closedir(d);
 }
-struct root { char name[128], hash[HASH + 1]; };
+struct root { char name[128], hash[HASH + 1]; bool all; };
 static struct root *roots(int *n)
 {
 	struct root *r = NULL;
@@ -1128,6 +1402,7 @@ static struct root *roots(int *n)
 		r = grow(r, (*n + 1) * sizeof(*r));
 		strcpy(r[*n].name, e->d_name);
 		memcpy(r[*n].hash, t, HASH);
+		r[*n].all = !!strstr(t, "\nall\n");
 		r[(*n)++].hash[HASH] = 0;
 		free(t);
 	}
@@ -1135,10 +1410,75 @@ static struct root *roots(int *n)
 		closedir(d);
 	return r;
 }
+/*
+ * Everyone is root here, and some programs do not like that.  Those built on Chromium start if they may do without their own sandbox
+ * (they are in that of the browser already); one processor has to do everything, so no threads that only animate.  Others see
+ * themselves as a user, with the rights that they had: `unshare` changes only the number that they get to see.
+ */
+static const char *dress(struct path *p)
+{
+	static const char *const shy[] = { "vlc", "hexchat", "kate", "dolphin", "konsole", "wireshark-qt", "wireshark", "tor-browser", "weechat" };
+	static const char *const boxes[] = { "lib/*/chrome-sandbox", "libexec/*/chrome-sandbox", "share/*/chrome-sandbox", "opt/*/chrome-sandbox", "opt/*/*/chrome-sandbox" };
+	bool chrome = false;
+	char b[512];
+
+	for (unsigned i = 0; i < sizeof(shy) / sizeof(*shy); i++)
+		if (named(p->name, shy[i], strlen(shy[i])))
+			return "exec unshare --map-user=1000 --map-group=1000 '" STORE "/%s/bin/%s' \"$@\"\n";
+	for (unsigned i = 0; i < sizeof(boxes) / sizeof(*boxes) && !chrome; i++) {
+		glob_t g;
+
+		snprintf(b, sizeof(b), STORE "/%s/%s", p->name, boxes[i]);
+		chrome = !glob(b, 0, NULL, &g);
+		globfree(&g);
+	}
+	for (int i = 0; i < p->refs && !chrome; i++)
+		chrome = named(p->ref[i], "electron", 8) || named(p->ref[i], "electron-unwrapped", 18);
+	return chrome ? "exec '" STORE "/%s/bin/%s' --no-sandbox --user-data-dir=\"${XDG_CONFIG_HOME:-$HOME/.config}/%s\" --disable-gpu --in-process-gpu --disable-threaded-animation --disable-smooth-scrolling \"$@\"\n" : NULL;
+}
+/* starters instead of links, and entries of the menu that use them */
+static void link_dressed(struct path *p, const char *how, const char *kind)
+{
+	bool bin = !strcmp(kind, "bin");
+	char a[1024], b[1024], own[512];
+	struct dirent *e;
+	DIR *d;
+
+	snprintf(a, sizeof(a), STORE "/%s/%s", p->name, kind);
+	snprintf(own, sizeof(own), STORE "/%s/bin/", p->name);
+	d = opendir(a);
+	while (d && (e = readdir(d))) {
+		char *t = NULL, *x, *y;
+		FILE *f;
+
+		snprintf(a, sizeof(a), STORE "/%s/%s/%s", p->name, kind, e->d_name);
+		snprintf(b, sizeof(b), PROFILE "/%s/%s", kind, e->d_name);
+		if (e->d_name[0] == '.' || (!bin && !(t = slurp(a, NULL))))
+			continue;
+		unlink(b);
+		f = fopen(b, "w");
+		if (!f)
+			continue;
+		if (bin) {
+			fputs("#!/bin/sh\n# made by vpkg, which says why\n", f);
+			fprintf(f, how, p->name, e->d_name, e->d_name);
+			fchmod(fileno(f), 0755);
+		} else {
+			for (x = t; (y = strstr(x, own)); x = y + strlen(own))
+				fprintf(f, "%.*s" PROFILE "/bin/", (int)(y - x), x);
+			fputs(x, f);
+		}
+		fclose(f);
+		free(t);
+	}
+	if (d)
+		closedir(d);
+}
 static void profile(void)			/* links to everything installed */
 {
 	static const char *const what[] = { "bin", "sbin", "share/applications", "share/bash-completion/completions", "share/fonts", "share/man", "share/terminfo" };
 	char a[1024], b[1024];
+	const char *how;
 	int n;
 	struct root *r = roots(&n);
 
@@ -1147,26 +1487,89 @@ static void profile(void)			/* links to everything installed */
 	for (int i = 0; i < n; i++) {
 		struct path *p = path_of(r[i].hash);
 
-		if (!p->state && !from_db(p))
+		if ((!p->state && !from_db(p)) || !p->here)
 			continue;
+		how = dress(p);
 		for (unsigned k = 0; k < sizeof(what) / sizeof(*what); k++) {
 			snprintf(a, sizeof(a), STORE "/%s/%s", p->name, what[k]);
 			snprintf(b, sizeof(b), PROFILE "/%s", k == 1 ? "bin" : what[k]);
 			link_dir(a, b);
+			if (how && (k == 0 || k == 2))
+				link_dressed(p, how, what[k]);
 		}
 	}
 	free(r);
 }
 
+/*
+ * The tab may be closed at any moment, and then a part may be in its place whose files have not all reached the disk, which is a second or two
+ * behind.  So as long as an installation runs there is a list of what it brings, and after a crash the youngest of these are loaded again.
+ */
+#define UNSURE DB "/unsure"
+static void unsure(struct path **l, int n)
+{
+	FILE *f = fopen(UNSURE, "w");
+
+	for (int i = 0; i < n && f; i++)
+		if (!l[i]->here)
+			fprintf(f, "%s\n", l[i]->name);
+	if (f) {
+		fflush(f);
+		fsync(fileno(f));
+		fclose(f);
+	}
+}
+static void sure(void)
+{
+	int f = open(STORE, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+
+	if (f >= 0 && !syncfs(f))
+		unlink(UNSURE);
+	if (f >= 0)
+		close(f);
+}
+static void after_a_crash(void)
+{
+	char *t = slurp(UNSURE, NULL), *l, *next, b[512];
+	time_t last = 0;
+	struct stat st;
+
+	for (int pass = 0; pass < 2 && t; pass++)
+		for (l = t; *l; l = next) {
+			size_t n = strcspn(l, "\n");
+
+			next = l + n + !!l[n];
+			snprintf(b, sizeof(b), STORE "/%.*s", (int)n, l);
+			if (n < HASH + 2 || memchr(l, '/', n) || lstat(b, &st))
+				continue;
+			if (!pass && st.st_ctime > last)
+				last = st.st_ctime;
+			if (pass && st.st_ctime >= last - 10)
+				remove_tree(b);
+		}
+	if (t)
+		sure();
+	free(t);
+}
+
 /* -------------------------------------------------------------- commands */
 
+static void stopped(int sig)		/* by hand, not with the whole tab: what is in its place is complete */
+{
+	if (!share)
+		sure();
+	_exit(128 + sig);
+}
 static void prepare(void)
 {
 	if (geteuid())
 		die("only root can change what is installed");
+	signal(SIGINT, stopped);
+	signal(SIGTERM, stopped);
 	mkdirs(STORE);
 	mkdirs(DB "/info");
 	mkdirs(DB "/roots");
+	after_a_crash();
 }
 /* Does this build contain the main program?  The cache has a list of files for each: NAME: { then its attributes; a directory has "entries" first. */
 static bool has_program(const char *files, const char *name)
@@ -1202,7 +1605,7 @@ static void only_with_program(struct path **l, bool *ok, int n, const char *name
 }
 static bool uses(struct path *root, const char *what)
 {
-	struct path **l = calloc(count_paths() + 1, sizeof(*l));
+	struct path **l = calloc(MOST_PATHS, sizeof(*l));
 	bool yes = false;
 	int n = 0;
 
@@ -1262,7 +1665,7 @@ static struct path *choose(struct pkg *k)
 
 		if (!ok[i])
 			continue;
-		c = calloc(count_paths() + 1, sizeof(*c));
+		c = calloc(MOST_PATHS, sizeof(*c));
 		collect(l[i], c, &m);
 		for (size = fits(l[i]) ? 0 : 1e15; m--;)
 			size += c[m]->nar;
@@ -1278,8 +1681,7 @@ static struct path *install(struct pkg *k, bool root)
 {
 	struct path *p, **l;
 	double disk = 0, load = 0;
-	struct statvfs v;
-	int n = 0, todo = 0;
+	int n = 0, todo = 0, row;
 	char b[512], *h;
 	FILE *f;
 
@@ -1289,8 +1691,8 @@ again:
 	p = choose(k);
 	fprintf(stderr, "\r\033[K");
 	if (!p)
-		die("%s is not available for x86_64", k->attr);
-	l = calloc(count_paths() + 1, sizeof(*l));
+		die("%s is in the list, but the package server has no build of it for x86_64", k->attr);
+	l = calloc(MOST_PATHS, sizeof(*l));
 	n = todo = 0;
 	disk = load = 0;
 	collect(p, l, &n);
@@ -1298,15 +1700,19 @@ again:
 		if (l[i]->state != 2)
 			die("%s needs %s, which the cache does not have", k->attr, l[i]->hash);
 		if (!l[i]->here) {
-			disk += l[i]->nar;
+			disk += on_disk(l[i]);
 			load += l[i]->file;
 			todo++;
 		}
 	}
 	if (todo) {
 		fprintf(stderr, AMBER "%s" OFF " %s: %d part%s, %s to load, %s on disk\n", k->attr, k->version, todo, todo == 1 ? "" : "s", mb(load), mb(disk));
-		if (!statvfs(STORE, &v) && disk > (double)v.f_bavail * v.f_bsize)
-			die("that does not fit on the disk (%s free)", mb((double)v.f_bavail * v.f_bsize));
+		row = spare_of(p);
+		if (row >= 0 && spare[row].note)
+			fprintf(stderr, DIM "  without %s; with it: vpkg install --all %s" OFF "\n", spare[row].note, k->attr);
+		if (!make_room(disk))
+			die("%s does not fit on the disk: %s are free. Remove something, or make the disk larger in Settings, Machine", k->attr, mb(room()));
+		unsure(l, n);
 		all_file = load;
 		all_got = 0;
 		/* what others need comes first, so that an interruption leaves nothing broken */
@@ -1332,6 +1738,7 @@ again:
 			}
 		}
 		fprintf(stderr, "\r\033[K");
+		sure();
 	}
 	free(l);
 	if (root) {
@@ -1339,7 +1746,7 @@ again:
 		f = fopen(b, "w");
 		if (!f)
 			die("%s: %s", b, strerror(errno));
-		fprintf(f, "%s\n%s\n", p->hash, k->version);
+		fprintf(f, "%s\n%s\n%s", p->hash, k->version, everything ? "all\n" : "");
 		fclose(f);
 	}
 	return p;
@@ -1368,6 +1775,32 @@ static void programs(struct path *p, char *out, size_t max)
 	if (more)
 		snprintf(out + n, max - n, " and %d more", more);
 }
+static int score(struct pkg *k, int argc, char **argv);
+static void unknown(char *name)			/* perhaps one of these? */
+{
+	struct pkg *best[4] = { 0 };
+	char b[512] = "";
+	int s[4] = { 0 };
+
+	for (size_t i = 0; i < n_pkgs; i++) {
+		struct pkg *k = &pkgs[i];
+		int v = strcasestr(k->attr, name) ? score(k, 1, &name) : 0;
+
+		for (int j = 0; j < 4 && v > 0; j++)
+			if (v > s[j]) {
+				struct pkg *t = best[j];
+				int u = s[j];
+
+				best[j] = k;
+				s[j] = v;
+				k = t;
+				v = u;
+			}
+	}
+	for (int j = 0; j < 4 && best[j]; j++)
+		snprintf(b + strlen(b), sizeof(b) - strlen(b), "%s%s", j ? ", " : "; similar names: ", best[j]->attr);
+	die("there is no package called %s%s. Look for one with: vpkg search WORD", name, b);
+}
 static int cmd_install(int argc, char **argv)
 {
 	struct pkg **k = calloc(argc, sizeof(*k));
@@ -1381,7 +1814,7 @@ static int cmd_install(int argc, char **argv)
 	for (int i = 0; i < argc; i++) {
 		k[i] = find(argv[i]);
 		if (!k[i])
-			die("there is no package called %s; try: vpkg search %s", argv[i], argv[i]);
+			unknown(argv[i]);
 	}
 	for (int i = 0; i < argc; i++) {
 		p = install(k[i], true);
@@ -1402,6 +1835,8 @@ static int cmd_size(int argc, char **argv)
 	int n = 0, todo = 0;
 	struct pkg *k;
 
+	if (!geteuid())
+		mkdirs(DB "/info");		/* the descriptions are good for installing it, too */
 	load_index();
 	k = argc ? find(argv[0]) : NULL;
 	if (!k)
@@ -1409,32 +1844,68 @@ static int cmd_size(int argc, char **argv)
 	p = choose(k);
 	if (!p)
 		die("%s is not available for x86_64", k->attr);
-	l = calloc(count_paths() + 1, sizeof(*l));
+	l = calloc(MOST_PATHS, sizeof(*l));
 	collect(p, l, &n);
 	for (int i = 0; i < n; i++)
 		if (!l[i]->here) {
-			disk += l[i]->nar;
+			disk += on_disk(l[i]);
 			load += l[i]->file;
 			todo++;
 		}
 	printf("%.0f %.0f %d\n", load, disk, todo);
 	return 0;
 }
-/* what is installed: name, version, programs */
+/* What is installed: name, version, programs, bytes on the disk, bytes that nothing else needs, entries of the menu.  And in the last line, all together. */
 static int cmd_installed(void)
 {
 	char b[4096];
-	int n;
+	int n, m;
+	double size, own, all = 0;
+	struct dirent *e;
 	struct root *r = roots(&n);
+	struct path **l = calloc(MOST_PATHS, sizeof(*l));
+	DIR *d;
 
-	for (int i = 0; i < n; i++) {
-		struct path *p = path_of(r[i].hash);
+	for (int pass = 0; pass < 2; pass++)		/* first count for how many each part is */
+		for (int i = 0; i < n; i++) {
+			struct path *p = path_of(r[i].hash);
 
-		if (!from_db(p))
-			continue;
-		programs(p, b, sizeof(b));
-		printf("%s\t%s\t%s\n", r[i].name, p->name + HASH + 1, b);
-	}
+			everything = r[i].all;
+			for (bool more = true; more;) {
+				more = false;
+				for (m = 0, collect(p, l, &m); m--;)
+					if (!l[m]->state && !l[m]->started) {
+						more |= from_db(l[m]);
+						l[m]->started = true;
+					}
+			}
+			if (!p->here)
+				continue;
+			size = own = 0;
+			for (m = 0, collect(p, l, &m); m--;) {
+				if (!l[m]->here)
+					continue;
+				if (!pass) {
+					all += l[m]->users++ ? 0 : on_disk(l[m]);
+					continue;
+				}
+				size += on_disk(l[m]);
+				own += l[m]->users == 1 ? on_disk(l[m]) : 0;
+			}
+			if (!pass)
+				continue;
+			programs(p, b, sizeof(b));
+			printf("%s\t%s\t%s\t%.0f\t%.0f\t", r[i].name, p->name + HASH + 1, b, size, own);
+			snprintf(b, sizeof(b), STORE "/%s/share/applications", p->name);
+			d = opendir(b);
+			while (d && (e = readdir(d)))
+				if (e->d_name[0] != '.')
+					printf("%s ", e->d_name);
+			if (d)
+				closedir(d);
+			printf("\n");
+		}
+	printf("\t\t\t%.0f\n", all);
 	return 0;
 }
 static int cmd_run(int argc, char **argv)
@@ -1449,7 +1920,7 @@ static int cmd_run(int argc, char **argv)
 	load_index();
 	k = find(argv[0]);
 	if (!k)
-		die("there is no package called %s", argv[0]);
+		unknown(argv[0]);
 	p = install(k, false);
 	snprintf(b, sizeof(b), STORE "/%s/bin/%s", p->name, *k->prog ? k->prog : k->attr);
 	execv(b, argv);
@@ -1458,59 +1929,56 @@ static int cmd_run(int argc, char **argv)
 }
 static void sweep(void)				/* what nobody needs any more */
 {
-	int n, m = 0, gone = 0;
+	int n, m, gone = 0;
 	struct root *r = roots(&n);
-	struct path **l;
+	double had = room();
+	struct path **l = calloc(MOST_PATHS, sizeof(*l));
 	struct dirent *e;
-	double size = 0;
 	char b[512];
 	DIR *d;
 
 	for (int i = 0; i < n; i++) {
-		struct path *p = path_of(r[i].hash);
+		everything = r[i].all;
+		do {		/* what is learnt here is on the disk, unless a description was damaged: then it comes once more */
+			struct path *p = path_of(r[i].hash);
 
-		if (!p->state)
-			from_db(p);
-	}
-	for (bool more = true; more;) {
-		more = false;
-		for (struct path *p = paths; p; p = p->next)
-			for (int i = 0; i < p->refs; i++) {
-				struct path *q = path_of(p->ref[i]);
-
-				if (!q->state && from_db(q))
-					more = true;
+			for (m = 0, gone = 0, collect(p, l, &m); m--;) {
+				gone += !l[m]->state;
+				ask(l[m]);
+				l[m]->keep = true;
 			}
+			if (wanted && !by_page())
+				by_curl();
+		} while (gone);
 	}
-	l = calloc(count_paths() + 1, sizeof(*l));
-	for (int i = 0; i < n; i++)
-		collect(path_of(r[i].hash), l, &m);
+	for (struct path *p = paths; p; p = p->next)
+		if (p->keep && p->state != 2)
+			die("nothing was removed: it is not known what %s needs", p->hash);
 	d = opendir(STORE);
 	while (d && (e = readdir(d))) {
-		bool keep = false;
-
 		if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
 			continue;
-		for (int i = 0; i < m && !keep; i++)
-			keep = !strncmp(l[i]->hash, e->d_name, HASH);
-		if (keep)
+		if (plain(e->d_name) && path_of(e->d_name)->keep)
 			continue;
-		if (plain(e->d_name)) {
-			struct path *p = path_of(e->d_name);
-
-			if (p->state || from_db(p))
-				size += p->nar;
-			snprintf(b, sizeof(b), DB "/info/%.32s", e->d_name);
-			unlink(b);
-		}
 		snprintf(b, sizeof(b), STORE "/%s", e->d_name);
 		remove_tree(b);
 		gone++;
 	}
 	if (d)
 		closedir(d);
-	if (gone)
-		printf("%d part%s removed, %s freed\n", gone, gone == 1 ? "" : "s", mb(size));
+	d = opendir(DB "/info");
+	while (d && (e = readdir(d)))
+		if (e->d_name[0] != '.' && (strlen(e->d_name) != HASH || !path_of(e->d_name)->keep)) {
+			snprintf(b, sizeof(b), DB "/info/%s", e->d_name);
+			unlink(b);
+		}
+	if (d)
+		closedir(d);
+	if (gone) {
+		sure();			/* and then it is known how much room that made */
+		had = room() - had;
+		printf("%d part%s removed, %s freed\n", gone, gone == 1 ? "" : "s", mb(had > 0 ? had : 0));
+	}
 }
 static int cmd_remove(int argc, char **argv)
 {
@@ -1536,7 +2004,7 @@ static int cmd_list(void)
 	for (int i = 0; i < n; i++) {
 		struct path *p = path_of(r[i].hash);
 
-		if (from_db(p))
+		if (from_db(p) && p->here)
 			printf(AMBER "%-24s" OFF " %s\n", r[i].name, p->name + HASH + 1);
 	}
 	return 0;
@@ -1635,6 +2103,11 @@ int main(int argc, char **argv)
 	umask(022);
 	argc -= 2;
 	argv += 2;
+	if (argc > 0 && !strcmp(argv[0], "--all")) {
+		everything = true;
+		argc--;
+		argv++;
+	}
 	if (!strcmp(c, "install") || !strcmp(c, "add") || !strcmp(c, "i")) return cmd_install(argc, argv);
 	if (!strcmp(c, "remove") || !strcmp(c, "del") || !strcmp(c, "rm")) return cmd_remove(argc, argv);
 	if (!strcmp(c, "search") || !strcmp(c, "s")) return cmd_search(argc, argv);
@@ -1646,9 +2119,10 @@ int main(int argc, char **argv)
 	if (!strcmp(c, "clean")) { prepare(); sweep(); return 0; }
 	printf(AMBER "vpkg" OFF " installs programs from the binary cache of Nixpkgs.\n\n"
 	       "  vpkg search WORD...   look for software\n"
-	       "  vpkg install NAME...  install it\n"
+	       "  vpkg install NAME...  install it, without parts that are of no use here; --all NAME... with them\n"
 	       "  vpkg run NAME [ARG]   use it once\n"
 	       "  vpkg remove NAME...   uninstall it\n"
-	       "  vpkg list, info NAME, clean\n");
+	       "  vpkg list, info NAME  what is installed, and what it is\n"
+	       "  vpkg clean            remove what `run` and interrupted installations left\n");
 	return *c ? 2 : 0;
 }
