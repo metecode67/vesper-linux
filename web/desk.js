@@ -2,7 +2,7 @@
 const app = $('#app');
 document.documentElement.dataset.look = cfg.theme;
 app.replaceChildren(
-  el('div', { id: 'space', tabIndex: -1 }, el('div', { id: 'wall' }), el('div', { id: 'icons' }), el('div', { id: 'windows' }), el('div', { id: 'free' }), el('div', { id: 'snap', hidden: true }), el('div', { id: 'toasts', 'aria-live': 'polite' })),
+  el('div', { id: 'space', tabIndex: -1 }, el('div', { id: 'wall', 'aria-hidden': 'true' }), el('div', { id: 'icons' }), el('div', { id: 'windows' }), el('div', { id: 'free' }), el('div', { id: 'snap', hidden: true }), el('div', { id: 'toasts', 'aria-live': 'polite' })),
   el('nav', { id: 'panel', 'aria-label': 'Panel' },
     el('button', { id: 'start', class: 'pb', title: 'Programs', 'aria-expanded': 'false', onclick: () => startMenu(), html: LOGO }), el('div', { id: 'launch' }), el('div', { id: 'pager' }),
     el('div', { id: 'tasks', role: 'toolbar', 'aria-label': 'Windows' }), el('div', { id: 'tray' })),
@@ -43,6 +43,8 @@ const cover = (title, text, actions, pre) => {
   c.hidden = !title; if (!title && was) { veiled(); Win.refocus(); }
   if (title) { c.replaceChildren(el('div', { class: 'card', tabIndex: -1 }, el('h1', {}, title), el('p', { id: 'covertext' }, text), pre ? el('pre', {}, pre) : null, el('div', { class: 'btns' }, actions.map(([n, f, main]) => el('button', { class: 'btn' + (main ? ' main' : ''), onclick: f }, n))))); c.setAttribute('aria-label', title); c.setAttribute('aria-describedby', 'covertext'); veiled(); ($('.main', c) || $('.btn', c) || c.firstChild).focus(); }
 };
+// without a window in front the keyboard is for the icons
+const toIcons = () => { const d = $('#icons'); (d.tabIndex >= 0 ? d : space).focus({ preventScroll: true }); };
 // what is behind such a notice cannot be reached with the keyboard either
 const veiled = () => { const on = !$('#cover').hidden; for (const x of [space, $('#panel')]) x.inert = on; };
 new MutationObserver(veiled).observe($('#cover'), { attributeFilter: ['hidden'] });
@@ -62,7 +64,7 @@ class Win {
   constructor(o) {
     Object.assign(this, { x: null, y: null, w: 720, h: 460, min: [220, 120], max: [0, 0], title: '', icon: tile('window'), bare: false, quiet: false, resizable: true, state: 'normal', minimized: false }, o);
     this.desk = this.parent ? this.parent.desk : Win.desk; this.name = el('span', { class: 'name' });
-    this.bar = el('header', { class: 'bar' }, this.pic = el('span', { class: 'pic', html: this.icon }), this.name,
+    this.bar = el('header', { class: 'bar', role: 'none' }, this.pic = el('span', { class: 'pic', html: this.icon }), this.name,
       this.btn('min', 'Minimize', () => this.minimize(true)), this.btn('max', 'Maximize', () => this.maximize(this.state !== 'max')), this.btn('x', 'Close', () => this.close()));
     this.body = el('div', { class: 'body' });
     this.root = el('section', { class: 'win ' + (o.class || ''), role: 'dialog', 'aria-modal': this.modal ? 'true' : undefined, tabIndex: -1 }, this.bar, this.body, ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'].map(d => el('div', { class: 'grip ' + d, onpointerdown: e => this.dragSize(e, d) })));
@@ -154,12 +156,12 @@ class Win {
     if (this.onfocus) this.onfocus(); else if (!this.root.contains(document.activeElement)) { const f = this.last && this.last.isConnected ? this.last : $('[autofocus], [aria-current=page]', this.body) || !coarse.matches && $('input, textarea, select', this.body) || $('button:not(.wb)', this.body); (f || this.root).focus({ preventScroll: true }); }
   }
   // the keyboard goes back to where it was in the window in front
-  static refocus() { const w = Win.active; if (!w) space.focus({ preventScroll: true }); else if (w.onfocus) { w.onfocus(); if (!w.root.contains(document.activeElement) && document.activeElement === document.body) w.root.focus({ preventScroll: true }); } else (w.last && w.last.isConnected ? w.last : w.root).focus({ preventScroll: true }); }
+  static refocus() { const w = Win.active; if (!w) toIcons(); else if (w.onfocus) { w.onfocus(); if (!w.root.contains(document.activeElement) && document.activeElement === document.body) w.root.focus({ preventScroll: true }); } else (w.last && w.last.isConnected ? w.last : w.root).focus({ preventScroll: true }); }
   static none() { const w = Win.active; if (!w) return; Win.active = null; w.root.classList.remove('active'); w.task.classList.remove('on'); w.task.setAttribute('aria-pressed', false); if (w.onblur) w.onblur(); }
   static next(but) {
     let best = null;
     for (const w of Win.all) if (w !== but && !w.minimized && w.desk === Win.desk && w.root.isConnected && !w.quiet && (!best || +w.root.style.zIndex > +best.root.style.zIndex)) best = w;
-    if (best) best.focus(); else { Win.none(); space.focus({ preventScroll: true }); }
+    if (best) best.focus(); else { Win.none(); toIcons(); }
   }
   minimize(on) {
     if (on === this.minimized) return;
@@ -193,18 +195,18 @@ class Win {
     if (this.ondestroy) this.ondestroy(); drawPager();
     if (Win.active === this) { Win.active = null; if (this.parent && !this.parent.gone) this.parent.focus(); else Win.next(this); }
   }
-  menu(x, y) {
-    const room = this.resizable && !small();
+  menu(x, y, keys) {      // keys: it was asked for with the keyboard
+    const room = this.resizable && !small(), here = keys && this.state === 'normal';
     popup([
       this.minimized ? { label: 'Restore', run: () => this.focus() } : { label: 'Minimize', run: () => this.minimize(true) },
       room && { label: this.state === 'max' ? 'Restore size' : 'Maximize', run: () => { this.focus(); this.maximize(this.state !== 'max'); } },
       room && { label: 'Left half', run: () => { this.focus(); this.setState('left'); } }, room && { label: 'Right half', run: () => { this.focus(); this.setState('right'); } },
-      this.state === 'normal' && !coarse.matches && { label: 'Move with the keyboard', run: () => this.byKeys(false) }, this.state === 'normal' && !coarse.matches && this.resizable && { label: 'Size with the keyboard', run: () => this.byKeys(true) },
+      here && { label: 'Move with the keyboard', run: () => this.byKeys(false) }, here && this.resizable && { label: 'Size with the keyboard', run: () => this.byKeys(true) },
       { label: 'Full screen', run: () => { this.focus(); this.fullscreen(this.state !== 'full'); } },
       { label: `To workspace ${2 - this.desk}`, run: () => this.send(1 - this.desk) }, { label: 'On top', check: !!this.above, run: () => { this.above = !this.above; this.focus(); } },
       ...(this.more ? ['-', ...this.more()] : []), '-', { label: 'Close', icon: 'x', run: () => this.close() }], x, y, 0, { name: `Window ${this.title}` });
   }
-  menuHere() { const r = this.root.getBoundingClientRect(); this.menu(Math.max(0, r.left) + 4, Math.max(0, r.top) + this.frame + 2); }
+  menuHere() { const r = this.root.getBoundingClientRect(); this.menu(Math.max(0, r.left) + 4, Math.max(0, r.top) + this.frame + 2, true); }
   // arrow keys move or size it (one pixel with Shift), Enter ends that, Esc takes it back
   byKeys(sizes) {
     this.focus(); const was = [this.x, this.y, this.w, this.h], t = toast(sizes ? 'Arrow keys change the size of the window. Enter keeps it, Esc takes it back.' : 'Arrow keys move the window. Enter leaves it there, Esc takes it back.'); t.classList.add('stay'); this.root.focus({ preventScroll: true }); this.root.classList.add('moving');
