@@ -1,6 +1,6 @@
 // Terminals: xterm.js in windows with tabs, each terminal on a console of the machine of its own (/dev/hvc0 and up).
 // The shell tells where it is and what it runs with OSC 7 and OSC 133 (distro/files/root/.bashrc).
-const CONSOLES = 8, terms = new Map();             // port -> { port, name, term, fit, view, host: its window, or null while it has none, win, cwd, run, last }
+const CONSOLES = 8, terms = new Map();             // port -> { port, name, term, fit, view, host: its window, or null while it has none, win: that, if it is the tab in front, cwd, run, last }
 const DARK = '1b212a e07a78 8fc38b f4b266 7aa5dc c792c4 6cb5a5 cfd5dd 657081 f09c98 aadba4 fbd08f a0c3f0 dfb1dc 93d4c5 f4f6f9', LIGHT = '2b3036 b3373b 3f7d3a 9a6700 2a62b0 8a3f88 22766a 8b9199 6b737c cb474b 4c9246 b07800 3b78cc a5539f 2c8f80 565e67';
 // name, background, text, cursor, selection, the sixteen colours, the least contrast that text gets
 const SCHEMES = {
@@ -102,7 +102,7 @@ const homely = p => p === HOME ? '~' : p.startsWith(HOME + '/') ? '~' + p.slice(
 // opts: icon and of (its name) of a program; into: a window that gets a tab; font, cwd; saved: from termStates()
 function makeTerm(port, name, opts = {}) {
   const view = el('div', { class: 'term' }), w = opts.into || new TermWin(name, opts);
-  const t = { port, name, view, icon: opts.icon || tile('terminal', 'ink'), o: opts.icon ? opts.of : undefined, title: '', cwd: opts.cwd || '', prompts: [], run: null, last: null, get win() { return this.host && this.host.win; },
+  const t = { port, name, view, icon: opts.icon || tile('terminal', 'ink'), o: opts.icon ? opts.of : undefined, title: '', cwd: opts.cwd || '', prompts: [], run: null, last: null, get win() { return this.host && this.host.at === this ? this.host.win : null; },
     // what its tab and window are called: as the program says, or what runs, or where
     get called() { return this.title || this.run && this.run.shown && this.run.cmd || (this.name !== 'Terminal' ? this.name : !this.cwd || this.cwd === HOME ? 'Terminal' : homely(this.cwd)); },
     name1() { const s = this.called; if (!this.host) return; this.label.textContent = this.tab.title = s; if (this.host.at === this && this.host.win.title !== s) this.host.win.setTitle(s); },
@@ -126,6 +126,7 @@ function makeTerm(port, name, opts = {}) {
   term.parser.registerOscHandler(7, s => { const m = /^file:\/\/[^/]*(\/[^]*)$/.exec(s); if (m) { try { t.cwd = decodeURIComponent(m[1]); } catch { t.cwd = m[1]; } t.name1(); } return true; });
   // a program copies something.  None may read what was copied elsewhere
   term.parser.registerOscHandler(52, s => { const d = s.slice(s.indexOf(';') + 1); if (d && d !== '?' && d.length < 4e6) try { const x = dec.decode(fromBase64(d)); if (x) copied(x); } catch {} return true; });
+  if (!port) term.parser.registerOscHandler(777, s => { if (s === 'ended') { t.run = t.last = null; t.title = ''; if (t.host) t.host.drop(t); } return true; });       // distro/src/vesper.c, shell_left()
   term.parser.registerOscHandler(133, s => { shellSays(t, s); return true; });
   term.attachCustomKeyEventHandler(e => termKey(t, e));
   term.attachCustomWheelEventHandler(e => { if (!e.ctrlKey) return true; e.preventDefault(); t.wheel = (t.wheel || 0) + (e.deltaMode ? 40 : 1) * e.deltaY; if (Math.abs(t.wheel) >= 40) { t.host.zoom(t.wheel < 0 ? 1 : -1); t.wheel = 0; } return false; });
