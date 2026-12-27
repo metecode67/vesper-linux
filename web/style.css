@@ -1,13 +1,13 @@
 :root {
-  --ink: #e6e4e1; --deep: #fff; --win: #edebe9; --head: #d3d0cc; --headon: linear-gradient(#7fa3cc, #5c86b8); --headtext: #fff; --edge: #b4afa8; --text: #1c1c1c; --dim: #5d5a56; --field: #fff; --hover: #0000000f; --press: #0000001f;
-  --amber: #3f6ea5; --onamber: #fff; --rose: #b1343c; --sea: #2f7d6d; --sel: #86abd980; --selline: #5b87bb; --shade: #00000059; --glass: #f7f6f5; --panel: linear-gradient(#f6f5f4, #d9d6d2); --raise: linear-gradient(#fdfdfc, #e4e1dd);
+  --ink: #e6e4e1; --deep: #fff; --win: #edebe9; --head: #d3d0cc; --headon: linear-gradient(#5a82b0, #42679a); --headtext: #fff; --edge: #b4afa8; --text: #1c1c1c; --dim: #595651; --field: #fff; --hover: #0000000f; --press: #0000001f;
+  --amber: #3b6a9f; --onamber: #fff; --rose: #b1343c; --sea: #2a7466; --line: #85807a; --sel: #86abd980; --selline: #5b87bb; --shade: #00000059; --glass: #f7f6f5; --panel: linear-gradient(#f6f5f4, #d9d6d2); --raise: linear-gradient(#fdfdfc, #e4e1dd);
   --ui: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
   --mono: ui-monospace, "JetBrains Mono", "Cascadia Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
   color-scheme: light;
 }
 :root[data-look=dark] {
-  --ink: #2a2c2f; --deep: #1d1f21; --win: #323437; --head: #3a3d41; --headon: linear-gradient(#4b6d93, #385878); --edge: #17181a; --text: #e6e6e4; --dim: #a5a7a9; --field: #1d1f21; --hover: #ffffff12; --press: #ffffff22;
-  --amber: #7ba7d9; --onamber: #10202f; --rose: #e07a80; --sea: #6cb5a5; --sel: #4b6d9399; --selline: #6f9bd0; --shade: #000a; --glass: #323437; --panel: linear-gradient(#45484c, #2c2e31); --raise: linear-gradient(#484b4f, #383a3e); color-scheme: dark;
+  --ink: #2a2c2f; --deep: #1d1f21; --win: #323437; --head: #3a3d41; --headon: linear-gradient(#4b6d93, #385878); --edge: #17181a; --text: #e6e6e4; --dim: #b0b2b4; --field: #1d1f21; --hover: #ffffff12; --press: #ffffff22;
+  --amber: #7ba7d9; --onamber: #10202f; --rose: #e6898e; --sea: #6cb5a5; --line: #85888c; --sel: #4b6d9380; --selline: #6f9bd0; --shade: #000a; --glass: #323437; --panel: linear-gradient(#45484c, #2c2e31); --raise: linear-gradient(#484b4f, #383a3e); color-scheme: dark;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: #23456e; color: var(--text); font: 13px/1.4 var(--ui); overflow: hidden; overscroll-behavior: none; }
@@ -112,7 +112,7 @@ kbd { font: 11.5px var(--ui); color: var(--dim); }
 .btns { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; } .btns.end { justify-content: flex-end; margin: 14px 0 0; }
 label.row { display: grid; gap: 4px; margin: 0 0 13px; } label.row small, .note { color: var(--dim); font-size: 12.5px; } .note { margin: 0 0 13px; user-select: text; -webkit-user-select: text; }
 label.check { display: flex; gap: 9px; align-items: flex-start; margin: 0 0 12px; } input[type=checkbox] { accent-color: var(--amber); margin-top: 3px; }
-input[type=text], input[type=search], input[type=number], select { background: var(--field); border: 1px solid var(--edge); border-radius: 3px; padding: 5px 9px; width: 100%; min-width: 0; }
+input[type=text], input[type=search], input[type=number], select { background: var(--field); border: 1px solid var(--line); border-radius: 3px; padding: 5px 9px; width: 100%; min-width: 0; }
 input:focus, select:focus, textarea:focus { border-color: var(--amber); outline: none; }
 code { font: 12.5px var(--mono); color: var(--amber); }
 .dialog > .body { overflow: visible; }
@@ -127,7 +127,9 @@ code { font: 12.5px var(--mono); color: var(--amber); }
 #drop { position: fixed; inset: 8px; z-index: 80; display: grid; place-items: center; background: #0c0f14c0; border: 2px dashed #f4b266; border-radius: 3px; font-size: 18px; color: #fff; pointer-events: none; }
 
 /* terminal, screen */
-.term { flex: 1; min-height: 0; padding: 6px 2px 4px 9px; background: #0c0f14; } .term .xterm { height: 100%; } .term .xterm-viewport { scrollbar-color: #2c3440 transparent; }
+.termbox, .terms { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; position: relative; } .term { flex: 1; min-height: 0; padding: 6px 2px 4px 9px; background: var(--term, #0c0f14); } .term .xterm { height: 100%; } .term .xterm-viewport { background-color: transparent !important; }
+.termbox .webtab.news span::before { content: '•'; color: var(--amber); padding-right: 4px; } .termbox .webtabs { padding-bottom: 0; background: var(--win); }
+.termfind { position: absolute; top: 6px; right: 14px; z-index: 5; display: flex; align-items: center; gap: 2px; max-width: calc(100% - 20px); padding: 4px 4px 4px 6px; background: var(--win); border: 1px solid var(--edge); border-radius: 3px; box-shadow: 0 6px 20px var(--shade); } .termfind input { width: 180px; } .termfind output { min-width: 66px; text-align: center; color: var(--dim); font-size: 12.5px; white-space: nowrap; } .termfind .fb { width: 26px; height: 26px; } .termfind .fb svg { width: 14px; height: 14px; }
 .screen { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #000; } .screen .box { flex: 1; min-height: 0; position: relative; overflow: hidden; }
 .screen canvas { outline: none; position: absolute; inset: 0; margin: auto; width: 100%; height: 100%; object-fit: contain; display: block; } .screen canvas.crisp { image-rendering: pixelated; }
 .screen .hint { height: 30px; flex: none; display: flex; gap: 12px; align-items: center; padding: 0 10px; background: var(--head); color: var(--dim); font-size: 12px; } .hint button { background: none; border: 1px solid var(--edge); border-radius: 3px; padding: 1px 9px; color: var(--text); } .win.full .hint { display: none; }

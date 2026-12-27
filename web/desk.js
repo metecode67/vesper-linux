@@ -6,13 +6,14 @@ app.replaceChildren(
   el('nav', { id: 'panel', 'aria-label': 'Panel' },
     el('button', { id: 'start', class: 'pb', title: 'Programs', 'aria-expanded': 'false', onclick: () => startMenu(), html: LOGO }), el('div', { id: 'launch' }), el('div', { id: 'pager' }),
     el('div', { id: 'tasks', role: 'toolbar', 'aria-label': 'Windows' }), el('div', { id: 'tray' })),
-  el('div', { id: 'layer' }), el('div', { id: 'cover', hidden: true }), el('div', { id: 'drop', hidden: true }, 'Drop files to put them into the machine'));
+  el('div', { id: 'layer' }), el('div', { id: 'cover', hidden: true, role: 'dialog', 'aria-modal': 'true' }), el('div', { id: 'drop', hidden: true }, 'Drop files to put them into the machine'));
 const space = $('#space');
 const area = () => ({ w: space.clientWidth, h: space.clientHeight });
-const small = () => space.clientWidth < 700;
+// A finger is the main pointer: everything that is pressed gets larger (web/touch.css).  On a small screen each window fills it.
+const coarse = matchMedia('(pointer: coarse)'), small = () => space.clientWidth < 700 || coarse.matches && space.clientHeight < 440;
 
 const toast = (msg, bad) => {
-  const t = el('div', { class: 'toast' + (bad ? ' bad' : ''), role: 'status' });
+  const t = el('div', { class: 'toast' + (bad ? ' bad' : ''), role: bad ? 'alert' : 'none' });
   t.append(...[].concat(msg)); $('#toasts').append(t);
   const n = $('#toasts').childElementCount; if (n > 4) $('#toasts').firstElementChild.remove();
   setTimeout(() => t.classList.contains('stay') || t.remove(), bad ? 9000 : 5000);
@@ -25,7 +26,7 @@ function notified([id, program, title, text, urgency, ms, image, ...acts]) {
   const away = say => { if (!notes.delete(id)) return; clearTimeout(n.timer); n.root.remove(); if (say) ctl('N', id); }, keys = []; for (let i = 0; i + 1 < acts.length; i += 2) keys.push([acts[i], acts[i + 1]]);
   const press = k => { ctl('N', `${id} ${k}`); away(true); }, main = keys.find(k => k[0] === 'default'), pic = el('span', { class: 'spic' }), plain = s => s.replace(/<br\s*\/?>/gi, '\n').replace(/<\/?[a-z][^>]*>/gi, '').replace(/&(lt|gt|amp|quot|apos);/g, (_, e) => ({ lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" })[e]);
   pic.innerHTML = iconOf(program) || tile('bell', 'amber'); if (image) fs.call('icon', image.replace(/^file:\/\//, '')).then(r => { const svg = r.data[0] === 60; pic.innerHTML = `<img alt="" src="data:image/${svg ? 'svg+xml' : 'png'};base64,${base64(r.data)}">`; }, () => {});
-  const n = { root: el('div', { class: 'toast note' + (urgency === '2' ? ' bad' : ''), role: urgency === '2' ? 'alert' : 'status', onclick: e => { if (!e.target.closest('button')) { if (main) press('default'); else away(true); } } }, pic, el('div', {}, el('b', {}, plain(title)), text ? el('p', {}, plain(text)) : null, keys.some(k => k[0] !== 'default') ? el('div', { class: 'btns' }, keys.filter(k => k[0] !== 'default').map(([k, l]) => el('button', { class: 'btn', onclick: () => press(k) }, l))) : null), el('button', { class: 'wb x', title: 'Close', 'aria-label': 'Close', html: icon('x'), onclick: () => away(true) })) };
+  const n = { root: el('div', { class: 'toast note' + (urgency === '2' ? ' bad' : ''), role: urgency === '2' ? 'alert' : 'none', onclick: e => { if (!e.target.closest('button')) { if (main) press('default'); else away(true); } } }, pic, el('div', {}, el('b', {}, plain(title)), text ? el('p', {}, plain(text)) : null, keys.some(k => k[0] !== 'default') ? el('div', { class: 'btns' }, keys.filter(k => k[0] !== 'default').map(([k, l]) => el('button', { class: 'btn', onclick: () => press(k) }, l))) : null), el('button', { class: 'wb x', title: 'Close', 'aria-label': 'Close', html: icon('x'), onclick: () => away(true) })) };
   notes.set(id, n); $('#toasts').append(n.root); if (urgency !== '2' && ms !== '0') n.timer = setTimeout(() => away(true), +ms > 0 ? clamp(+ms, 1500, 60000) : 7000);
 }
 const slider = (label, min, max, step, value, show, set, note) => {
@@ -35,16 +36,19 @@ const slider = (label, min, max, step, value, show, set, note) => {
 // locks the sliders for memory and storage: the machine then takes what it needs
 const autoSwitch = (sliders, then) => {
   const lock = () => { for (const s of sliders) { s.classList.toggle('locked', automatic()); if (s.input) s.input.disabled = automatic(); } }; lock();
-  return el('label', { class: 'check auto' }, el('input', { type: 'checkbox', role: 'switch', checked: automatic(), onchange: e => { cfg.auto = e.target.checked; saveCfg(); lock(); if (then) then(); } }), el('span', {}, 'Memory and storage as needed', el('small', {}, `Starts with ${gb(STARTMB)} of memory and takes up to ${gb(MOSTMB)} when programs need it. The disk grows by itself, up to ${MAXDISK} GB if the browser allows it.`)));
+  return el('label', { class: 'check auto' }, el('input', { type: 'checkbox', role: 'switch', checked: automatic(), onchange: e => { cfg.auto = e.target.checked; saveCfg(); lock(); if (then) then(); } }), el('span', {}, 'Memory and storage as needed', el('small', {}, `Starts with ${gb(STARTMB)} of memory and takes up to ${gb(AUTOMB)} when programs need it. The disk grows by itself, up to ${MAXDISK} GB if the browser allows it.`)));
 };
 const cover = (title, text, actions, pre) => {
-  const c = $('#cover');
-  c.hidden = !title;
-  if (title) { c.replaceChildren(el('div', { class: 'card' }, el('h1', {}, title), el('p', {}, text), pre ? el('pre', {}, pre) : null, el('div', { class: 'btns' }, actions.map(([n, f, main]) => el('button', { class: 'btn' + (main ? ' main' : ''), onclick: f }, n))))); const b = $('.main', c); if (b) b.focus(); }
+  const c = $('#cover'), was = !c.hidden;
+  c.hidden = !title; if (!title && was) { veiled(); Win.refocus(); }
+  if (title) { c.replaceChildren(el('div', { class: 'card', tabIndex: -1 }, el('h1', {}, title), el('p', { id: 'covertext' }, text), pre ? el('pre', {}, pre) : null, el('div', { class: 'btns' }, actions.map(([n, f, main]) => el('button', { class: 'btn' + (main ? ' main' : ''), onclick: f }, n))))); c.setAttribute('aria-label', title); c.setAttribute('aria-describedby', 'covertext'); veiled(); ($('.main', c) || $('.btn', c) || c.firstChild).focus(); }
 };
+// what is behind such a notice cannot be reached with the keyboard either
+const veiled = () => { const on = !$('#cover').hidden; for (const x of [space, $('#panel')]) x.inert = on; };
+new MutationObserver(veiled).observe($('#cover'), { attributeFilter: ['hidden'] });
 
 // ------------------------------------------------------------- windows
-const TITLE = 24;
+let TITLE = coarse.matches ? 40 : 24;  // as in the style sheets
 class Win {
   static desk = 0;                     // the workspace that is shown
   static goto(n) {
@@ -61,7 +65,7 @@ class Win {
     this.bar = el('header', { class: 'bar' }, this.pic = el('span', { class: 'pic', html: this.icon }), this.name,
       this.btn('min', 'Minimize', () => this.minimize(true)), this.btn('max', 'Maximize', () => this.maximize(this.state !== 'max')), this.btn('x', 'Close', () => this.close()));
     this.body = el('div', { class: 'body' });
-    this.root = el('section', { class: 'win ' + (o.class || ''), role: 'dialog', tabIndex: -1 }, this.bar, this.body, ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'].map(d => el('div', { class: 'grip ' + d, onpointerdown: e => this.dragSize(e, d) })));
+    this.root = el('section', { class: 'win ' + (o.class || ''), role: 'dialog', 'aria-modal': this.modal ? 'true' : undefined, tabIndex: -1 }, this.bar, this.body, ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'].map(d => el('div', { class: 'grip ' + d, onpointerdown: e => this.dragSize(e, d) })));
     let last = null;
     this.bar.addEventListener('pointerdown', e => {
       if (e.button || e.target.closest('button')) return;
@@ -70,7 +74,8 @@ class Win {
     });
     this.bar.addEventListener('contextmenu', e => { e.preventDefault(); this.menu(e.clientX, e.clientY); });
     this.root.addEventListener('pointerdown', () => { if (Win.active !== this) this.focus(); }, true);
-    this.root.addEventListener('focusin', e => { if (e.target !== this.root) this.last = e.target; });
+    this.root.addEventListener('focusin', e => { if (e.target !== this.root) this.last = e.target; if (Win.active !== this && !this.minimized && this.root.parentNode === $('#windows')) this.focus(); });
+    this.root.addEventListener('keydown', e => goRound(e, this.root));
     if (this.content) this.body.append(this.content);
     this.task = el('button', { class: 'task', onclick: () => { if (Win.active === this && !this.minimized) this.minimize(true); else this.focus(); }, onauxclick: e => { if (e.button === 1) this.close(); }, oncontextmenu: e => { e.preventDefault(); this.menu(e.clientX, e.clientY); } });
     this.setTitle(this.title); this.setBare(this.bare); this.setResizable(this.resizable);
@@ -82,10 +87,29 @@ class Win {
   btn(kind, label, f) { return el('button', { class: 'wb ' + kind, title: label, 'aria-label': label, html: icon(kind), onclick: f }); }
   get frame() { return this.bare || this.state === 'full' ? 0 : TITLE; }
   show() {
-    this.place();
+    this.wish = [this.w, this.h]; this.place();
     $('#windows').append(this.root);
-    if (small() && this.resizable && !this.bare) { this.state = 'normal'; this.maximize(true); }
-    this.focus();
+    this.suit(); this.fresh = this.filled; this.focus();     // fresh: it never had a place of its own
+  }
+  // the desktop has another size.  On a small screen a window fills it, until there is room again
+  suit() {
+    const s = small() && this.resizable && (!this.bare || this.csd);
+    if (s && this.state !== 'max' && this.state !== 'full') { this.filled = true; this.setState('max'); }
+    else if (this.filled && !small()) {
+      this.filled = false;
+      if (this.state === 'max') { this.setState('normal'); if (this.fresh) { [this.w, this.h] = this.wish; this.x = null; this.place(); } } this.fresh = false;
+    }
+    if (this.state !== 'normal') this.fill(); else if (this.x !== null) this.fitIn();
+  }
+  fitIn() {
+    const { x, y, w, h } = this;
+    if (coarse.matches) {              // a finger cannot get at what hangs over the edge, least of all below the keyboard: all of it comes in, until there is room again
+      const a = area(), t = this.frame, o = this.was || [x, y, w, h]; if (!this.was) this.room = lastArea;
+      [this.x, this.y, this.w, this.h] = o; if (this.resizable) { this.w = Math.min(o[2], Math.max(this.min[0], a.w)); this.h = Math.min(o[3], Math.max(this.min[1], a.h - t)); }
+      this.x = clamp(o[0], 0, Math.max(0, a.w - this.w)); this.y = clamp(o[1], t, Math.max(t, a.h - this.h)); if (a.w >= this.room.w && a.h >= this.room.h) { [this.x, this.y, this.w, this.h] = o; this.keepIn(); }
+      this.was = o.every((v, i) => v === [this.x, this.y, this.w, this.h][i]) ? null : o;
+    } else this.keepIn();
+    if (x !== this.x || y !== this.y || w !== this.w || h !== this.h) this.apply();
   }
   place() {                            // where a new window goes
     const a = area(), p = this.parent;
@@ -112,7 +136,7 @@ class Win {
   setIcon(svg) { this.icon = svg; this.pic.innerHTML = svg; this.drawTask(); }
   setBare(b) { this.bare = b; this.root.classList.toggle('bare', b); }
   setResizable(r) { this.resizable = r; this.root.classList.toggle('fixed', !r); }
-  drawTask() { this.task.innerHTML = this.icon; this.task.append(el('span', {}, this.title || 'Window')); this.task.title = this.title; }
+  drawTask() { this.task.innerHTML = this.icon; this.task.setAttribute('aria-label', this.title || 'Window'); this.task.append(el('span', {}, this.title || 'Window')); this.task.title = this.title; }
   focus() {
     if (this.desk !== Win.desk) Win.goto(this.desk);
     if (this.minimized) { this.minimized = false; this.root.classList.remove('gone'); if (this.onshow) this.onshow(true); }
@@ -124,12 +148,14 @@ class Win {
     if (this.above) this.root.style.zIndex = ++Win.z + 100000;
     if (old === this) { if (this.onfocus) this.onfocus(); return; }
     Win.active = this;
-    if (old) { old.root.classList.remove('active'); old.task.classList.remove('on'); if (old.onblur) old.onblur(); }
-    this.root.classList.add('active'); this.task.classList.add('on'); this.task.classList.remove('news'); this.root.classList.remove('gone');
+    if (old) { old.root.classList.remove('active'); old.task.classList.remove('on'); old.task.setAttribute('aria-pressed', false); if (old.onblur) old.onblur(); }
+    this.root.classList.add('active'); this.task.classList.add('on'); this.task.setAttribute('aria-pressed', true); this.task.classList.remove('news'); this.root.classList.remove('gone');
     this.apply(true); this.task.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    if (this.onfocus) this.onfocus(); else if (!this.root.contains(document.activeElement)) { const f = this.last && this.last.isConnected ? this.last : $('[autofocus]', this.body) || $('input, textarea, select', this.body) || $('button:not(.wb)', this.body); (f || this.root).focus({ preventScroll: true }); }
+    if (this.onfocus) this.onfocus(); else if (!this.root.contains(document.activeElement)) { const f = this.last && this.last.isConnected ? this.last : $('[autofocus], [aria-current=page]', this.body) || !coarse.matches && $('input, textarea, select', this.body) || $('button:not(.wb)', this.body); (f || this.root).focus({ preventScroll: true }); }
   }
-  static none() { const w = Win.active; if (!w) return; Win.active = null; w.root.classList.remove('active'); w.task.classList.remove('on'); if (w.onblur) w.onblur(); }
+  // the keyboard goes back to where it was in the window in front
+  static refocus() { const w = Win.active; if (!w) space.focus({ preventScroll: true }); else if (w.onfocus) { w.onfocus(); if (!w.root.contains(document.activeElement) && document.activeElement === document.body) w.root.focus({ preventScroll: true }); } else (w.last && w.last.isConnected ? w.last : w.root).focus({ preventScroll: true }); }
+  static none() { const w = Win.active; if (!w) return; Win.active = null; w.root.classList.remove('active'); w.task.classList.remove('on'); w.task.setAttribute('aria-pressed', false); if (w.onblur) w.onblur(); }
   static next(but) {
     let best = null;
     for (const w of Win.all) if (w !== but && !w.minimized && w.desk === Win.desk && w.root.isConnected && !w.quiet && (!best || +w.root.style.zIndex > +best.root.style.zIndex)) best = w;
@@ -144,10 +170,10 @@ class Win {
   }
   setState(s, at) {                    // normal, max, full, left, right
     if (s === this.state) { this.fill(); return; }
-    if (this.state === 'normal') this.old = [this.x, this.y, this.w, this.h];
+    if (this.state === 'normal') { this.old = this.was || [this.x, this.y, this.w, this.h]; this.was = null; }
     if (s === 'full') this.before = this.state;
     this.state = s;
-    if (s === 'normal' && this.old) { [this.x, this.y, this.w, this.h] = this.old; if (at) { this.x = at.x - this.w * at.f; this.y = at.y; } this.keepIn(); }
+    if (s === 'normal' && this.old) { [this.x, this.y, this.w, this.h] = this.old; if (at) { this.x = at.x - this.w * at.f; this.y = at.y; } this.keepIn(); if (coarse.matches && !at) this.fitIn(); }
     $('.wb.max', this.bar).innerHTML = icon(s === 'normal' ? 'max' : 'unmax');
     this.fill();
   }
@@ -168,38 +194,53 @@ class Win {
     if (Win.active === this) { Win.active = null; if (this.parent && !this.parent.gone) this.parent.focus(); else Win.next(this); }
   }
   menu(x, y) {
+    const room = this.resizable && !small();
     popup([
       this.minimized ? { label: 'Restore', run: () => this.focus() } : { label: 'Minimize', run: () => this.minimize(true) },
-      this.resizable && { label: this.state === 'max' ? 'Restore size' : 'Maximize', run: () => { this.focus(); this.maximize(this.state !== 'max'); } },
-      this.resizable && { label: 'Left half', run: () => { this.focus(); this.setState('left'); } }, this.resizable && { label: 'Right half', run: () => { this.focus(); this.setState('right'); } },
+      room && { label: this.state === 'max' ? 'Restore size' : 'Maximize', run: () => { this.focus(); this.maximize(this.state !== 'max'); } },
+      room && { label: 'Left half', run: () => { this.focus(); this.setState('left'); } }, room && { label: 'Right half', run: () => { this.focus(); this.setState('right'); } },
+      this.state === 'normal' && !coarse.matches && { label: 'Move with the keyboard', run: () => this.byKeys(false) }, this.state === 'normal' && !coarse.matches && this.resizable && { label: 'Size with the keyboard', run: () => this.byKeys(true) },
       { label: 'Full screen', run: () => { this.focus(); this.fullscreen(this.state !== 'full'); } },
       { label: `To workspace ${2 - this.desk}`, run: () => this.send(1 - this.desk) }, { label: 'On top', check: !!this.above, run: () => { this.above = !this.above; this.focus(); } },
-      ...(this.more ? ['-', ...this.more()] : []), '-', { label: 'Close', icon: 'x', run: () => this.close() }], x, y);
+      ...(this.more ? ['-', ...this.more()] : []), '-', { label: 'Close', icon: 'x', run: () => this.close() }], x, y, 0, { name: `Window ${this.title}` });
+  }
+  menuHere() { const r = this.root.getBoundingClientRect(); this.menu(Math.max(0, r.left) + 4, Math.max(0, r.top) + this.frame + 2); }
+  // arrow keys move or size it (one pixel with Shift), Enter ends that, Esc takes it back
+  byKeys(sizes) {
+    this.focus(); const was = [this.x, this.y, this.w, this.h], t = toast(sizes ? 'Arrow keys change the size of the window. Enter keeps it, Esc takes it back.' : 'Arrow keys move the window. Enter leaves it there, Esc takes it back.'); t.classList.add('stay'); this.root.focus({ preventScroll: true }); this.root.classList.add('moving');
+    const end = () => { removeEventListener('keydown', on, true); this.root.removeEventListener('focusout', end); t.remove(); this.root.classList.remove('moving'); if (this.onsizing && sizes) this.onsizing(false, 'se'); }, on = e => {
+      const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key], step = e.shiftKey ? 1 : 20; if (/^(Shift|Control|Alt|Meta)/.test(e.key)) return; e.preventDefault(); e.stopImmediatePropagation();
+      if (d) { const n = sizes ? [this.x, this.y, Math.max(this.w + d[0] * step, this.min[0]), Math.max(this.h + d[1] * step, this.min[1])] : [this.x + d[0] * step, this.y + d[1] * step, this.w, this.h]; if (sizes && this.sizeTo) this.sizeTo({ x: n[0], y: n[1], w: n[2], h: n[3] }, 'se'); else { [this.x, this.y, this.w, this.h] = n; this.keepIn(); this.apply(); } }
+      else { if (e.key === 'Escape') { if (sizes && this.sizeTo) this.sizeTo({ x: was[0], y: was[1], w: was[2], h: was[3] }, 'se'); else { [this.x, this.y, this.w, this.h] = was; this.apply(); } } end(); Win.refocus(); }
+    };
+    if (this.onsizing && sizes) this.onsizing(true, 'se'); addEventListener('keydown', on, true); this.root.addEventListener('focusout', end);
   }
   // ---- moving and sizing with the pointer
   dragMove(e, at) {
     const sx = e.clientX, sy = e.clientY, ox = this.x, oy = this.y;
-    let moved = false, side = null;
+    let moved = false, side = null; const edge = e.pointerType === 'touch' ? 18 : 6;
     this.focus();
-    track(e, ev => {
+    // a finger that stays where it is asks for the menu, as the right button does
+    const long = e.pointerType === 'touch' && setTimeout(() => { if (moved) return; stop(); if (navigator.vibrate) navigator.vibrate(15); this.menu(sx, sy); }, 500);
+    const stop = track(e, ev => {
       const dx = ev.clientX - sx, dy = ev.clientY - sy;
       if (!moved && Math.hypot(dx, dy) < 5) return;
       const r = space.getBoundingClientRect(), px = ev.clientX - r.left, py = ev.clientY - r.top, a = area();
       if (!moved) {
-        moved = true; this.root.classList.add('moving');
+        moved = true; this.was = null; this.root.classList.add('moving');
         if (this.state !== 'normal') { if (small()) return; this.setState('normal', { x: px, y: py + (at ? 0 : TITLE / 2), f: clamp((sx - r.left - ox) / this.w, .1, .9) }); this.grab = [px - this.x, py - this.y]; } else this.grab = [sx - r.left - ox, sy - r.top - oy];
       }
       if (this.state !== 'normal') return;
       this.x = px - this.grab[0]; this.y = py - this.grab[1]; this.keepIn(); this.apply();
-      side = !this.resizable ? null : py < 6 ? 'max' : px < 6 ? 'left' : px > a.w - 6 ? 'right' : null;
+      side = !this.resizable ? null : py < edge ? 'max' : px < edge ? 'left' : px > a.w - edge ? 'right' : null;
       const s = $('#snap'); s.hidden = !side;
       if (side) s.style.cssText = side === 'max' ? 'inset:6px' : side === 'left' ? 'inset:6px 50% 6px 6px' : 'inset:6px 6px 6px 50%';
-    }, () => { this.root.classList.remove('moving'); $('#snap').hidden = true; if (side) this.setState(side); });
+    }, () => { clearTimeout(long); this.root.classList.remove('moving'); $('#snap').hidden = true; if (side) this.setState(side); });
   }
   dragSize(e, d) {
     if (!this.resizable || this.state === 'max' || this.state === 'full' || e.button > 0) return;
     const sx = e.clientX, sy = e.clientY, o = { x: this.x, y: this.y, w: this.w, h: this.h }, a = area();
-    this.focus(); if (this.state !== 'normal') this.state = 'normal';
+    this.focus(); this.was = null; if (this.state !== 'normal') this.state = 'normal';
     const lim = (v, i) => { v = Math.max(v, this.min[i] || 40); return this.max[i] ? Math.min(v, Math.max(this.max[i], this.min[i])) : v; };
     if (this.onsizing) this.onsizing(true, d);
     track(e, ev => {
@@ -211,50 +252,71 @@ class Win {
     }, () => { if (this.onsizing) this.onsizing(false, d); }, d + '-resize');
   }
 }
-// follow the pointer until it is let go; the veil keeps frames and other windows from taking the events
+// follow the pointer until it is let go; the veil keeps frames and other windows from taking the events.  -> a function that lets go of it
 function track(e, move, end, cursor = '') {
   const veil = el('div', { class: 'veil' }), id = e.pointerId; veil.style.cursor = cursor;
   document.body.append(veil); if (e.preventDefault) e.preventDefault();
   const on = ev => { if (ev.pointerId === id) move(ev); }, off = ev => { if (ev.pointerId !== undefined && ev.pointerId !== id) return; removeEventListener('pointermove', on, true); removeEventListener('pointerup', off, true); removeEventListener('pointercancel', off, true); veil.remove(); end(ev); };
   addEventListener('pointermove', on, true); addEventListener('pointerup', off, true); addEventListener('pointercancel', off, true);
+  return () => off({});
+}
+// Tab goes round in the window or menu it is in, instead of into one behind it.  Ctrl+Alt+Tab and Ctrl+Alt+P lead out
+function goRound(e, root) {
+  if (e.key !== 'Tab' || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
+  const at = document.activeElement, l = [...root.querySelectorAll('a[href], button, input, select, textarea, iframe, [controls], [contenteditable], [tabindex]')].filter(x => x.tabIndex >= 0 && !x.disabled && x.checkVisibility({ visibilityProperty: true })), side = e.shiftKey ? 2 : 4;
+  if (!l.length) e.preventDefault(); else if (!l.some(x => x !== at && at.compareDocumentPosition(x) & side)) { e.preventDefault(); l.at(e.shiftKey ? -1 : 0).focus(); }
 }
 // buttons of the frame, of toolbars and the panel leave the keyboard where it is
-addEventListener('mousedown', e => { if (e.target.closest && e.target.closest('.wb, .fb, .mb, .task, .ftab, .crumb')) e.preventDefault(); }, true);
+addEventListener('mousedown', e => { if (e.target.closest && e.target.closest('.wb, .fb, .mb, .ftab, .crumb, .bar, .grip, #panel')) e.preventDefault(); }, true);
 let lastArea = area();
 new ResizeObserver(() => {
   const a = area(); if (a.w === lastArea.w && a.h === lastArea.h) return;
+  for (const w of Win.all) w.suit();
   lastArea = a;
-  for (const w of Win.all) { if (w.state !== 'normal') w.fill(); else if (w.x !== null) { const x = w.x, y = w.y; w.keepIn(); if (x !== w.x || y !== w.y) w.apply(); } }
   for (const f of areaChanged) f();
 }).observe(space);
 const areaChanged = [];
+coarse.addEventListener('change', () => { TITLE = coarse.matches ? 40 : 24; for (const w of Win.all) { w.suit(); if (w.x !== null) w.apply(); } });
 
 // ------------------------------------------------------------- menus
 let openMenus = [];
-const closeMenus = (from = 0) => { for (const m of openMenus.splice(from)) { m.remove(); if (m.done) m.done(); } };
-// items: { label, icon, key, run, off, check, sub, danger } or '-'
+// the keyboard goes back to what had it before
+const closeMenus = (from = 0) => {
+  const l = openMenus.splice(from), held = l.some(m => m.contains(document.activeElement)), back = l[0] && l[0].back; for (const m of l) { m.remove(); if (m.done) m.done(); }
+  if (held) if (back && back.isConnected && back !== document.body) back.focus({ preventScroll: true }); else Win.refocus();
+};
+// items: { label, icon, key, run, off, check, sub, danger, x: closes what the line is about } or '-'
 function popup(items, x, y, depth = 0, opts = {}) {
   closeMenus(depth);
-  const m = el('div', { class: 'menu ' + (opts.kind || ''), role: 'menu', tabIndex: -1 }), back = depth ? null : document.activeElement;
+  const m = el('div', { class: 'menu ' + (opts.kind || ''), role: 'menu', 'aria-label': opts.name, tabIndex: -1 }), over = depth && small() && openMenus[depth - 1]; m.back = document.activeElement; let typed = '', when = -1e9;
+  if (over) items = [{ label: opts.name || 'Back', icon: 'left', back: true, run: () => closeMenus(depth) }, '-', ...items];      // no room beside it: it lies on top
   items = items.filter(Boolean).filter((it, i, a) => it !== '-' || (i && a[i - 1] !== '-' && i < a.length - 1));
   for (const it of items) {
     if (it === '-') { m.append(el('hr')); continue; }
-    const go = () => { if (it.off) return; if (it.sub) { const r = b.getBoundingClientRect(); popup(it.sub(), r.right - 4, r.top - 5, depth + 1, { left: r.left + 4 }); const f = $('.mi', openMenus[depth + 1]); if (f) f.focus(); return; } closeMenus(); it.run(); };
-    const b = el('button', { class: 'mi' + (it.danger ? ' danger' : ''), role: 'menuitem', title: it.title || '', disabled: !!it.off, onclick: go, oncontextmenu: e => { e.preventDefault(); if (it.ctx) popup(it.ctx(), e.clientX, e.clientY, depth + 1); }, onpointerenter: () => { b.focus({ preventScroll: true }); if (openMenus.length > depth + 1 && !it.sub) closeMenus(depth + 1); else if (it.sub && !it.off && openMenus.length <= depth + 1) go(); } },
+    const go = () => { if (it.off) return; if (it.sub) { const r = b.getBoundingClientRect(); popup(it.sub(), r.right - 4, r.top - 5, depth + 1, { left: r.left + 4, name: it.label }); b.setAttribute('aria-expanded', true); openMenus[depth + 1].done = () => b.setAttribute('aria-expanded', false); const f = $('.mi:not(.back)', openMenus[depth + 1]); if (f) f.focus(); return; } if (!it.back) closeMenus(); it.run(); };
+    const b = el('button', { class: 'mi' + (it.danger ? ' danger' : '') + (it.back ? ' back' : ''), role: it.check === undefined ? 'menuitem' : 'menuitemcheckbox', 'aria-checked': it.check === undefined ? undefined : String(!!it.check), 'aria-haspopup': it.sub ? 'menu' : undefined, 'aria-expanded': it.sub ? 'false' : undefined, tabIndex: -1, title: it.title || '', disabled: !!it.off, onclick: go, oncontextmenu: e => { e.preventDefault(); if (it.ctx) popup(it.ctx(), e.clientX, e.clientY, depth + 1); }, onpointerenter: e => { if (e.pointerType === 'touch') return; b.focus({ preventScroll: true }); if (openMenus.length > depth + 1 && !it.sub) closeMenus(depth + 1); else if (it.sub && !it.off && openMenus.length <= depth + 1) go(); } },
       el('span', { class: 'mic', html: it.check ? icon('check') : it.icon ? (it.icon[0] === '<' ? it.icon : icon(it.icon)) : '' }), el('span', { class: 'ml' }, it.label), it.key ? el('kbd', {}, it.key) : null, it.sub ? el('span', { class: 'mic', html: icon('chev') }) : null);
-    m.append(b);
+    if (!it.x) m.append(b); else {
+      const x = el('button', { class: 'mx', role: 'menuitem', tabIndex: -1, title: 'Close', 'aria-label': `Close ${it.label}`, html: icon('x'), onclick: () => { const l = [...m.querySelectorAll('.mi')], n = l[l.indexOf(b) + 1] || l[l.indexOf(b) - 1]; b.parentNode.remove(); if (!n) closeMenus(); it.x(); if (n && n.isConnected) n.focus(); } }); m.append(el('div', { class: 'mline', role: 'none' }, b, x));
+    }
   }
   m.addEventListener('keydown', e => {
-    const l = [...m.querySelectorAll('.mi:not(:disabled)')], i = l.indexOf(document.activeElement), step = n => { l[(i + n + l.length) % l.length].focus(); };
-    if (e.key === 'ArrowDown') step(1); else if (e.key === 'ArrowUp') step(i < 0 ? 0 : -1); else if (e.key === 'ArrowRight' && document.activeElement.lastElementChild.classList.contains('mic')) document.activeElement.click();
-    else if (e.key === 'ArrowLeft' && depth) { closeMenus(depth); } else if (e.key === 'Escape') { closeMenus(); if (back && back.focus) back.focus(); } else if (e.key.length === 1) { const f = l.find((b, k) => k > i && b.innerText.trim().toLowerCase().startsWith(e.key.toLowerCase())) || l.find(b => b.innerText.trim().toLowerCase().startsWith(e.key.toLowerCase())); if (f) f.focus(); } else return;
+    if (e.key === 'Escape') { closeMenus(); e.preventDefault(); e.stopPropagation(); return; }
+    const here = document.activeElement, l = [...m.querySelectorAll('.mi:not(:disabled)')], i = l.indexOf(here), step = n => { l[(i + n + l.length) % l.length].focus(); }, x = here.parentNode.classList.contains('mline') && here.parentNode.lastChild; if (!l.length) return;
+    if (e.key === 'ArrowDown') step(1); else if (e.key === 'ArrowUp') step(i < 0 ? 0 : -1); else if (e.key === 'Home') l[0].focus(); else if (e.key === 'End') l.at(-1).focus(); else if (e.key === 'Tab') step(e.shiftKey ? i < 0 ? 0 : -1 : 1);
+    else if (e.key === 'ArrowRight' && here.getAttribute('aria-haspopup')) here.click(); else if (e.key === 'ArrowRight' && x) x.focus(); else if (e.key === 'ArrowLeft' && here === x) here.previousSibling.focus(); else if (e.key === 'Delete' && x) x.click();
+    else if (e.key === 'ArrowLeft' && depth) { closeMenus(depth); } else if (e.key === ' ' && !(e.timeStamp - when < 900)) here.click(); else if (e.key.length === 1) {      // the first letters of an item; the same letter again: the next one
+      const c = e.key.toLowerCase(); typed = e.timeStamp - when < 900 && typed !== c ? typed + c : c; when = e.timeStamp;
+      const y = l.map(b => b.innerText.trim().toLowerCase().startsWith(typed)), n = y.findIndex((v, k) => v && k >= i + (typed.length < 2)); (l[n < 0 ? y.indexOf(true) : n] || here).focus();
+    } else return;
     e.preventDefault(); e.stopPropagation();
   });
   $('#layer').append(m); openMenus.push(m);
-  const w = m.offsetWidth, h = m.offsetHeight;
+  if (over) { m.style.minWidth = over.offsetWidth + 'px'; m.style.minHeight = over.offsetHeight + 'px'; }
+  const w = m.offsetWidth, h = m.offsetHeight; if (over) { x = over.offsetLeft; y = Math.max(6, over.offsetTop + over.offsetHeight - h); }
   if (x + w > innerWidth - 6) x = opts.left !== undefined ? opts.left - w : Math.max(6, opts.flip ? x - w : innerWidth - w - 6);
   if (y + h > innerHeight - 6) y = Math.max(6, opts.up !== undefined ? opts.up - h : innerHeight - h - 6);
-  m.style.left = x + 'px'; m.style.top = y + 'px';
+  m.style.left = Math.max(x, 0) + 'px'; m.style.top = y + 'px';
   if (!depth) m.focus({ preventScroll: true });
   return m;
 }
@@ -263,6 +325,7 @@ addEventListener('blur', () => { if (!document.hasFocus()) closeMenus(); });
 
 // ------------------------------------------------------------- dialogs
 // fields: { name, label, value, type, options }; resolves to null, or { button, values }
+let asks = 0;
 function ask({ title, text, fields = [], buttons = ['Cancel', 'OK'], parent = Win.active, danger, icon: ic, select }) {
   return new Promise(done => {
     const inputs = {}, box = el('form', { class: 'ask', onsubmit: e => { e.preventDefault(); finish(buttons[buttons.length - 1]); } });
@@ -276,7 +339,7 @@ function ask({ title, text, fields = [], buttons = ['Cancel', 'OK'], parent = Wi
     }
     box.append(el('div', { class: 'btns end' }, buttons.map((b, i) => el('button', { class: 'btn' + (i === buttons.length - 1 ? danger ? ' danger' : ' main' : ''), type: i === buttons.length - 1 ? 'submit' : 'button', onclick: i === buttons.length - 1 ? undefined : () => finish(b) }, b))));
     const w = new Win({ title, w: Math.min(420, area().w - 20), h: 60, content: box, parent, modal: true, resizable: false, quiet: true, class: 'dialog', icon: ic || (parent ? parent.icon : tile('info')), hidden: true, onclose: () => { finish(buttons[0]); return false; }, onfocus: () => {} });
-    document.body.append(w.root); w.root.style.width = w.w + 'px'; w.h = box.offsetHeight + 2; w.root.remove(); w.show();
+    document.body.append(w.root); w.root.style.width = w.w + 'px'; w.h = box.offsetHeight + 2; w.root.remove(); closeMenus(); w.show(); w.root.setAttribute('role', danger ? 'alertdialog' : 'dialog'); if (text) { $('.asktext', box).id = 'ask' + ++asks; w.root.setAttribute('aria-describedby', 'ask' + asks); }
     w.root.addEventListener('keydown', e => { if (e.key === 'Escape') { finish(buttons[0]); e.stopPropagation(); } });
     const first = Object.values(inputs)[0] || $('.btns .btn:last-child', box); first.focus();
     if (first.select) { first.select(); if (select && first.value) first.setSelectionRange(0, select); }
