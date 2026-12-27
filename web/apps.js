@@ -203,7 +203,7 @@ function openSettings(page = 'look') {
     about: ['About', 'star', () => [el('div', { class: 'about', html: LOGO + `<h2>Vesper Linux ${VERSION}</h2><p>Linux ${KERNEL}, compiled to WebAssembly</p>` }), note('A whole computer in one web page: a real Linux kernel, an x86 processor that translates programs to WebAssembly, and a desktop whose windows are part of the page. Nothing is sent anywhere except what programs in it send.'), note('Built from Linux, musl, glibc, BusyBox, wlroots, Xwayland, Mesa, Wine, OpenJDK and many more free programs. Their licences are in ', el('code', {}, '/usr/share/licenses'), ', the source of Vesper itself is in ', el('code', {}, '/usr/src/vesper'), '.')]],
   };
   const body = el('div', { class: 'setbody' }), nav = el('nav', { class: 'places' }), box = el('div', { class: 'settings' }, nav, body);
-  settingsWin = new Win({ title: 'Settings', icon: tile('sliders', 'ash'), w: 680, h: 480, min: [340, 260], content: box, ondestroy: () => { settingsWin = null; }, onfocus: () => {} });
+  settingsWin = new Win({ title: 'Settings', icon: tile('sliders', 'ash'), w: 680, h: 480, min: [340, 260], content: box, ondestroy: () => { settingsWin = null; } });
   settingsWin.page = p => { nav.replaceChildren(...Object.entries(PAGES).map(([k, [n, ic]]) => { const b = el('button', { 'aria-current': k === p ? 'page' : undefined, class: 'place' + (k === p ? ' on' : ''), onclick: () => settingsWin.page(k), html: icon(ic) }); b.append(el('span', {}, n)); return b; })); body.replaceChildren(el('h2', {}, PAGES[p][0]), ...PAGES[p][2]()); body.scrollTop = 0; };
   settingsWin.page(page);
 }

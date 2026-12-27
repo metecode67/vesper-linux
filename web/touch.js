@@ -40,7 +40,7 @@ const osk = {
 };
 
 // ------------------------------------------------------------- the row
-const rowKey = (label, what, name = what) => {
+const rowKey = (label, what = label, name = what) => {
   let again = 0, by = 0; const named = what in CODES, mod = what in MODS;
   const down = () => { b.classList.add('down'); if (mod) osk.hold(what); else if (named) osk.key(what, true); else osk.write(what); }, up = () => { clearTimeout(again); if (!b.classList.contains('down')) return; b.classList.remove('down'); if (named) osk.key(what, false); };
   const b = el('button', { class: 'key', tabIndex: -1, 'aria-label': name, 'data-mod': mod ? what : undefined, html: label.startsWith('<') ? label : html(label) });

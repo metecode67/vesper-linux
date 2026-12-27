@@ -104,9 +104,10 @@ class Win {
   fitIn() {
     const { x, y, w, h } = this;
     if (coarse.matches) {              // a finger cannot get at what hangs over the edge, least of all below the keyboard: all of it comes in, until there is room again
-      const a = area(), t = this.frame, o = this.was || [x, y, w, h];
+      const a = area(), t = this.frame, o = this.was || [x, y, w, h]; if (!this.was) this.room = lastArea;
       [this.x, this.y, this.w, this.h] = o; if (this.resizable) { this.w = Math.min(o[2], Math.max(this.min[0], a.w)); this.h = Math.min(o[3], Math.max(this.min[1], a.h - t)); }
-      this.x = clamp(o[0], 0, Math.max(0, a.w - this.w)); this.y = clamp(o[1], t, Math.max(t, a.h - this.h)); this.was = o.every((v, i) => v === [this.x, this.y, this.w, this.h][i]) ? null : o;
+      this.x = clamp(o[0], 0, Math.max(0, a.w - this.w)); this.y = clamp(o[1], t, Math.max(t, a.h - this.h)); if (a.w >= this.room.w && a.h >= this.room.h) { [this.x, this.y, this.w, this.h] = o; this.keepIn(); }
+      this.was = o.every((v, i) => v === [this.x, this.y, this.w, this.h][i]) ? null : o;
     } else this.keepIn();
     if (x !== this.x || y !== this.y || w !== this.w || h !== this.h) this.apply();
   }
@@ -150,7 +151,7 @@ class Win {
     if (old) { old.root.classList.remove('active'); old.task.classList.remove('on'); old.task.setAttribute('aria-pressed', false); if (old.onblur) old.onblur(); }
     this.root.classList.add('active'); this.task.classList.add('on'); this.task.setAttribute('aria-pressed', true); this.task.classList.remove('news'); this.root.classList.remove('gone');
     this.apply(true); this.task.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    if (this.onfocus) this.onfocus(); else if (!this.root.contains(document.activeElement)) { const f = this.last && this.last.isConnected ? this.last : $('[autofocus]', this.body) || $('input, textarea, select', this.body) || $('button:not(.wb)', this.body); (f || this.root).focus({ preventScroll: true }); }
+    if (this.onfocus) this.onfocus(); else if (!this.root.contains(document.activeElement)) { const f = this.last && this.last.isConnected ? this.last : $('[autofocus], [aria-current=page]', this.body) || !coarse.matches && $('input, textarea, select', this.body) || $('button:not(.wb)', this.body); (f || this.root).focus({ preventScroll: true }); }
   }
   // the keyboard goes back to where it was in the window in front
   static refocus() { const w = Win.active; if (!w) space.focus({ preventScroll: true }); else if (w.onfocus) { w.onfocus(); if (!w.root.contains(document.activeElement) && document.activeElement === document.body) w.root.focus({ preventScroll: true }); } else (w.last && w.last.isConnected ? w.last : w.root).focus({ preventScroll: true }); }
@@ -266,12 +267,12 @@ function goRound(e, root) {
   if (!l.length) e.preventDefault(); else if (!l.some(x => x !== at && at.compareDocumentPosition(x) & side)) { e.preventDefault(); l.at(e.shiftKey ? -1 : 0).focus(); }
 }
 // buttons of the frame, of toolbars and the panel leave the keyboard where it is
-addEventListener('mousedown', e => { if (e.target.closest && e.target.closest('.wb, .fb, .mb, .task, .ftab, .crumb')) e.preventDefault(); }, true);
+addEventListener('mousedown', e => { if (e.target.closest && e.target.closest('.wb, .fb, .mb, .ftab, .crumb, .bar, .grip, #panel')) e.preventDefault(); }, true);
 let lastArea = area();
 new ResizeObserver(() => {
   const a = area(); if (a.w === lastArea.w && a.h === lastArea.h) return;
-  lastArea = a;
   for (const w of Win.all) w.suit();
+  lastArea = a;
   for (const f of areaChanged) f();
 }).observe(space);
 const areaChanged = [];
@@ -287,7 +288,7 @@ const closeMenus = (from = 0) => {
 // items: { label, icon, key, run, off, check, sub, danger, x: closes what the line is about } or '-'
 function popup(items, x, y, depth = 0, opts = {}) {
   closeMenus(depth);
-  const m = el('div', { class: 'menu ' + (opts.kind || ''), role: 'menu', 'aria-label': opts.name, tabIndex: -1 }), over = depth && small() && openMenus[depth - 1]; m.back = document.activeElement;
+  const m = el('div', { class: 'menu ' + (opts.kind || ''), role: 'menu', 'aria-label': opts.name, tabIndex: -1 }), over = depth && small() && openMenus[depth - 1]; m.back = document.activeElement; let typed = '', when = -1e9;
   if (over) items = [{ label: opts.name || 'Back', icon: 'left', back: true, run: () => closeMenus(depth) }, '-', ...items];      // no room beside it: it lies on top
   items = items.filter(Boolean).filter((it, i, a) => it !== '-' || (i && a[i - 1] !== '-' && i < a.length - 1));
   for (const it of items) {
@@ -304,7 +305,10 @@ function popup(items, x, y, depth = 0, opts = {}) {
     const here = document.activeElement, l = [...m.querySelectorAll('.mi:not(:disabled)')], i = l.indexOf(here), step = n => { l[(i + n + l.length) % l.length].focus(); }, x = here.parentNode.classList.contains('mline') && here.parentNode.lastChild; if (!l.length) return;
     if (e.key === 'ArrowDown') step(1); else if (e.key === 'ArrowUp') step(i < 0 ? 0 : -1); else if (e.key === 'Home') l[0].focus(); else if (e.key === 'End') l.at(-1).focus(); else if (e.key === 'Tab') step(e.shiftKey ? i < 0 ? 0 : -1 : 1);
     else if (e.key === 'ArrowRight' && here.getAttribute('aria-haspopup')) here.click(); else if (e.key === 'ArrowRight' && x) x.focus(); else if (e.key === 'ArrowLeft' && here === x) here.previousSibling.focus(); else if (e.key === 'Delete' && x) x.click();
-    else if (e.key === 'ArrowLeft' && depth) { closeMenus(depth); } else if (e.key.length === 1) { const f = l.find((b, k) => k > i && b.innerText.trim().toLowerCase().startsWith(e.key.toLowerCase())) || l.find(b => b.innerText.trim().toLowerCase().startsWith(e.key.toLowerCase())); if (f) f.focus(); } else return;
+    else if (e.key === 'ArrowLeft' && depth) { closeMenus(depth); } else if (e.key === ' ' && !(e.timeStamp - when < 900)) here.click(); else if (e.key.length === 1) {      // the first letters of an item; the same letter again: the next one
+      const c = e.key.toLowerCase(); typed = e.timeStamp - when < 900 && typed !== c ? typed + c : c; when = e.timeStamp;
+      const y = l.map(b => b.innerText.trim().toLowerCase().startsWith(typed)), n = y.findIndex((v, k) => v && k >= i + (typed.length < 2)); (l[n < 0 ? y.indexOf(true) : n] || here).focus();
+    } else return;
     e.preventDefault(); e.stopPropagation();
   });
   $('#layer').append(m); openMenus.push(m);
