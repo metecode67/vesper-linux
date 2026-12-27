@@ -105,7 +105,7 @@ sink.addEventListener('blur', () => { osk.mods.clear(); osk.draw(); });
   }, true);
   const end = e => {
     if (!g || e.pointerId !== g.id) return; const it = g, off = e.type === 'pointercancel'; g = null; clearTimeout(it.timer);
-    if (it.mode === 'tap') { if (!off && !osk.real && !(osk.on && osk.up)) { if (!keyField(document.activeElement)) it.t.win.focus(); osk.toggle(true); } return; }
+    if (it.mode === 'tap') { if (!off && coarse.matches && !osk.real && !(osk.on && osk.up)) { if (!keyField(document.activeElement)) it.t.win.focus(); osk.toggle(true); } return; }
     if (it.mode !== 'scroll') { quiet = e.timeStamp; if (!off) e.target.dispatchEvent(new MouseEvent('contextmenu', { clientX: e.clientX, clientY: e.clientY, bubbles: true, cancelable: true })); return; }
     if (off || e.timeStamp - it.when > 60 || Math.abs(it.speed) < .25 || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     let at = performance.now(); const step = n => { const dt = Math.min(40, n - at); at = n; it.speed *= .996 ** dt; if (Math.abs(it.speed) < .03 || !it.t.term.element.isConnected) return; scroll(it, it.speed * dt); fling = requestAnimationFrame(step); }; fling = requestAnimationFrame(step);

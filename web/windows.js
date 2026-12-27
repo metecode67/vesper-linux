@@ -68,7 +68,7 @@ function openWindowsPrograms() {
     const others = APPS.filter(a => a.c === 'win' && a.g).map(a => ({ id: a.g, title: a.n, d: a.d, folder: '', app: a, open: take(a.g.slice(5) + '.exe') }));
     const loose = [...left].map(x => ({ id: x.path + x.pid, title: x.exe.replace(/\.exe$/i, ''), d: x.path, folder: '', file: x.path, open: [x] }));
     rows = [...loose, ...mine.sort((a, b) => collate(a.title, b.title)), ...others]; const now = JSON.stringify(rows.map(p => [p.id, p.title, p.open.map(x => x.pid), !!(p.app && p.app.pic)]));
-    stat.replaceChildren(el('span', {}, `${mine.length} installed, ${open.length} open`), el('span', {}, 'Double-click opens a program')); endAll.disabled = !open.length; if (now === was) return; was = now;
+    stat.replaceChildren(el('span', {}, `${mine.length} installed, ${open.length} open`), el('span', {}, coarse.matches ? '' : 'Double-click opens a program')); endAll.disabled = !open.length; if (now === was) return; was = now;
     list.replaceChildren(...rows.map(line), ...(mine.length ? [] : [el('p', { class: 'note' }, 'Nothing is installed yet. Open the installer of a program, or a program that needs none: 32 and 64-bit ones run, up to Direct3D 11.')])); const p = rows.find(p => p.id === at); if (p) pick(p); else { at = null; info.hidden = true; }
   };
   const look = async () => { clearTimeout(timer); if (w.gone) return; if (!document.hidden && !w.minimized) { open = await winOpen().catch(() => open); if (w.gone) return; draw(); } timer = setTimeout(look, 2500); };
