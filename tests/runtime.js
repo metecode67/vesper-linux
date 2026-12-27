@@ -112,3 +112,17 @@ test('custom Ethernet bypasses Wisp and switching off Wisp closes pending connec
 });
 
 require('./text.js');      // what the editor does with texts
+
+const web = (f, what) => { const t = require('node:fs').readFileSync(`${__dirname}/../web/${f}.js`, 'utf8'); return new Function(`${t};return ${what}`)(); };
+test('films: a WebM file gets its blocks in the order of their times, whatever is read at once', () => {
+  const M = web('webmedia', 'mediaParts()'), film = new Uint8Array(require('node:fs').readFileSync(`${__dirname}/media/film.webm`)), w = M.webm(film.subarray(0, 4096)); assert.deepEqual([w.codecs.join(), w.end], ['vp9,opus', 20.008]);
+  const late = x => { let bad = 0, n = 0; for (let p = 0; p < x.length;) { const e = M.elem(x, p); let last = -1; for (let i = e.at; i < e.at + e.size;) { const y = M.elem(x, i), k = y.id === 0xa3 ? y.at : y.id === 0xa0 ? M.elem(x, y.at).at : 0; if (k) { const t = x[k + 1] << 8 | x[k + 2]; bad += t < last; last = t; n++; } i = y.at + y.size; } p = e.at + e.size; } return [n, bad]; };
+  const all = M.clusters(film.subarray(w.init), true); assert.ok(late(film.subarray(w.init, 62381))[1] > 0); assert.deepEqual(late(all.data), [1101, 0]); assert.equal(all.used, film.length - w.init);
+  const parts = []; for (let p = w.init, n = 4000; p < film.length;) { const x = M.clusters(film.subarray(p, p + n), p + n >= film.length); if (!x.used) { n *= 2; continue; } p += x.used; parts.push(x.data); } assert.deepEqual(M.cat(parts), all.data);
+  const live = []; for (let p = w.init; p < 62381;) { const e = M.elem(film, p); live.push(Uint8Array.of(0x1f, 0x43, 0xb6, 0x75, 1, 255, 255, 255, 255, 255, 255, 255), film.subarray(e.at, e.at + e.size)); p = e.at + e.size; } assert.deepEqual(M.clusters(M.cat(live), true).data, all.data);      // sizes that nobody knew yet
+});
+test('scripts of a page: "location" and "import" are found, and nothing else', () => {
+  const { placed } = web('webscript', 'scriptParts()');
+  for (const [a, b] of [['location.href = "/x"', '__place.href = "/x"'], ['window.location = u', '__place.href = u'], ['document.location.hash', '__place.hash'], ['if (location == u) go(self.location)', 'if (__place == u) go(__place)'], ['const { host } = location', 'const { host } = __place'], ['f({ location })', 'f({ location:__place })'], ['import("./a.js")', '__vesper.import(at,"./a.js")']]) assert.equal(placed(a, 'at'), b);
+  for (const a of ['a.location = 1', '"location"', '/location/.test(x)', '// location', '`location`', 'var location = 1; location++', 'function f(location) { return location.x }', '({ location: 1 })', 'x = { a: 1, location: y }', 'location => location.pathname', 'allocation.x']) assert.equal(placed(a, 'at'), a);
+});
