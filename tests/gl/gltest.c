@@ -249,6 +249,9 @@ static void second(void)
 	/* triangles that use the highest index of 16 bits, and strips without */
 	if (on("strip")) { GLuint ib; static const unsigned short x[] = { 0, 1, 2, 3, 65535 }; target(GL_RGBA8, 8, 8); program(VS, "#version 330\nin vec4 c; out vec4 o; void main() { o = c; }"); quad(); glGenBuffers(1, &ib); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ib); glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(x), x, GL_STATIC_DRAW); glClearColor(0, 0, 0, 0);
 		for (int k = 0; k < 3; k++) { glClear(GL_COLOR_BUFFER_BIT); glDrawElements(k ? GL_TRIANGLE_FAN : GL_TRIANGLE_STRIP, 4 - k, GL_UNSIGNED_SHORT, 0); snprintf(n, sizeof(n), "strip %d", k); show(n); } }
+	/* nothing is cut off in front and behind */
+	if (on("depth clamp")) { for (int k = 0; k < 3; k++) { GLuint d; target(GL_RGBA32F, 8, 8); glGenTextures(1, &d); glBindTexture(GL_TEXTURE_2D, d); glTexStorage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT32F, 8, 8); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, d, 0); glClearDepth(1); glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL); if (k) glEnable(GL_DEPTH_CLAMP);
+		program("#version 330\nlayout(location=0) in vec2 p; uniform float z; void main() { gl_Position = vec4(p, z, 1.); }", "#version 330\nout vec4 o; void main() { o = vec4(1.); }"); glUniform1f(U("z"), k == 2 ? -3 : 1.5); quad(); glDisable(GL_DEPTH_CLAMP); glDisable(GL_DEPTH_TEST); glDepthFunc(GL_LESS); snprintf(n, sizeof(n), "depth clamp %d", k); show(n); } }
 	/* a mask for the colours, then everything is cleared, then the same mask again */
 	if (on("mask and clear")) { target(GL_RGBA8, 8, 8); program(VS, "#version 330\nin vec4 c; out vec4 o; void main() { o = c; }"); glColorMask(1, 0, 0, 0); quad(); glColorMask(1, 1, 1, 1); glClearColor(.1, .2, .3, .4); glClear(GL_COLOR_BUFFER_BIT); glColorMask(1, 0, 0, 0); quad(); glColorMask(1, 1, 1, 1); show("mask and clear"); }
 }
