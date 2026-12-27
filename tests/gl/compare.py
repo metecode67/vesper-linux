@@ -1,4 +1,4 @@
-# compare.py A B: the outputs of two runs of gltest; numbers may differ a little.  Prints what does not fit
+# compare.py A B [NAME...]: the outputs of two runs of gltest; numbers may differ a little.  Prints what does not fit, except for cases that begin with a NAME
 import re, sys
 def read(p):
     r = {}
@@ -16,7 +16,7 @@ def same(x, y):
     except ValueError: return False
 for k in list(a) + [k for k in b if k not in a]:
     x, y = a.get(k), b.get(k)
-    if k in KNOWN: continue
+    if k in KNOWN or k.startswith(tuple(sys.argv[3:])): continue
     if x is None or y is None: bad += 1; print(f'{k}: only in {"the first" if y is None else "the second"}'); continue
     d = [i for i in range(max(len(x), len(y))) if i >= len(x) or i >= len(y) or not same(x[i], y[i])]
     if d: bad += 1; print(f'{k}: {len(d)} of {len(x)} differ, at {d[0]}: {x[d[0]] if d[0] < len(x) else "-"} | {y[d[0]] if d[0] < len(y) else "-"}')
