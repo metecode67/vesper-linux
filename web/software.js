@@ -18,7 +18,7 @@ const ELSEWHERE = [
   { id: 'webview2', title: 'WebView2', d: 'Shows web pages inside of Windows programs. Many of them ask for it', prog: '', from: 'Microsoft, under its own licence', add: 'webview2 install', del: 'webview2 remove', size: '295 MB to load, 800 MB on the disk', if: 'wine' },
 ];
 const softTitles = new Map([...SHELF.flatMap(x => x[2]).filter(x => x[1]), ...ELSEWHERE.map(p => [p.id, p.title])]), PROGRAMS = HOME + '/Programs';
-const soft = { list: null, by: null, have: new Map(), jobs: new Map(), queue: [], free: 0 };
+const soft = { list: null, by: null, have: new Map(), jobs: new Map(), queue: [], free: 0, sizes: new Map() };
 async function softIndex() {
   if (soft.list) return; const t = dec.decode(await fs.read('/usr/share/vesper/packages', 32 << 20));
   soft.list = [...ELSEWHERE.filter(p => !p.if || has[p.if]).map(p => ({ version: '', low: (p.id + ' ' + p.title + ' ' + p.d).toLowerCase(), ...p })), ...t.split('\n').filter(l => l && l[0] !== '#').map(l => { const [id, version, , prog, d] = l.split('\t'); return { id, version, prog, d: d || '', low: (id + ' ' + (d || '')).toLowerCase() }; }).filter(p => !ELSEWHERE.some(x => x.id === p.id))];
@@ -31,7 +31,7 @@ async function softIndex() {
 }
 async function softHave() {            // what is installed, and how much room is left
   const r = await fs.call('exec', '/', `vpkg installed; echo =; apk list -I ${ELSEWHERE.filter(p => p.apk).map(p => p.id).join(' ')} 2>/dev/null | cut -d' ' -f1; echo =; webview2 status 2>/dev/null`), [nix, apk, wv] = dec.decode(r.data).split(/^=$/m);
-  soft.have = new Map(nix.split('\n').filter(Boolean).map(l => { const [id, v, p, size, own, menu] = l.split('\t'); return [id, { version: (/-(\d.*)$/.exec(v) || [0, v])[1], programs: p.replace(/ and \d+ more$/, '').split(', ').filter(Boolean), size: +size, own: +own, menu: (menu || '').split(' ').filter(Boolean) }]; }));
+  soft.sizes.clear(); soft.have = new Map(nix.split('\n').filter(Boolean).map(l => { const [id, v, p, size, own, menu] = l.split('\t'); return [id, { version: (/-(\d.*)$/.exec(v) || [0, v])[1], programs: p.replace(/ and \d+ more$/, '').split(', ').filter(Boolean), size: +size, own: +own, menu: (menu || '').split(' ').filter(Boolean) }]; }));
   soft.used = soft.have.get('') ? soft.have.get('').size : 0; soft.have.delete('');
   for (const l of (apk || '').trim().split('\n')) for (const p of ELSEWHERE) if (p.apk && l.startsWith(p.id + '-') && /^\d/.test(l.slice(p.id.length + 1))) soft.have.set(p.id, { version: l.slice(p.id.length + 1), programs: [p.prog] });
   if (/^[\d.]+$/.test((wv || '').trim())) soft.have.set('webview2', { version: wv.trim(), programs: [] });
@@ -75,10 +75,10 @@ function openSoftware(q = '') {
     return [app ? b('Open', () => runApp(app), 'main') : have.programs.length ? b(p.apk ? 'Open' : 'Open in a terminal', () => { const n = have.programs.includes(p.prog) ? p.prog : have.programs.includes(p.id) ? p.id : have.programs[0]; if (p.apk) launch(n, name(p)); else inTerminal(n + '; exec bash', n); }, 'main') : null, softOld().includes(p.id) ? b('Update', () => softRun(p, 'install')) : null, b('Remove', () => softRun(p, 'remove'))];
   };
   const size = async (p, out) => {
-    if (p.size) { out.textContent = p.size; return; } out.textContent = 'asking…'; const say = p.apk && needs(p) ? 'known once there is a relay' : 'the package server could not be reached';
+    const known = p.size || soft.sizes.get(p.id); if (known) { out.textContent = known; return; } out.textContent = 'asking…'; const say = p.apk && needs(p) ? 'known once there is a relay' : 'the package server could not be reached';
     try {
       if (p.apk) { const t = dec.decode((await fs.call('exec', '/', `apk --wait 60 update -q 2>&1; apk --wait 60 add -s 2>&1 | tail -n 1; apk --wait 60 add -s ${sh(p.id)} 2>&1 | tail -n 1`)).data).match(/([\d.]+) (KiB|MiB|GiB) in/g).map(x => { const [, n, u] = /([\d.]+) (\w)/.exec(x); return n * { K: 2 ** 10, M: 2 ** 20, G: 2 ** 30 }[u]; }); if (t.length < 2) throw 0; out.textContent = p.size = `${mb(t[1] - t[0])} on the disk`; return; }
-      const [load, disk] = dec.decode((await fs.call('exec', '/', `vpkg size ${sh(p.id)} 2>&1`)).data).replace(/\x1b\[[0-9;]*[a-zA-Z]|\r/g, '').trim().split(' ').map((x, i, l) => { if (l[0] === 'vpkg:') throw l.slice(1).join(' '); return +x; }); if (!(disk >= 0)) throw 0; if (!disk) { out.textContent = 'All of it is here already'; return; } out.textContent = `${mb(load)} to load, ${mb(disk)} on the disk${disk > soft.free && !(automatic() && disk < soft.free + 8e9) ? `. That does not fit, ${mb(soft.free)} are free: Settings, Machine` : ''}`;
+      const [load, disk] = dec.decode((await fs.call('exec', '/', `vpkg size ${sh(p.id)} 2>&1`)).data).replace(/\x1b\[[0-9;]*[a-zA-Z]|\r/g, '').trim().split(' ').map((x, i, l) => { if (l[0] === 'vpkg:') throw l.slice(1).join(' '); return +x; }); if (!(disk >= 0)) throw 0; if (!disk) { out.textContent = 'All of it is here already'; return; } soft.sizes.set(p.id, out.textContent = `${mb(load)} to load, ${mb(disk)} on the disk${disk > soft.free && !(automatic() && disk < soft.free + 8e9) ? `. That does not fit, ${mb(soft.free)} are free: Settings, Machine` : ''}`);
     } catch (e) { out.textContent = typeof e === 'string' ? e[0].toUpperCase() + e.slice(1) : say; }
   };
   const pick = p => {

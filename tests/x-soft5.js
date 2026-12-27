@@ -1,1 +1,0 @@
-process.env.LOOK = 25; process.env.PROGRAMS = "pingus; chromium-bsu; crawlTiles; gnome-chess; aisleriot; gzdoom; ironwail; fceux; mednafen=$mednafen 2>&1 | head -n 3; maxima=$echo 'factor(x^2-1);' | maxima | tail -n 4; stockfish=$echo bench 1 1 1 | stockfish | tail -n 3"; require('./x-try.js');

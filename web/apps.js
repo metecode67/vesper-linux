@@ -152,7 +152,7 @@ const RELAYPY = /*@wisp*/'';
 let relayUp = false, blockedAt = 0; const blockedHosts = new Set();
 const relayShown = () => { const e = $('#relaystate'); if (!e) return; const s = cfg.relay ? 'on' : !cfg.wisp ? 'off' : relayUp ? 'on' : 'wait'; e.dataset.s = s; e.textContent = cfg.relay ? 'This machine is on the Ethernet relay.' : { off: 'No relay: only sites that allow it can be reached.', on: 'Connected to the Wisp relay.', wait: 'Waiting for the Wisp relay to connect.' }[s]; };
 function blocked(host, port) {         // something in the machine wanted more than a page can do
-  if (cfg.relay || blockedHosts.has(host + port) || Date.now() < blockedAt) return; blockedHosts.add(host + port); blockedAt = Date.now() + 20000;
+  if (cfg.relay || !navigator.onLine || blockedHosts.has(host + port) || Date.now() < blockedAt) return; blockedHosts.add(host + port); blockedAt = Date.now() + 20000;
   const t = toast([el('b', {}, cfg.wisp ? 'The relay does not answer' : 'This takes a relay'), el('p', {}, `${host}${port === 443 || port === 80 ? ' does not let web pages read it' : `, port ${port}, cannot be reached from a web page`}. With a small program on your computer everything can be reached.`), el('div', { class: 'btns' }, el('button', { class: 'btn main', onclick: () => { t.remove(); openSettings('net'); } }, 'Network settings'), el('button', { class: 'btn', onclick: () => t.remove() }, 'Not now'))], true); t.classList.add('stay');
 }
 function openSettings(page = 'look') {

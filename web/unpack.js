@@ -4,7 +4,7 @@
 const unpackWorker = () => {
   const PATIENCE = 120e3, sleep = ms => new Promise(f => setTimeout(f, ms)), over = (e, status) => Object.assign(e, { over: true, status });
   // What is at an address, piece by piece.  A connection that breaks or falls silent is made again, and goes on where it was; only two
-  // minutes without anything new are the end.  Not every browser lets a page ask for the rest of a file: then what is known is skipped.
+  // minutes without anything new are the end, and the time that the machine takes to write it does not count.  Not every browser lets a page ask for the rest of a file: then what is known is skipped.
   async function* load(url, go = () => {}) {
     let at = 0, wait = 250, last = Date.now(), part = true, all = 0;
     for (;;) {
@@ -16,7 +16,7 @@ const unpackWorker = () => {
         for (;;) {
           soon(); const { done, value } = await from.read(); clearTimeout(timer); go();
           if (done) { if (!r.headers.get('content-encoding') && at < all) throw new Error('it was cut off'); return; }
-          first = false; if (skip >= value.length) { skip -= value.length; continue; } const v = value.subarray(skip); skip = 0; at += v.length; last = Date.now(); wait = 250; yield v;
+          first = false; if (skip >= value.length) { skip -= value.length; continue; } const v = value.subarray(skip); skip = 0; at += v.length; last = Date.now(); wait = 250; yield v; last = Date.now();
         }
       } catch (e) { if (e.over || Date.now() - last > PATIENCE) throw e; if (first && at) part = !part; } finally { clearTimeout(timer); if (from) from.cancel().catch(() => {}); }
       await sleep(wait); wait = Math.min(wait * 2, 8000); go();

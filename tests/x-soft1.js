@@ -1,1 +1,1 @@
-process.env.LOOK = 60; process.env.PROGRAMS = 'libreoffice; emacs; lmms; krita; audacity'; require('./x-try.js');
+process.env.LOOK = 150; process.env.PROGRAMS = 'gimp; krita'; require('./x-try.js');

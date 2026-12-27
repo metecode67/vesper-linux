@@ -2,6 +2,7 @@
  {"n":"Files","d":"Folders, and what is in them","h":"files","i":["folder","amber"],"c":"acc"},
  {"n":"Terminal","d":"The command line","h":"terminal","i":["terminal","ink"],"c":"acc"},
  {"n":"Text Editor","d":"Write and save","h":"editor","i":["pen","blue"],"c":"acc"},
+ {"n":"Media Player","d":"Music and films","h":"player","i":["film","rose"],"c":"av"},
  {"n":"Web","d":"Web pages and downloads","h":"web","i":["globe","sea"],"c":"net"},
  {"n":"System Monitor","d":"Load, memory, programs","h":"monitor","i":["pulse","moss"],"c":"sys"},
  {"n":"Software","d":"Install from 20,000 programs","h":"software","i":["box","plum"],"c":"sys"},

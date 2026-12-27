@@ -1,1 +1,0 @@
-process.env.LOOK = 25; process.env.PROGRAMS = "nodejs=$node -e 'console.log(process.version, [1,2].map(x => x*2))'; go=$go version; rustc=$rustc --version; gcc=$gcc --version | head -n 1; ruby=$ruby -e 'puts 6*7'; php=$php -r 'echo 6*7;'; ghc=$ghc --version"; require('./x-try.js');

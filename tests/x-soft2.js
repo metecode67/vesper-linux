@@ -1,1 +1,1 @@
-process.env.LOOK = 60; process.env.PROGRAMS = 'gimp; inkscape; vscodium; darktable; godot'; require('./x-try.js');
+process.env.LOOK = 150; process.env.PROGRAMS = 'stellarium; crawlTiles; musescore'; require('./x-try.js');

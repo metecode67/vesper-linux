@@ -1418,7 +1418,7 @@ static struct root *roots(int *n)
  */
 static const char *dress(struct path *p)
 {
-	static const char *const shy[] = { "vlc", "hexchat", "kate", "dolphin", "konsole", "wireshark-qt", "wireshark", "tor-browser", "weechat", "lmms" };
+	static const char *const shy[] = { "vlc", "hexchat", "kate", "dolphin", "konsole", "wireshark-qt", "wireshark", "tor-browser", "weechat", "lmms", "freeciv" };
 	static const char *const boxes[] = { "lib/*/chrome-sandbox", "libexec/*/chrome-sandbox", "share/*/chrome-sandbox", "opt/*/chrome-sandbox", "opt/*/*/chrome-sandbox" };
 	bool chrome = false;
 	char b[512];
@@ -1426,6 +1426,8 @@ static const char *dress(struct path *p)
 	for (unsigned i = 0; i < sizeof(shy) / sizeof(*shy); i++)
 		if (named(p->name, shy[i], strlen(shy[i])))
 			return "exec unshare --map-user=1000 --map-group=1000 '" STORE "/%s/bin/%s' \"$@\"\n";
+	if (named(p->name, "openarena", 9))		/* it takes the whole screen, whose size it cannot change */
+		return "exec '" STORE "/%s/bin/%s' +set r_fullscreen 0 \"$@\"\n";
 	for (unsigned i = 0; i < sizeof(boxes) / sizeof(*boxes) && !chrome; i++) {
 		glob_t g;
 
@@ -1631,7 +1633,7 @@ static bool uses(struct path *root, const char *what)
 /* Is there another name for the same builds that asks for less?  Then this one means the usual, not the least. */
 static bool has_lesser(struct pkg *k)
 {
-	static const char *const less[] = { "minimal", "headless", "light", "lite", "nox", "no-x", "cli", "small" };
+	static const char *const less[] = { "minimal", "headless", "light", "lite", "nox", "no-x", "cli", "small", "server" };
 
 	for (int i = 0; i < n_pkgs; i++)
 		if (&pkgs[i] != k && !strcmp(pkgs[i].hashes, k->hashes) && !strncmp(pkgs[i].attr, k->attr, strlen(k->attr)))
