@@ -85,6 +85,8 @@ static void handler(int sig, siginfo_t *si, void *uc)
 
 	if (!phase) {
 		if (g[REG_RIP] != (greg_t)enter_insn) {
+			extern int main(int, char **);
+			dprintf(2, "CRASH sig %d code %d rip %llx main %p main+%llx addr %p err %llx trap %lld rsp %llx fs?\n", sig, si->si_code, (long long)g[REG_RIP], main, (long long)g[REG_RIP] - (long long)main, si->si_addr, (long long)g[REG_ERR], (long long)g[REG_TRAPNO], (long long)g[REG_RSP]);
 			signal(sig, SIG_DFL);
 			return;
 		}
@@ -167,6 +169,7 @@ int main(int argc, char **argv)
 	shadow = mmap(0, DSIZE, 3, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
 	ecode = mmap(0, 4096, 3, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
 	x86_code_map = calloc(1 << 20, 4);
+	dprintf(2, "data %p cpage %p shadow %p ecode %p main %p brk %p ss %p\n", data, cpage, shadow, ecode, main, sbrk(0), ss.ss_sp);
 	sigaltstack(&ss, 0);
 	sigaction(SIGILL, &sa, 0); sigaction(SIGTRAP, &sa, 0); sigaction(SIGSEGV, &sa, 0);
 	sigaction(SIGFPE, &sa, 0); sigaction(SIGBUS, &sa, 0);
