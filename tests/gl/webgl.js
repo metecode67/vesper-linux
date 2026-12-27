@@ -22,9 +22,10 @@ const SIZE = { FLOAT: 4, HALF_FLOAT: 2 };
 
 function build() {
   const C = { i: ['int64_t', 'num', '(int)'], o: ['int64_t', 'num', '(unsigned)'], u: ['int64_t', 'num', '(int)'], f: ['double', 'dbl', '(float)'], p: ['int64_t', 'num', '(intptr_t)'], a: ['void *', 'arr', '']}, all = [...CALLS, ...EXTRA.flatMap(x => x[1])], T = { i: 'int', o: 'unsigned', u: 'int', f: 'float', p: 'intptr_t', a: 'void *', l: 'int' };
-  let c = `#define _GNU_SOURCE\n#include <dlfcn.h>\n#include <node_api.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <EGL/egl.h>\n#include <EGL/eglext.h>\nstatic void *(*gpa)(const char *);\n#define E napi_env e
+  let c = `#define _GNU_SOURCE\n#include <dlfcn.h>\n#include <node_api.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <sys/mman.h>\n#include <sys/socket.h>\n#include <sys/un.h>\n#include <unistd.h>\n#include <EGL/egl.h>\n#include <EGL/eglext.h>\nstatic void *(*gpa)(const char *);\n#define E napi_env e
 static int64_t num(E, napi_value v) { int64_t x = 0; if (napi_get_value_int64(e, v, &x) != napi_ok) { bool b = 0; napi_get_value_bool(e, v, &b); x = b; } return x; }\nstatic double dbl(E, napi_value v) { double x = 0; napi_get_value_double(e, v, &x); return x; }
 static void *arr(E, napi_value v) { napi_valuetype t; napi_typeof(e, v, &t); if (t == napi_null || t == napi_undefined) return NULL; if (t == napi_number) return (void *)(intptr_t)num(e, v); void *p = NULL; napi_typedarray_type y; size_t n; bool is; napi_is_typedarray(e, v, &is); if (is) napi_get_typedarray_info(e, v, &y, &n, &p, NULL, NULL); else { napi_is_dataview(e, v, &is); if (is) napi_get_dataview_info(e, v, &n, &p, NULL, NULL); else napi_get_arraybuffer_info(e, v, &p, &n); } return p; }
+static void unmap(E, void *p, void *n) { munmap(p, (size_t)(intptr_t)n); }
 static napi_value I(E, int64_t x) { napi_value r; napi_create_int64(e, x, &r); return r; }
 #define ARGS(n) size_t argc = n; napi_value v[n + 1]; napi_get_cb_info(e, i, &argc, v, NULL, NULL);
 #define FN(name) static napi_value f_##name(E, napi_callback_info i)\n`;
@@ -41,8 +42,16 @@ FN(open) { ARGS(4) char p[500], q[500]; size_t l; napi_get_value_string_utf8(e, 
   if (!Initialize(d, NULL, NULL)) { sprintf(msg, "eglInitialize: %x", GetError()); napi_throw_error(e, NULL, msg); return NULL; } BindAPI(EGL_OPENGL_ES_API); EGLConfig c = NULL; EGLint n = 0; ChooseConfig(d, (EGLint[]){ EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_NONE }, &c, 1, &n); if (!n) ChooseConfig(d, (EGLint[]){ EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_SURFACE_TYPE, 0, EGL_NONE }, &c, 1, &n);
   EGLint A[] = { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 0, EGL_NONE, 0, EGL_NONE }; if (angle) { A[4] = 0x33AC; A[5] = 1; } EGLContext k = CreateContext(d, c, EGL_NO_CONTEXT, A); EGLSurface s = EGL_NO_SURFACE; if (angle) s = CreatePbufferSurface(d, c, (EGLint[]){ EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE });
   if (!k || !MakeCurrent(d, s, s, k)) { sprintf(msg, "no context: %x", GetError()); napi_throw_error(e, NULL, msg); return NULL; } return NULL; }
+// for host.js: a socket to Mesa's virgl driver on this computer
+#define FD(x) (int)num(e, v[x])
+FN(serve) { ARGS(1) struct sockaddr_un a = { AF_UNIX }; size_t l; napi_get_value_string_utf8(e, v[0], a.sun_path, sizeof(a.sun_path), &l); int s = socket(AF_UNIX, SOCK_STREAM, 0); unlink(a.sun_path); if (bind(s, (void *)&a, sizeof(a)) || listen(s, 9)) return I(e, -1); return I(e, s); }
+FN(accept) { ARGS(1) return I(e, accept(FD(0), NULL, NULL)); }
+FN(close) { ARGS(1) return I(e, close(FD(0))); }
+FN(get) { ARGS(3) char *p = arr(e, v[1]); int64_t n = num(e, v[2]), k = 0; while (k < n) { ssize_t r = read(FD(0), p + k, n - k); if (r <= 0) break; k += r; } return I(e, k); }
+FN(put) { ARGS(3) char *p = arr(e, v[1]); int64_t n = num(e, v[2]), k = 0; while (k < n) { ssize_t r = send(FD(0), p + k, n - k, MSG_NOSIGNAL); if (r <= 0) break; k += r; } return I(e, k); }
+FN(share) { ARGS(2) int64_t n = num(e, v[1]); int f = memfd_create("gl", 0); if (ftruncate(f, n)) return NULL; void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0); char c = 0, b[CMSG_SPACE(sizeof(int))] = { 0 }; struct iovec o = { &c, 1 }; struct msghdr m = { .msg_iov = &o, .msg_iovlen = 1, .msg_control = b, .msg_controllen = sizeof(b) }; struct cmsghdr *h = CMSG_FIRSTHDR(&m); h->cmsg_level = SOL_SOCKET; h->cmsg_type = SCM_RIGHTS; h->cmsg_len = CMSG_LEN(sizeof(int)); memcpy(CMSG_DATA(h), &f, sizeof(int)); sendmsg(FD(0), &m, MSG_NOSIGNAL); close(f); napi_value r; napi_create_external_arraybuffer(e, p, n, unmap, (void *)(intptr_t)n, &r); return r; }
 #define REG(n) napi_create_function(e, #n, NAPI_AUTO_LENGTH, f_##n, NULL, &f); napi_set_named_property(e, x, #n, f);
-NAPI_MODULE_INIT() { napi_value x = exports, f; const env = 0; (void)env; ${[...all.map(x => x[0]), 'call', 'str', 'open'].map(n => `REG(${n})`).join(' ')} return x; }\n`.replace('napi_value x = exports, f; const env = 0; (void)env;', 'napi_env e = env; napi_value x = exports, f;');
+NAPI_MODULE_INIT() { napi_value x = exports, f; const env = 0; (void)env; ${[...all.map(x => x[0]), 'call', 'str', 'open', 'serve', 'accept', 'close', 'get', 'put', 'share'].map(n => `REG(${n})`).join(' ')} return x; }\n`.replace('napi_value x = exports, f; const env = 0; (void)env;', 'napi_env e = env; napi_value x = exports, f;');
   const dir = path.join(__dirname, '../../build/webgl'), h = require('crypto').createHash('sha256').update(c).digest('hex').slice(0, 12), so = path.join(dir, h + '.node'); if (fs.existsSync(so)) return so; fs.mkdirSync(dir, { recursive: true }); const src = path.join(dir, h + '.c'); fs.writeFileSync(src, c);
   execFileSync('cc', ['-shared', '-fPIC', '-O2', '-w', '-I' + path.join(path.dirname(process.execPath), '../include/node'), src, '-o', so + '.part', '-ldl'], { stdio: 'inherit' }); fs.renameSync(so + '.part', so); return so;
 }
