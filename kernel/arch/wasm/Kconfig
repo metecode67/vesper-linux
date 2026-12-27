@@ -28,8 +28,6 @@ config WASM
 	select NO_IOPORT_MAP
 	select THREAD_INFO_IN_TASK
 	select TTY
-	select HVC_DRIVER
-	select HVC_IRQ
 	help
 	  Linux compiled to WebAssembly.  The kernel itself is native wasm code;
 	  user mode is an emulated x86_64 processor with a software MMU, so
