@@ -84,7 +84,7 @@ const loadDisk = (then, go) => loadFile('.vdisk,.vstate', then, go), loadState =
 let given = null;                      // a saved machine for the next start
 const eraseDisk = () => cover('Erase the disk?', 'Everything you changed or installed is deleted from this browser. The system itself stays.', [['Cancel', () => cover()], ['Erase and restart', async () => { cover(); stop(true); try { await forgetSleep(); await store.clear(); } catch {} start(); }, true]]);
 const hardReset = () => { stop(); start(); };
-const restart = () => guestReady && running ? ctl('B') : hardReset();
+const restart = () => guestReady && running ? turnOff('B') : hardReset();
 const wipeAll = () => cover('Wipe all storage?', `Everything that Vesper stored in this browser is deleted for good: your files, installed programs and settings${location.protocol === 'file:' ? ', also those of copies made with “Save as HTML” and opened here' : ''}${REMOTE ? '. The system will be loaded again' : ''}.`, [['Cancel', () => cover()], ['Wipe everything', async () => {
   let done = false;
   cover('Wiping…', 'This takes a moment.', []); stop(); store.close(); await wait(100);

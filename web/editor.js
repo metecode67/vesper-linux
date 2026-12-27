@@ -220,7 +220,7 @@ function pickPath({ title, save, path, parent = Win.active, button }) {
 }
 
 // ------------------------------------------------------------- the window
-const DRAFTS = HOME + '/.local/state/vesper/drafts', MOST = 64 << 20, editors = new Set();
+const DRAFTS = HOME + '/.local/state/vesper/drafts', MOST = 64 << 20, editors = new Set(); let draftsDir = null;
 const look = () => cfg.edit ||= { wrap: false, size: 13, tab: 4 };
 const hashOf = b => { let h = 5381; for (let i = 0; i < b.length; i++) h = h * 33 ^ b[i]; return h >>> 0; };
 // tabs or spaces, and how many: as in the text so far
@@ -255,8 +255,8 @@ class EditWin {
   // ---- files
   open(path, draft, at) {              // -> the text of a new tab.  draft: what was not saved yet
     const old = path && this.docs.find(d => d.path === path); if (old) { this.show(old); return old; }
-    const d = new TextDoc(), one = this.docs.length === 1 && this.docs[0]; Object.assign(d, { path: path || null, home: this, id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), mtime: 0, size: -1, tabs: false, indent: 4, loading: !!path, listeners: [(a, b, e) => { if (this.doc === d) this.view.changed(a, b, e); }] });
-    if (draft) { d.lines = draft.text.split('\n'); Object.assign(d, { eol: draft.eol, code: draft.code, id: draft.id, mtime: draft.mtime, size: draft.size, hash: draft.hash, forced: true, loading: false, drafted: true }); if (draft.at) d.sel = { a: d.put(draft.at), h: d.put(draft.at) }; }
+    const d = new TextDoc(), one = this.docs.length === 1 && this.docs[0]; Object.assign(d, { path: path || null, home: this, id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), mtime: 0, size: -1, tabs: false, indent: 4, loading: !!path, drafts: [], listeners: [(a, b, e) => { if (this.doc === d) this.view.changed(a, b, e); }] });
+    if (draft) { d.lines = draft.text.split('\n'); Object.assign(d, { eol: draft.eol, code: draft.code, id: draft.id, mtime: draft.mtime, size: draft.size, hash: draft.hash, forced: true, loading: false, drafts: draft.files || [] }); if (draft.at) d.sel = { a: d.put(draft.at), h: d.put(draft.at) }; }
     this.docs.splice(this.doc ? this.docs.indexOf(this.doc) + 1 : 0, 0, d); if ((path || draft) && one && !one.path && !one.dirty && !one.loading && one.lines.length === 1 && !one.lines[0]) { this.docs.splice(this.docs.indexOf(one), 1); this.gone(one); }
     this.known(d); this.show(d); watchDoc(d, true); if (path && !draft) this.load(d, at); else if (path) this.check(d); return d;
   }
@@ -274,14 +274,14 @@ class EditWin {
   }
   // another program may have written the file, or removed it
   async check(d) {
-    if (d.saving || d.loading || d.closed || d.cut || !d.path) return; if (d.checking) { d.checking = 2; return; } d.checking = 1;
+    if (d.saving || d.loading || d.closed || d.cut || !d.path) return; if (d.checking) { d.checking = 2; return; } const now = Date.now(); if (now < d.calm) { d.later ||= setTimeout(() => { d.later = 0; this.check(d); }, d.calm - now); return; } d.checking = 1;
     try {
       const path = d.path, [st] = await fs.stat(path); if (d.saving || d.path !== path) return; if (!st || st.type === 'd') { if (d.size >= 0 && !d.lost) { d.lost = true; if (!d.dirty) d.forced = true; this.say(d, 'This file is not there any more. The text is still here: saving puts it back.'); this.title(); } return; }
       if (d.lost) { d.lost = false; this.say(d); } if (st.mtime === d.mtime && st.size === d.size && (Date.now() - st.mtime > 4000 || st.size > 4e6)) return;
       const b = await fs.read(path, MOST), h = hashOf(b); if (d.saving || d.path !== path || d.closed) return; if (h === d.hash && b.length === d.size) { d.mtime = st.mtime; return; }
       const take = () => { this.reread(d, b, st, h); this.say(d); }; if (!d.dirty) return take();
       if (d.asked !== h) { d.asked = h; this.say(d, 'Another program has changed this file, and you have, too.', ['Read it again', take], ['Keep my text', () => { Object.assign(d, { mtime: st.mtime, size: st.size, hash: h }); this.say(d); }]); }
-    } catch {} finally { const more = d.checking === 2; d.checking = 0; if (more) this.check(d); }
+    } catch {} finally { const more = d.checking === 2; d.checking = 0; d.calm = Date.now() + 8 * (Date.now() - now); if (more) this.check(d); }
   }
   reread(d, b, st, h) {                // only what differs is changed, and it can be taken back
     const { text, code } = decodeText(b), { lines, eol } = splitText(text), o = d.lines, top = o.length, n = Math.min(lines.length, top), s = d.sel, end = l => ({ l, c: o[l].length }); let i = 0, j = 0; while (i < n && o[i] === lines[i]) i++; while (j < n - i && o[top - 1 - j] === lines[lines.length - 1 - j]) j++;
@@ -289,15 +289,16 @@ class EditWin {
     const shift = p => d.put(p.l >= top - j ? { l: p.l + d.lines.length - top, c: p.c } : p); d.sel = { a: shift(s.a), h: shift(s.h) }; Object.assign(d, { eol, code, mtime: st.mtime, size: st.size, hash: h, asked: 0 }); d.keep(); d.rest(); this.undraft(d); if (this.doc === d) { this.view.draw(); this.view.sync(); } this.title(); this.stat();
   }
   async save(as, d = this.doc) {       // -> saved?
-    if (d.loading || d.saving) return false; if (d.cut) { toast('Only a part of this file is here. Saving would cut it off.', true); return false; } let path = d.path;
+    if (d.loading) return false; if (!guestReady) { toast('The system is still starting. Save again in a moment.', true); return false; } while (d.saving) await d.saving; if (d.cut) { toast('Only a part of this file is here. Saving would cut it off.', true); return false; } let path = d.path;
     if (as || !path) { path = await pickPath({ title: 'Save as', save: true, path: path || `${pickedIn || HOME}/New document.txt`, parent: this.win }); if (!path) return false; }
     let b = d.bytes(); if (!b) { if (!await ask({ title: 'Other characters', text: `${CHARSETS[d.code]} does not have all the characters of this text.`, buttons: ['Cancel', 'Save as UTF-8'], parent: this.win })) return false; d.code = 'utf-8'; b = d.bytes(); }
     const same = path === d.path;
     try {
       if (same && d.size >= 0) { const [st] = await fs.stat(path); if (st && (st.mtime !== d.mtime || st.size !== d.size) && hashOf(await fs.read(path, MOST)) !== d.hash && !await ask({ title: 'Changed by another program', text: `“${baseOf(path)}” is not as it was when you opened it. Write over what is in it now?`, buttons: ['Cancel', 'Write over it'], danger: true, parent: this.win })) return false; b = d.bytes(); }
-      d.saving = true; d.rest(); const mark = d.mark; await this.write(d, path, b); const [st] = await fs.stat(path); d.keep(mark); Object.assign(d, { path, mtime: st ? st.mtime : 0, size: b.length, hash: hashOf(b), lost: false, asked: 0 }); if (!same) { watchDoc(d, true); this.known(d); } this.undraft(d); this.say(d); return true;
-    } catch (e) { toast(`${baseOf(path)} was not saved: ${e.message}`, true); return false; } finally { d.saving = false; this.title(); this.stat(); if (this.doc === d) this.view.draw(); }
+      let done; d.saving = new Promise(r => { done = r; }); d.saved = done; d.rest(); const mark = d.mark; await this.write(d, path, b); const [st] = await fs.stat(path); d.keep(mark); Object.assign(d, { path, mtime: st ? st.mtime : 0, size: b.length, hash: hashOf(b), lost: false, asked: 0 }); if (!same) { watchDoc(d, true); this.known(d); } this.undraft(d); this.say(d); ctl('S'); return true;
+    } catch (e) { toast(`${baseOf(path)} was not saved: ${e.message}`, true); return false; } finally { this.free(d); this.title(); this.stat(); if (this.doc === d) this.view.draw(); }
   }
+  free(d) { const f = d.saved; d.saving = d.saved = null; if (f) f(); }
   // A large file is written next to the drafts first: if the page is closed in the middle of it, or the disk is full, the old one is still whole
   async write(d, path, b) { if (b.length < 60000) return writeFile(path, b); const t = `${DRAFTS}/${d.id}.new`; try { await writeFile(t, b); await fs.sh(`cat ${sh(t)} > ${sh(path)}`); } finally { fs.call('delete', t).catch(() => {}); } }
   async pick() { const p = await pickPath({ title: 'Open', parent: this.win, path: this.doc.path ? dirOf(this.doc.path) + '/' : undefined }); if (p) this.open(p); }
@@ -305,9 +306,15 @@ class EditWin {
   tell() { const s = this.doc.said; this.note.hidden = !s; if (s) this.note.replaceChildren(el('span', {}, s[0]), ...s[1].map(([n, f]) => el('button', { class: 'btn', onclick: f }, n)), el('button', { class: 'fb', 'aria-label': 'Close', html: icon('x'), onclick: () => this.say(this.doc) })); }
 
   // ---- a copy of what is not saved yet goes to the disk soon after each change, for when the page is closed all the same
-  draftOf(d) { return { path: d.path, id: d.id, eol: d.eol, code: d.code, mtime: d.mtime, size: d.size, hash: d.hash, at: d.sel.h, text: d.lines.join('\n') }; }
-  draft(d) { if (d.waits) return; d.waits = setTimeout(async () => { d.waits = 0; if (d.closed || !guestReady) return; if (!d.dirty) return this.undraft(d); if (d.lines.length > 1e6) return; d.drafted = true; try { await writeFile(`${DRAFTS}/${d.id}.json`, JSON.stringify(this.draftOf(d))); } catch {} if (d.closed || !d.dirty) this.undraft(d); }, d.size > 2e6 ? 8000 : 1500); }
-  undraft(d) { if (d.waits) { clearTimeout(d.waits); d.waits = 0; } if (d.drafted) { d.drafted = false; fs.call('delete', `${DRAFTS}/${d.id}.json`).catch(() => {}); } }
+  // Each goes to a new name, and the one before is deleted after that: whatever happens in between, one of them is whole
+  draftOf(d) { return { path: d.path, id: d.id, eol: d.eol, code: d.code, mtime: d.mtime, size: d.size, hash: d.hash, at: d.sel.h, when: Date.now(), files: d.drafts, text: d.lines.join('\n') }; }
+  draft(d) { d.waits ||= setTimeout(() => this.keepDraft(d), clamp(12 * (d.cost || 0), 1500, 30000)); }
+  async keepDraft(d) {
+    clearTimeout(d.waits); d.waits = 0; if (d.closed || !guestReady) return; if (!d.dirty) return this.undraft(d); const t = Date.now(), old = d.drafts, f = `${DRAFTS}/${d.id}-${t.toString(36)}.json`; d.storing = (d.storing || 0) + 1;
+    try { await (draftsDir ||= fs.call('mkdirs', DRAFTS).catch(() => { draftsDir = null; })); d.drafts = [...old, f]; await writeFile(f, JSON.stringify(this.draftOf(d))); d.drafts = [f]; if (old.length) fs.call('delete', ...old).catch(() => {}); ctl('S'); } catch { d.drafts = [...old, f]; }
+    d.storing--; d.cost = Date.now() - t; if (d.closed || !d.dirty) this.undraft(d);
+  }
+  undraft(d) { clearTimeout(d.waits); d.waits = 0; if (d.drafts.length) { fs.call('delete', ...d.drafts.splice(0)).catch(() => {}); } }
 
   // ---- tabs
   show(d) {
@@ -381,11 +388,18 @@ function openEditor(path, draft, at) { // draft: text that is not saved yet; at:
   const z = e => +e.win.root.style.zIndex || 0, e = (path || draft) && [...editors].filter(e => e.win.desk === Win.desk).sort((a, b) => z(b) - z(a))[0] || new EditWin(); e.open(path, draft, at); e.win.focus(); return e.win;
 }
 function restoreEditor({ tabs, at }) { const e = new EditWin(); for (const t of tabs) e.open(t.path, t.draft, t.at); if (e.docs[at]) e.show(e.docs[at]); return e.win; }
-// texts that the page was closed with
+const allDocs = () => [...editors].flatMap(e => e.docs.map(d => [e, d]));
+// all that is not saved to its draft, now: before the page or the machine goes away
+const saveDrafts = () => Promise.all(allDocs().filter(([, d]) => d.waits).map(([e, d]) => e.keepDraft(d)));
+const turnOff = op => Promise.race([saveDrafts(), wait(4000)]).then(() => ctl(op));
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveDrafts(); });
+addEventListener('beforeunload', e => { if (allDocs().some(([, d]) => d.dirty && (d.waits || d.storing || !guestReady || !keeping))) { saveDrafts(); e.preventDefault(); } });
+// The machine is there (again).  Windows from before go on, and texts that the page was closed with are offered
 async function lostDrafts() {
-  const l = (await fs.list(DRAFTS).catch(() => ({ entries: [] }))).entries.filter(e => e.name.endsWith('.json')), open = new Set([...editors].flatMap(e => e.docs.map(d => d.id))), found = []; if (!l.length) return;
-  for (const e of l) if (!open.has(e.name.slice(0, -5))) try { found.push(JSON.parse(dec.decode(await fs.read(join(DRAFTS, e.name), 1 << 28)))); } catch {} if (!found.length) return;
-  const drop = () => fs.call('delete', ...found.map(d => `${DRAFTS}/${d.id}.json`)).catch(() => {}), name = d => `“${d.path ? baseOf(d.path) : (d.text.trim().split('\n')[0] || 'New document').slice(0, 30)}”`;
+  draftsDir = null; for (const [e, d] of allDocs()) { e.free(d); if (d.dirty) e.draft(d); e.check(d); }
+  const l = (await fs.list(DRAFTS).catch(() => ({ entries: [] }))).entries.filter(e => e.name.endsWith('.json')), open = new Set(allDocs().map(([, d]) => d.id)), ids = new Map(); if (!l.length) return;
+  for (const e of l) { const id = e.name.replace(/(-\w+)?\.json$/, ''), f = join(DRAFTS, e.name); if (open.has(id)) continue; let d = null; try { d = JSON.parse(dec.decode(await fs.read(f, 1 << 28))); } catch {} const x = ids.get(id) || { files: [] }; ids.set(id, x); x.files.push(f); if (d && typeof d.text === 'string' && !(x.d && x.d.when > d.when)) x.d = d; }
+  const found = [...ids.values()].filter(x => x.d).map(x => Object.assign(x.d, { files: x.files })), bad = [...ids.values()].filter(x => !x.d).flatMap(x => x.files); if (bad.length) fs.call('delete', ...bad).catch(() => {}); if (!found.length) return;
+  const drop = () => fs.call('delete', ...found.flatMap(d => d.files)).catch(() => {}), name = d => `“${d.path ? baseOf(d.path) : (d.text.trim().split('\n')[0] || 'New document').slice(0, 30)}”`;
   const t = toast([el('b', {}, 'Text that was not saved'), el('p', {}, `The page was closed with changes to ${found.slice(0, 3).map(name).join(', ')}${found.length > 3 ? ` and ${found.length - 3} more` : ''}. They are still here.`), el('div', { class: 'btns' }, el('button', { class: 'btn main', onclick: () => { t.remove(); restoreEditor({ tabs: found.map(d => ({ path: d.path, draft: d })), at: 0 }); } }, 'Open'), el('button', { class: 'btn', onclick: () => { t.remove(); drop(); } }, 'Throw away'))]); t.classList.add('stay');
 }
-addEventListener('beforeunload', e => { if ([...editors].some(x => x.docs.some(d => d.waits && d.dirty))) e.preventDefault(); });
