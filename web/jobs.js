@@ -21,23 +21,17 @@ class Job {                            // one line of the window.  stop(), hold(
   end() { clearTimeout(this.timer); if (this.row) { this.row.remove(); this.row = null; Job.fit(); } }
 }
 const jobs = {
-  // an operation of filesd -> its answer; an error has the number of the job, too
+  // an operation of filesd -> its answer; an error has the number of the job, too.  more, besides what fs.call() takes: job(j) gets the line, seen(done) hears of the progress
   async run(label, op, ...a) {
-    const more = typeof a[a.length - 1] === 'object' && !Array.isArray(a[a.length - 1]) ? a.pop() : {}; let id; const j = new Job(label, () => fs.cancel(id), on => fs.send('0', on ? 'pause' : 'resume', id));
-    try { const r = await fs.call(op, ...a, { onquestion, onprogress: (...p) => j.tell(...p), ...more, id: i => { id = i; if (more.id) more.id(i); } }); r.id = id; return r; } catch (e) { e.id = id; throw e; } finally { j.end(); }
-  },
-  // work of the page itself.  f(job): job.tell(...), and await job.turn() between the pieces, which waits, or ends it
-  async own(label, f) {
-    let go = null; const j = new Job(label, () => { if (go) go(); }, on => { if (!on && go) { go(); go = null; } });
-    j.turn = async () => { while (j.held && !j.stopped) await new Promise(r => { go = r; }); if (j.stopped) throw new Error('Stopped'); };
-    try { return await f(j); } finally { j.end(); }
+    const more = typeof a[a.length - 1] === 'object' && !Array.isArray(a[a.length - 1]) ? a.pop() : {}; let id; const j = new Job(label, () => fs.cancel(id), on => fs.send('0', on ? 'pause' : 'resume', id)); if (more.job) more.job(j);
+    try { const r = await fs.call(op, ...a, { onquestion, ...more, onprogress: (...p) => { if (!more.job) j.tell(...p); if (more.seen) more.seen(p[0]); }, id: i => { id = i; if (more.id) more.id(i); } }); r.id = id; return r; } catch (e) { e.id = id; throw e; } finally { j.end(); }
   },
 };
 const guard = p => p.catch(e => { if (e.message !== 'Stopped') toast(e.message, true); });
 
 // ------------------------------------------------------------- what a job asks
 // for the buttons and the letters see filesd.c.  The first button ends the job
-async function choose(o, letters, forAll) {
+async function pickOne(o, letters, forAll) {
   const r = await ask({ parent: Win.active && Win.active.modal ? null : Win.active, ...o, fields: forAll ? [{ name: 'all', type: 'checkbox', label: forAll }] : [] }); if (!r) return 'x';
   const c = letters[o.buttons.indexOf(r.button)]; return r.values.all && c !== 't' ? c.toUpperCase() : c;
 }
@@ -45,14 +39,14 @@ async function onquestion(what, l) {
   if (what === 'there') {
     const one = i => { const [type, , mode, size, mtime] = l[i].split(' '); return { name: l[i + 1], type, link: null, mode: parseInt(mode, 8), size: +size, mtime: +mtime * 1000 }; }, a = one(2), b = one(5), dirs = a.type === 'd' && b.type === 'd', when = fileDates();
     const row = (label, e, more) => el('div', { class: 'askfile' }, el('img', { alt: '', src: picOf(e, '') }), el('div', {}, el('b', {}, label), el('span', {}, `${e.type === 'd' ? 'Folder' : mb(e.size)}, changed ${when(e.mtime)}${more}`))), newer = a.mtime === b.mtime ? '' : a.mtime > b.mtime ? ' (newer)' : ' (older)', same = !dirs && a.size === b.size && a.mtime === b.mtime;
-    return choose({ title: 'Already there', text: [`“${b.name}” is already in ${dirOf(l[1])}.`, row('There now', b, ''), row(dirs ? 'To be put into it' : 'To be put in its place', a, same ? ' (seems to be the same)' : newer)], buttons: ['Stop', 'Skip', 'Keep both', dirs ? 'Merge' : 'Replace'] }, 'xsro', 'Do the same with all others');
+    return pickOne({ title: 'Already there', text: [`“${b.name}” is already in ${dirOf(l[1])}.`, row('There now', b, ''), row(dirs ? 'To be put into it' : 'To be put in its place', a, same ? ' (seems to be the same)' : newer)], buttons: ['Stop', 'Skip', 'Keep both', dirs ? 'Merge' : 'Replace'] }, 'xsro', 'Do the same with all others');
   }
   if (what === 'full') {
     const [path, need, free] = l, room = async () => (await fs.call('space', '/')).text.split(' ').map(Number), [f, all] = await room();
-    if (automatic() && keeping) { grewAt = 0; await growDisk(Math.min(4096, f / 1048576), all / 1048576); await wait(1500); if ((await room())[0] > f + 1e8) return 't'; }        // the machine's disk can grow
-    return choose({ title: 'The disk is full', icon: tile('db', 'rose'), text: [`“${baseOf(path)}” needs ${mb(+need)}, and ${mb(+free)} is free.`, 'Make room, for example by emptying the trash, and try again.'], buttons: ['Stop', 'Skip', 'Try again'] }, 'xst');
+    if (automatic() && keeping && Math.abs(f - free) < 1e8) { grewAt = 0; await growDisk(Math.min(4096, f / 1048576), all / 1048576); await wait(1500); if ((await room())[0] > f + 1e8) return 't'; }        // the machine's own disk can grow
+    return pickOne({ title: 'The disk is full', icon: tile('db', 'rose'), text: [`“${baseOf(path)}” needs ${mb(+need)}, and ${mb(+free)} is free.`, 'Make room, for example by emptying the trash, and try again.'], buttons: ['Stop', 'Skip', 'Try again'] }, 'xst');
   }
-  return choose({ title: 'It did not work', icon: tile('info', 'rose'), text: `“${baseOf(l[0])}”: ${l[1]}.`, buttons: ['Stop', 'Try again', 'Skip'] }, 'xts', 'Skip everything that does not work');
+  return pickOne({ title: 'It did not work', icon: tile('info', 'rose'), text: `“${baseOf(l[0])}”: ${l[1]}.`, buttons: ['Stop', 'Try again', 'Skip'] }, 'xts', 'Skip everything that does not work');
 }
 
 // ------------------------------------------------------------- undoing
@@ -113,11 +107,29 @@ async function extract(path, password) {
   // into a folder of its own, unless there is only one thing in it; the last line says what came out of it
   const all = `t=$(mktemp -d ./.extract-XXXXXX) && cd "$t" && { ${cmd}; } || { r=$?; cd ..; rm -rf "$t"; exit $r; }; set -- $(ls -A | head -2 | wc -l); cd ..; if [ $1 = 1 ]; then f=$(ls -A "$t"); [ -e "$f" ] || { mv "$t/$f" . && rmdir "$t"; printf '\\n%s' "$f"; exit; }; fi; d=${sh(stem)}; k=2; while [ -e "$d" ]; do d=${sh(stem)}" ($k)"; k=$((k+1)); done; chmod 755 "$t"; mv "$t" "$d"; printf '\\n%s' "$d"`;
   await guard((async () => {
-    let j = null; const see = percent((p, f) => { if (j) j(p, f); }), r = await jobs.run(`Extracting ${n}`, 'exec', dir, all, ...input, { onpart: d => { out = (out + dec.decode(d)).slice(-4000); see(d); }, tellme: t => { j = (p, f) => t(size * p / 100, size, f); } });
+    let j = null; const see = percent((p, f) => j.tell(size * p / 100, size, f)), r = await jobs.run(`Extracting ${n}`, 'exec', dir, all, ...input, { ...(input.length ? {} : { job: x => { j = x; } }), onpart: d => { out = (out + dec.decode(d)).slice(-4000); if (j) see(d); } });
     if (+r.text) {
       if (/password|encrypted/i.test(out)) { const a = await ask({ title: 'A password is needed', text: password ? 'That was not the right one.' : `“${n}” can only be opened with a password.`, fields: [{ name: 'p', type: 'password', label: 'Password' }], buttons: ['Cancel', 'Extract'], icon: tile('lock', 'amber') }); if (a) return extract(path, a.values.p); return; }
       throw new Error(out.trim().split('\n').filter(l => l.trim() && !/%/.test(l)).slice(-3).join('\n') || `${n} could not be extracted`);
     }
     const made = join(dir, out.split('\n').pop()); past.add({ label: `Extracting “${n}”`, back: () => fs.call('trash', made), again: () => extract(path, password) });
+  })());
+}
+// their names for a command that runs in their folder.  Too many for one command go into a file, which T (tar) or @ (7zz) reads
+let lists = 0;
+async function named(paths, how = '-T ') { const l = paths.map(p => './' + baseOf(p)), t = l.map(sh).join(' '); if (t.length < 100000) return t; const f = `/tmp/.names-${++lists}`; await writeFile(f, l.join('\n') + '\n'); return how + f; }
+async function compress(paths) {
+  const dir = dirOf(paths[0]), kinds = [['.zip', '.zip'], ['.tar.gz', '.tar.gz'], ['.7z', '.7z (small, slow)'], ['.tar.xz', '.tar.xz (small, slow)'], ['.tar', '.tar (not compressed)']];
+  const r = await ask({ title: 'Compress', fields: [{ name: 'n', label: 'Name', value: paths.length === 1 ? baseOf(paths[0]) : baseOf(dir) === '/' ? 'files' : baseOf(dir) }, { name: 'k', label: 'Kind', options: kinds }], buttons: ['Cancel', 'Compress'] });
+  if (!r || !r.values.n) return; if (r.values.n.includes('/')) return toast('A name cannot contain “/”.', true);
+  await guard((async () => {
+    const taken = new Set((await fs.list(dir)).entries.map(e => e.name)), k = r.values.k; let out = r.values.n + k, i = 2; while (taken.has(out)) out = `${r.values.n} (${i++})${k}`;
+    const zip = k === '.zip' || k === '.7z', o = sh('./' + out), [all, files] = (await fs.call('size', ...paths)).text.split(' ').map(Number); let j = null, n = 0, says = '';
+    const cmd = zip ? `7zz a -t${k.slice(1)} -snl -bsp1 -bso0 ${o} ${await named(paths, '@')}` : `set -o pipefail; tar cvf - ${await named(paths)} ${{ '.tar': '', '.tar.gz': '| gzip', '.tar.xz': '| 7zz a -txz -si -so -an -bso0 -bsp0' }[k]} > ${o}`, see = percent((p, f) => j.tell(all * p / 100, all, f));
+    try {
+      const x = await jobs.run(`Compressing ${some(paths)}`, 'exec', dir, cmd, { job: x => { j = x; }, onpart: d => { const t = dec.decode(d); says = (says + t).slice(-2000); if (zip) see(d); else { n += t.split('\n').length - 1; j.tell(all * Math.min(1, n / files), all, t.trim().split('\n').pop(), n); } } });
+      if (+x.text) throw new Error(says.trim().split('\n').slice(-3).join('\n') || 'It could not be compressed');
+    } catch (e) { fs.call('delete', join(dir, out)).catch(() => {}); throw e; }
+    past.add({ label: `Compressing ${some(paths)}`, back: () => fs.call('trash', join(dir, out)) });
   })());
 }

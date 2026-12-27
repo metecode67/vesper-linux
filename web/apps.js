@@ -50,46 +50,6 @@ function pcm(b) {
   src.start(sndAt); sndAt += buf.duration;
 }
 
-// ------------------------------------------------------------- files from and to this computer
-let xferId = 0, feeding = false, more = null;
-const downloads = new Map(), uploads = new Map(), feed = [];
-async function pushFeed() {            // one file after the other, in pieces, waiting for room
-  if (feeding) return;
-  feeding = true; let done = 0, all = feed.reduce((n, f) => n + (f.file ? f.file.size : 0), 0), t = null, count = 0; const start = Date.now();
-  while (feed.length) {
-    const f = feed.shift();
-    if (f.dir) { await fs.call('mkdirs', f.dir).catch(() => {}); continue; }
-    const id = xferId = (xferId + 1) % 128, ok = new Promise(r => uploads.set(id, r)); count++;
-    ctl('U', id, f.path);
-    for (let o = 0; o < f.file.size; o += 60000) {
-      const b = new Uint8Array(await f.file.slice(o, o + 60000).arrayBuffer()), r = new Uint8Array(b.length + 2);
-      r[0] = 87; r[1] = id; r.set(b, 2);
-      const room = new Promise(x => { more = x; }); post({ t: 'ctl', b: r, ask: true }, [r.buffer]); await room;
-      done += b.length; if (!t && Date.now() - start > 700) { t = toast(''); t.classList.add('stay'); } if (t) t.textContent = `Uploading ${f.path.split('/').pop()}: ${mb(done)} of ${mb(all = Math.max(all, done))}`;
-    }
-    ctl('E', id); const err = await ok; uploads.delete(id); if (f.done) f.done(err); if (err) toast(`${f.path}: ${err}`, true);
-    f.last = f.path;
-    if (!feed.length && !f.quiet) toast(count === 1 ? `${f.path.split('/').pop()} is in ${dirOf(f.path)}` : `${count} files are in the machine`);
-  }
-  if (t) t.remove(); feeding = false;
-}
-const upload = async list => {
-  if (!guestReady) return toast('The system is still starting.', true);
-  const n = list.reduce((n, f) => n + (f.file ? f.file.size : 0), 0);
-  if (n > 5e7 && keeping) {            // rather now than in the middle of it
-    let q = await browserRoom().catch(() => null);
-    if (q && q.left < n * 1.02 && q.more && await ask({ title: 'More room is needed', text: `This is ${mb(n)}, but the browser lets this page store only ${mb(Math.max(0, q.left))} more. Allow more? The browser may ask you, too.`, buttons: ['Cancel', 'Allow more'], parent: null })) { await askRoom(); q = await browserRoom(); }
-    if (q && q.left < n * 1.02) { toast(`Not enough room: this is ${mb(n)}, and the browser lets this page store only ${mb(Math.max(0, q.left))} more.`, true); for (const f of list) if (f.done) f.done('no room'); return; }
-  }
-  feed.push(...list); pushFeed();
-};
-const writeFile = (path, data) => new Promise((ok, no) => upload([{ file: new Blob([data]), path, quiet: true, done: e => e ? no(new Error(e)) : ok() }]));
-let dragDepth = 0; const dropped = () => { dragDepth = 0; $('#drop').hidden = true; };
-addEventListener('dragenter', e => { if (e.dataTransfer.types.includes('Files')) { dragDepth++; if (!(e.target.closest && e.target.closest('.fileview, .places, .pathbar'))) $('#drop').hidden = false; e.preventDefault(); } });
-addEventListener('dragover', e => e.preventDefault());
-addEventListener('dragleave', () => { if (--dragDepth <= 0) dropped(); });
-addEventListener('drop', e => { e.preventDefault(); dropped(); if (e.dataTransfer.files.length) takeDrop(e.dataTransfer, DESKTOP); });
-
 // ------------------------------------------------------------- text editor
 function openEditor(path, draft) {   // draft: text that is not saved yet
   for (const w of Win.all) if (w.editing && w.editing() === path && path) return w.focus();
