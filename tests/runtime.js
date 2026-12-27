@@ -64,7 +64,7 @@ test('TCP options and UDP data stay intact when the guest ring fills', () => {
 
 test('fixed-length, chunked and pipelined uploads survive fragmented input', async () => {
   const net = new Network({ toGuest: () => true }), calls = [];
-  const c = { reset: () => assert.fail('HTTP reset'), end: () => {} };
+  const c = { reset: () => assert.fail('HTTP reset'), end: () => {}, hold: () => {}, took: () => {} };
   net.serve = async (_, r) => { calls.push([r.target, Buffer.concat(r.parts).toString()]); return true; };
   net.http(c, 'test', false, 80);
   const body = 'abc'.repeat(10000);

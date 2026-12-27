@@ -135,6 +135,7 @@ async function compileKernel(b) {
   const response = new Response(gunzip(b), { headers: { 'Content-Type': 'application/wasm' } });
   return WebAssembly.compileStreaming ? WebAssembly.compileStreaming(response) : WebAssembly.compile(await response.arrayBuffer());
 }
+const talks = new Map();
 const handlers = {
   async boot(d) {
     const st = d.state; if (st) try { st.dev = unflat(st.json, new Uint8Array(await new Response(unsqueeze(st.aux, st.gz)).arrayBuffer())); d.memory = st.dev.mem.bytes / 1048576; } catch (e) { send({ t: 'unloadable', why: e.message }); return; }
@@ -157,7 +158,7 @@ const handlers = {
     } catch (e) { if (!st && d.start && d.memory > 512) { d.memory -= 512; continue; } send({ t: 'crash', s: `${d.memory} MB of memory could not be allocated: ${e.message}` }); return; }
     send({ t: 'gpu', name: m.gpu ? m.gpu.name : '', why: Gpu.why }); if (m.gpu) m.gpu.onreset = () => send({ t: 'gpureset' });
     d.sizes.forEach((s, i) => { if (s) m.sizes[i] = s; });
-    net = m.o.net = new Network({ toGuest: (f, raw) => m.netInput(f, raw), relay: d.relay, wisp: d.wisp, corsProxy: d.corsProxy, online: on => send({ t: 'relay', on }), blocked: (host, port) => send({ t: 'blocked', host, port }), saved: st && st.dev.net, log: s => send({ t: 'netlog', s }) });
+    net = m.o.net = new Network({ toGuest: (f, raw) => m.netInput(f, raw), big: true, relay: d.relay, wisp: d.wisp, corsProxy: d.corsProxy, online: (on, why, wait) => send({ t: 'relay', on, why, wait }), blocked: (host, port, why) => send({ t: 'blocked', host, port, why }), saved: st && st.dev.net, log: s => send({ t: 'netlog', s }) });
     // Compile as the kernel inflates, while opening the disk and unpacking initramfs.
     const [mod, initrd] = await Promise.all([
       compileKernel(d.kernel),
@@ -181,7 +182,7 @@ const handlers = {
   input(d) { m && m.input(d.dev, d.ev); kick(); },
   canvas(d) { screen = d.canvas; if (fb) { screen.width = fb.w; screen.height = fb.h; } ctx = screen.getContext('2d', { alpha: false, desynchronized: true }); prev = null; kick(); },
   show(d) { visible = d.on; prev = null; kick(); },
-  relay(d) { if (net) net.setWisp(d.url); },
+  relay(d) { if (net && d.again) net.shaken(); else if (net) net.setWisp(d.url); },
   pic(d) {
     const p = pics.get(d.id), old = p && p.x && p.c; if (!p) return;
     p.c = d.canvas; p.x = p.b = null; if (p.res) win.res(d.id, p.res.res, p.res.opaque); else if (old) win.soft(p, d.id).drawImage(old, 0, 0);
@@ -193,6 +194,10 @@ const handlers = {
   async freeze() { await disk.freeze(); sendCopy({ t: 'frozen' }); },
   savestate(d) { asked = d; ctl(enc8('Z')); }, goon() { if (goOn) goOn(); goOn = null; },
   gpudebug(d) { if (!m || !m.gpu) return; Object.assign(m.gpu, d.set); if (d.lose) { const x = m.gpu.gl.getExtension('WEBGL_lose_context'); x.loseContext(); setTimeout(() => x.restoreContext(), 300); } },
-  async get(d) { try { const r = await net.get(d.port, d.path); send({ t: 'got', id: d.id, r }, [r.body.buffer]); } catch (e) { send({ t: 'got', id: d.id, err: e.message }); } },
+  // the page asks a server in the machine: once, or with a WebSocket that stays
+  async get(d) { try { const r = await net.request(d.port, d); send({ t: 'got', id: d.id, r }, [r.body.buffer]); } catch (e) { send({ t: 'got', id: d.id, err: e.message }); } },
+  async talk(d) { const tell = (ev, data) => send({ t: 'talk', id: d.id, ev, data }); try { const s = await net.talk(d.port, d.path, { protocols: d.protocols, onmessage: b => tell('message', b), onclose: c => { talks.delete(d.id); tell('close', c); } }); talks.set(d.id, s); tell('open', s.protocol); } catch (e) { tell('close', e.message); } },
+  say(d) { const s = talks.get(d.id); if (s) d.close ? s.close(d.close) : s.send(d.data); },
 };
 onmessage = e => { const f = handlers[e.data.t]; if (f) f(e.data); };
+addEventListener('online', () => { if (net) net.shaken(); });
