@@ -1,1 +1,1 @@
-process.env.PROGRAMS = `gimp; inkscape; vlc; mpv; audacity; xournalpp; feh`;  require('./x-try.js');
+process.env.PROGRAMS = `firefox; geany; gimp; inkscape; audacity=audacity; xournalpp; sqlitebrowser; vscodium`; require('./x-try.js');

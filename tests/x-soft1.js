@@ -1,1 +1,1 @@
-process.env.PROGRAMS = `cowsay=$cowsay hi; nodejs=$node -e "console.log(process.version)"; gnumeric; abiword; geany; mupdf; evince; htop=$htop --version; hexchat; netsurf-browser; meld`; process.env.REMOVE=1; require('./x-try.js');
+process.env.PROGRAMS = `cowsay=$cowsay hi; dosbox; superTux; openttd; armagetronad; neverball=neverball; mpv; gnome-mines; vlc; hexchat`; process.env.REMOVE=1; require('./x-try.js');

@@ -1,1 +1,1 @@
-process.env.PROGRAMS = `stellarium; scummvm; dosbox; retroarch; mgba; gitg; octave; zathura; gnuplot; R=$R --version; celestia`;  require('./x-try.js');
+process.env.PROGRAMS = `stellarium; octave=$octave-cli --version | head -n 1; R=$R --version | head -n 1; gitg; retroarch; xmoto; feh=feh /usr/share/pixmaps; lmms; darktable; gthumb; wireshark`; require('./x-try.js');
