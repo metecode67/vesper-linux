@@ -1,13 +1,15 @@
 #!/bin/sh
 # Runs once, before the services and the terminals.
+# Every start waits for the programs in here, and the first visit to the website for their download.  So busybox does the work: coreutils
+# would bring libcrypto along, and ip and mount their libraries, 3 MB in all.  What the shell can do itself needs no program.
+for c in mkdir chmod cp ln rm ip mount; do eval "$c() { /bin/busybox $c \"\$@\"; }"; done
 mkdir -p /var/log /var/cache /var/tmp /nix/store /usr/local/bin; chmod 1777 /var/tmp
 [ -f /run/vesper/ca-certificates.crt ] || cp /usr/share/vesper/ca-certificates.crt /run/vesper/ca-certificates.crt
-mkdir -p /run/user/0 /tmp/.X11-unix; chmod 700 /run/user/0; chmod 1777 /tmp/.X11-unix; rm -f /tmp/.X0-lock /tmp/.X11-unix/X0
+mkdir -p /run/user/0 /tmp/.X11-unix; chmod 700 /run/user/0; chmod 1777 /tmp/.X11-unix
 printf 'nameserver 10.0.2.3\n' > /run/vesper/resolv.conf
 ip link set lo up
-hostname -F /etc/hostname
 [ -e /etc/vesper/first-boot-done ] || { : > /etc/vesper/first-boot-done; }
-sysctl -qw kernel.printk=3 net.ipv4.ping_group_range='0 2147483647' vm.swappiness=0 vm.overcommit_memory=1 2>/dev/null
+{ echo 3 > /proc/sys/kernel/printk; echo 0 2147483647 > /proc/sys/net/ipv4/ping_group_range; echo 0 > /proc/sys/vm/swappiness; echo 1 > /proc/sys/vm/overcommit_memory; } 2>/dev/null
 # OpenGL: with the page's graphics card, or without one, when the browser has no WebGL.  Then the processor draws, which is slow
 ln -sfn /usr/lib/vesper/gl /run/vesper/gl && ln -sfn /usr/lib/vesper/gl64 /run/vesper/gl64 && mkdir -p /run/opengl-driver && ln -sfn /usr/lib/vesper/gl64 /run/opengl-driver/lib && ln -sfn /usr/share /run/opengl-driver/share
 # ./program.exe runs like any other program

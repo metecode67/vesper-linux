@@ -1,5 +1,6 @@
 #!/bin/sh
 # called by udhcpc with the lease in the environment
+ip() { /bin/busybox ip "$@"; }              # the other one is ten times as large, and every start waits for this
 case $1 in
 deconfig) ip addr flush dev "$interface"; ip link set "$interface" up;;
 bound|renew)

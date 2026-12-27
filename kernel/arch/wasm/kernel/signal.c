@@ -9,6 +9,7 @@
 #include <linux/entry-common.h>
 #include <linux/uaccess.h>
 #include <linux/ptrace.h>
+#include <asm/ia32.h>
 #include <asm/ucontext.h>
 #include <asm/sigcontext.h>
 #include <asm/syscall.h>
@@ -111,7 +112,10 @@ static void handle_signal(struct ksignal *ksig, struct pt_regs *regs)
 	if (stepping)
 		user_disable_single_step(current);
 	rseq_signal_deliver(ksig, regs);
-	failed = setup_frame(ksig, regs, sigmask_to_save());
+	if (unlikely(ksig->ka.sa.sa_flags & SA_IA32_ABI))
+		failed = ia32_setup_frame(ksig, regs, sigmask_to_save());
+	else
+		failed = setup_frame(ksig, regs, sigmask_to_save());
 	if (!failed)
 		regs->flags &= ~(FL_DF | FL_RF | FL_TF);
 	signal_setup_done(failed, ksig, stepping);
@@ -141,7 +145,7 @@ void arch_do_signal_or_restart(struct pt_regs *regs)
 			regs->ip -= 2;
 			break;
 		case -ERESTART_RESTARTBLOCK:
-			regs->ax = __NR_restart_syscall;
+			regs->ax = in_ia32_syscall() ? __NR_ia32_restart_syscall : __NR_restart_syscall;
 			regs->ip -= 2;
 			break;
 		}
