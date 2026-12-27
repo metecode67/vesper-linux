@@ -124,3 +124,6 @@ test('scripts of a page: "location" and "import" are found, and nothing else', (
   for (const [a, b] of [['location.href = "/x"', '__place.href = "/x"'], ['window.location = u', '__place.href = u'], ['document.location.hash', '__place.hash'], ['if (location == u) go(self.location)', 'if (__place == u) go(__place)'], ['const { host } = location', 'const { host } = __place'], ['f({ location })', 'f({ location:__place })'], ['import("./a.js")', '__vesper.import(at,"./a.js")']]) assert.equal(placed(a, 'at'), b);
   for (const a of ['a.location = 1', '"location"', '/location/.test(x)', '// location', '`location`', 'var location = 1; location++', 'function f(location) { return location.x }', '({ location: 1 })', 'x = { a: 1, location: y }', 'location => location.pathname', 'allocation.x']) assert.equal(placed(a, 'at'), a);
 });
+require('./site.js');       // the website form: what it loads, keeps and gives up
+
+require('./text.js');      // what the editor does with texts
