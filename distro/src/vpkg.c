@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -1417,7 +1418,7 @@ static struct root *roots(int *n)
  */
 static const char *dress(struct path *p)
 {
-	static const char *const shy[] = { "vlc", "hexchat", "kate", "dolphin", "konsole", "wireshark-qt", "wireshark", "tor-browser", "weechat" };
+	static const char *const shy[] = { "vlc", "hexchat", "kate", "dolphin", "konsole", "wireshark-qt", "wireshark", "tor-browser", "weechat", "lmms" };
 	static const char *const boxes[] = { "lib/*/chrome-sandbox", "libexec/*/chrome-sandbox", "share/*/chrome-sandbox", "opt/*/chrome-sandbox", "opt/*/*/chrome-sandbox" };
 	bool chrome = false;
 	char b[512];
@@ -1560,15 +1561,27 @@ static void stopped(int sig)		/* by hand, not with the whole tab: what is in its
 		sure();
 	_exit(128 + sig);
 }
+/* The window and a terminal, or two terminals: one would take away what the other has just loaded.  It is held until this process ends. */
+static void one_at_a_time(void)
+{
+	int f = open(DB "/lock", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+
+	if (f >= 0 && flock(f, LOCK_EX | LOCK_NB) && errno == EWOULDBLOCK) {
+		fprintf(stderr, "Waiting for another vpkg to finish\n");
+		while (flock(f, LOCK_EX) && errno == EINTR)
+			;
+	}
+}
 static void prepare(void)
 {
 	if (geteuid())
 		die("only root can change what is installed");
-	signal(SIGINT, stopped);
-	signal(SIGTERM, stopped);
 	mkdirs(STORE);
 	mkdirs(DB "/info");
 	mkdirs(DB "/roots");
+	one_at_a_time();
+	signal(SIGINT, stopped);
+	signal(SIGTERM, stopped);
 	after_a_crash();
 }
 /* Does this build contain the main program?  The cache has a list of files for each: NAME: { then its attributes; a directory has "entries" first. */
