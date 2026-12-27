@@ -19,6 +19,8 @@ function sharesChanged() {
 function shareName(n) { n = [...n].map(c => c < ' ' || '/\\\x7f'.includes(c) ? '-' : c).join('').replace(/^[.\s-]+|[.\s:]+$/g, '').slice(0, 80) || 'Folder'; for (let i = 1; ; i++) { const x = i > 1 ? `${n} ${i}` : n; if (!shares.has(x)) return x; } }
 async function sameShare(handle) { for (const s of shares.values()) if (s.handle && await s.handle.isSameEntry(handle).catch(() => false)) return s; return null; }
 const quietly = c => fs.sh(c).catch(() => {});
+// A machine that was saved with folders goes on without them: what waits for them gets an error
+const CUT = String.raw`grep ' hostfolder ' /proc/mounts | cut -d' ' -f2 | sed 's/\\/\\0/g' | while read -r d; do d=$(printf %b "$d"); umount -f "$d" 2>/dev/null || umount -l "$d"; rmdir "$d"; done`;
 
 async function connectShare(s) {
   if (!guestReady) throw new Error('Vesper is still starting.'); const at = sh(mountOf(s));
@@ -85,7 +87,7 @@ let shareNews = new Set(), shareTimer = 0;
 function shareSays(d) {
   const s = shares.get(d.name);
   if (d.id) { const f = askedFiles.get(d.id); askedFiles.delete(d.id); if (f) d.err ? f[1](new Error(d.err)) : f[0](d.r); }
-  else if (d.what === 'start') { for (const x of [...shares.values()]) { x.on = false; if (!x.handle) shares.delete(x.name); } unsavedFiles = 0; sharesChanged(); }
+  else if (d.what === 'start') { for (const x of [...shares.values()]) { x.on = false; if (!x.handle) shares.delete(x.name); } unsavedFiles = 0; sharesChanged(); if (waking) { const t = setInterval(() => { if (guestReady) { clearInterval(t); quietly(CUT); } }, 300); } }
   else if (d.what === 'unsaved') unsavedFiles = d.more;
   else if (d.what === 'failed') toast(`${d.more.path} could not be written to your computer: ${d.more.why}`, true);
   else if (d.what === 'refused') shareRefused = true;

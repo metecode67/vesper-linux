@@ -130,3 +130,13 @@
  	val->bufferram = nr_blockdev_pages();
  	val->totalhigh = totalhigh_pages();
  	val->freehigh = nr_free_highpages();
+--- a/fs/fuse/file.c
++++ b/fs/fuse/file.c
+@@ -488,6 +488,7 @@
+ 
+ 	memset(&inarg, 0, sizeof(inarg));
+ 	inarg.fh = ff->fh;
++	inarg.padding = file_count(file) == 1;	/* for arch/wasm/drivers/folder.c: the last one */
+ 	inarg.lock_owner = fuse_lock_owner_id(fm->fc, id);
+ 	args.opcode = FUSE_FLUSH;
+ 	args.nodeid = get_node_id(inode);

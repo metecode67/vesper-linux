@@ -1,6 +1,5 @@
-// A folder of this computer with the handles that browsers have (FileSystemDirectoryHandle), for tests in Node.
+// A folder of this computer with the handles that browsers have (FileSystemDirectoryHandle), for tests in Node (tests/share.js).
 //   FOLDER=NAME:PATH ./run.sh ...: tests/boot.js connects it, for mount -t hostfolder NAME /mnt/NAME; RO=1 read-only, MOVE=0 as in browsers that cannot rename
-//   node tests/hostdir.js: boots the machine and tries everything on a folder in /tmp
 'use strict';
 const fs = require('fs'), path = require('path'), P = fs.promises;
 const no = (name, msg = '') => { throw new DOMException(msg, name); }, stat = p => P.stat(p).catch(() => null);
