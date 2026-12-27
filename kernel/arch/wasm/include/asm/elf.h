@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-/* We run x86_64 ELF binaries. */
+/* We run ELF binaries for x86_64, and for i386 (fs/compat_binfmt_elf.c). */
 #ifndef _ASM_WASM_ELF_H
 #define _ASM_WASM_ELF_H
 #include <linux/thread_info.h>
 #include <asm/ptrace.h>
 #include <asm/user.h>
+#include <asm/user32.h>
 #include <asm/auxvec.h>
 
 typedef unsigned long elf_greg_t;
@@ -25,7 +26,22 @@ extern unsigned int x86_elf_hwcap;
 #define ELF_PLAT_INIT(_r, load_addr) do { } while (0)
 #define CORE_DUMP_USE_REGSET
 
-#define STACK_RND_MASK		0x3fffff
+#define STACK_RND_MASK		(test_thread_flag(TIF_ADDR32) ? 0x7ff : 0x3fffff)
+
+void set_personality_64bit(void);
+void set_personality_ia32(void);
+#define SET_PERSONALITY(ex)	set_personality_64bit()
+
+typedef struct user_regs_struct32 compat_elf_gregset_t;
+#define compat_elf_check_arch(x) ((x)->e_machine == EM_386 || (x)->e_machine == EM_486)
+#define COMPAT_SET_PERSONALITY(ex) set_personality_ia32()
+#define compat_start_thread	compat_start_thread
+#define COMPAT_ELF_PLATFORM	"i686"
+#define COMPAT_ELF_HWCAP2	0
+#define COMPAT_ELF_ET_DYN_BASE	(TASK_UNMAPPED_BASE + 0x1000000)
+/* programs from before there was PT_GNU_STACK may run code anywhere */
+#define compat_elf_read_implies_exec(ex, stk) ((stk) == EXSTACK_DEFAULT)
+#define COMPAT_ARCH_DLINFO	NEW_AUX_ENT(AT_MINSIGSTKSZ, 1024 + 512)
 
 struct linux_binprm;
 static inline bool arch_syscall_is_vdso_sigreturn(struct pt_regs *regs) { return false; }

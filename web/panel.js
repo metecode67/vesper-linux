@@ -47,7 +47,7 @@ const BUILTIN = { files: () => openFiles(HOME), terminal: () => newShell(), edit
 // ------------------------------------------------------------- the menu
 const inCategory = (id, names) => [...APPS.filter(a => a.c === id && (!a.if || has[a.if])), ...extra.filter(a => !a.hidden && !known.some(k => k.x === a.id) && (CATS.find(c => a.cats.some(x => c[3].split(' ').includes(x))) || CATS[0])[0] === id)].sort((a, b) => collate(a.n, b.n));
 const asItem = a => ({ label: a.n, icon: iconFor(a), title: a.d, run: () => runApp(a), ctx: a.h ? null : () => [{ label: 'Add to the desktop', icon: 'plus', run: () => pin(a) }] });
-const leaveMenu = () => [{ label: 'Sleep', icon: 'moon', title: 'Keep the programs that are open in this browser, and go on later', run: () => sleep() }, { label: 'Restart', icon: 'reload', run: () => ctl('B') }, { label: 'Shut down', icon: 'power', run: () => ctl('Q') }];
+const leaveMenu = () => [{ label: 'Sleep', icon: 'moon', title: 'Keep the programs that are open in this browser, and go on later', run: () => sleep() }, { label: 'Restart', icon: 'reload', run: () => turnOff('B') }, { label: 'Shut down', icon: 'power', run: () => turnOff('Q') }];
 function startMenu(show = !openMenus.some(m => m.start)) {
   closeMenus(); if (!show) return; if (guestReady) loadApps(); const r = $('#start').getBoundingClientRect();
   const m = popup([...CATS.map(([id, n, ic]) => inCategory(id).length ? { label: n, icon: ic, sub: () => inCategory(id).map(asItem) } : null), '-',
@@ -76,7 +76,7 @@ $('#launch').append(...[['Files', 'folder', () => openFiles(HOME)], ['Web', 'glo
 let hiddenByButton = [];
 function showDesktop() {
   const l = [...Win.all].filter(w => !w.minimized && !w.quiet && w.desk === Win.desk && w.root.isConnected);
-  if (l.length) { hiddenByButton = l; for (const w of l) { w.minimized = true; w.root.classList.add('gone'); if (w.onshow) w.onshow(false); } Win.none(); space.focus({ preventScroll: true }); drawPager(); } else { for (const w of hiddenByButton) if (!w.gone && w.minimized) w.minimize(false); hiddenByButton = []; }
+  if (l.length) { hiddenByButton = l; for (const w of l) { w.minimized = true; w.root.classList.add('gone'); if (w.onshow) w.onshow(false); } Win.none(); toIcons(); drawPager(); } else { for (const w of hiddenByButton) if (!w.gone && w.minimized) w.minimize(false); hiddenByButton = []; }
 }
 const pager = $('#pager'); pager.append(...[0, 1].map(n => el('button', { class: 'desk', title: `Workspace ${n + 1}`, 'aria-label': `Workspace ${n + 1}`, onclick: () => Win.goto(n) })));
 pager.addEventListener('wheel', e => Win.goto(e.deltaY > 0 ? 1 : 0), { passive: true });

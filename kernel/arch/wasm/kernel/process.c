@@ -14,6 +14,7 @@
 #include <linux/slab.h>
 #include <linux/personality.h>
 #include <asm/wasm.h>
+#include <asm/ia32.h>
 #include <asm/processor.h>
 #include <asm/mmu_context.h>
 #include "../emu/x86cpu.h"
@@ -71,6 +72,8 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
 	childregs->ax = 0;
 	if (args->stack)
 		childregs->sp = args->stack;
+	if ((args->flags & CLONE_SETTLS) && in_ia32_syscall())
+		return x86_set_thread_area(p, -1, (void __user *)args->tls, false);
 	if (args->flags & CLONE_SETTLS) {
 		p->thread.fs_base = args->tls;
 		p->thread.sel[SEG_FS] = 0;

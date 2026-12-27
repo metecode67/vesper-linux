@@ -111,6 +111,7 @@ test('custom Ethernet bypasses Wisp and switching off Wisp closes pending connec
   } finally { globalThis.WebSocket = original; }
 });
 
+<<<<<<< HEAD
 // ---- a machine's end of TCP, just enough for these tests: it takes what comes in order, and loses the frames that lose(frame) says
 class Peer {
   constructor(net, lose = () => false) { Object.assign(this, { net, lose, seq: 1000, ack: 0, got: [], port: 30000, sent: [], win: 4096, gone: false, fin: false, quiet: false }); net.o.toGuest = f => { this.sent.push(f); if (!lose(f)) queueMicrotask(() => this.take(f)); return true; }; }
@@ -193,3 +194,8 @@ test('a program that reads slowly holds its own data back, and the count of what
   const r = relays((k, id, d, tell) => { if (k === 1) for (let i = 0; i < 40; i++) tell(2, id, Buffer.alloc(50000, i)); }), net = new Network({ wisp: 'wss://relay.test/' });
   try { await until(() => net.wisp.up); const p = new Peer(net); p.win = 0; p.open('10.1.2.3', 4000); await until(() => p.up); const [l] = net.wisp.links; await until(() => l.queued > 1e6); p.win = 65535; p.seg(16); await until(() => Buffer.concat(p.got).length === 2e6); assert.equal(l.queued, 0); assert.ok(Buffer.concat(p.got).every((x, i) => x === Math.floor(i / 50000))); } finally { net.setWisp(''); r.end(); }
 });
+=======
+require('./site.js');       // the website form: what it loads, keeps and gives up
+
+require('./text.js');      // what the editor does with texts
+>>>>>>> claude/v31-next
