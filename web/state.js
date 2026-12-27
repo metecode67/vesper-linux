@@ -14,7 +14,7 @@ async function pageState() {
     terms: [...terms.values()].map(t => ({ port: t.port, name: t.name, title: t.win.title, icon: t.o, cols: t.term.cols, rows: t.term.rows, away: !!t.win.away, text: t.keep.serialize({ scrollback: 4000 }), geo: mark(t.win) })),
     views: views.map(v => ({ p: v.p, tree: v.tree, icon: v.icon ? base64(v.icon) : null, geo: v.win ? mark(v.win) : null })), up: dusk.up, cursor: dusk.cursor ? base64(dusk.cursor) : null, text: dusk.text || '',
     files: [...fileWins].map(f => ({ tabs: f.tabs.map(t => t.path).filter(Boolean), at: f.tabs.indexOf(f.view), geo: mark(f.win) })), watches: [...fs.watchers.keys()], calls: fs.n,
-    editors: [...Win.all].filter(w => w.editing).map(w => ({ path: w.editing(), draft: w.draft(), geo: mark(w) })), screen: screenWin && screenWin.used ? mark(screenWin) : null,
+    editors: [...editors].map(e => ({ ...e.win.texts(), geo: mark(e.win) })), screen: screenWin && screenWin.used ? mark(screenWin) : null,
   };
 }
 function restorePage(s) {
@@ -28,7 +28,7 @@ function restorePage(s) {
   for (const v of s.views) if (v.geo && v.p.kind === 'window') later(v.geo, () => show(v));
   fs.n = s.calls || 0; fs.up = true; for (const id of s.watches || []) fs.send('0', 'unwatch', String(id));
   for (const f of s.files) later(f.geo, () => { const w = openFiles(f.tabs[0] || HOME); for (const p of f.tabs.slice(1)) w.newTab(p); if (w.tabs[f.at]) w.show(w.tabs[f.at]); return w.win; });
-  for (const e of s.editors) later(e.geo, () => openEditor(e.path, e.draft));
+  for (const e of s.editors) later(e.geo, () => restoreEditor(e));
   if (s.screen) later(s.screen, () => { const w = openScreen(true); w.used = true; return w; });
   let front = null; for (const [, g, f] of jobs.sort((a, b) => a[0] - b[0])) { const w = f(); if (w && g && !w.away) { setGeo(w, g); if (g.on) front = w; } }
   for (const v of s.views) if (!v.geo || v.p.kind !== 'window') show(v);
