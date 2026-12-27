@@ -209,7 +209,7 @@ class FolderTree {
       case 27: { const fh = this.fh++; this.dirs.set(fh, null); return this.gotOpen(fh); }
       case 28: case 44: return this.readdir(n, u32(0), u32(8), u32(16), op === 44);
       case 29: this.dirs.delete(u32(0)); return 0;
-      case 25: return n.draft && u32(0) === 1 && u32(12) ? this.inTurn(n, () => this.commit(n, false, true)) : 0;       // FLUSH: a program closes it, and nobody else has got it from that one (see generic.patch)
+      case 25: return n.draft && u32(0) === 1 && u32(12) ? this.inTurn(n, () => this.commit(n, n.writers < 2, true)) : 0;       // FLUSH: a program closes it, and nobody else has got it from that one (see generic.patch)
       case 20: return n.draft ? this.inTurn(n, () => this.commit(n)) : 0;
       case 30: return 0;
       case 6: case 13: ro(); return E.PERM;       // no links
