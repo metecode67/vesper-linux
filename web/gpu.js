@@ -50,25 +50,25 @@ class Gpu {
   }
   constructor(memory, canvas, gl, { irq, log }) {
     Object.assign(this, { canvas, gl, irq, log }); this.u8 = new Uint8Array(memory.buffer); this.u16 = new Uint16Array(memory.buffer); this.u32 = new Uint32Array(memory.buffer); this.dv = new DataView(memory.buffer);
-    this.q = []; this.res = new Map(); this.ctxs = new Map(); this.stage = new Uint8Array(1 << 20); this.warned = new Set(); this.extra = 0; this.waits = []; this.held = []; this.frames = []; this.setup();
+    this.q = []; this.res = new Map(); this.ctxs = new Map(); this.stage = new Uint8Array(1 << 20); this.warned = new Set(); this.extra = 0; this.waits = []; this.held = []; this.frames = []; this.gone = 0; this.setup();
     canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; }); canvas.addEventListener('webglcontextrestored', () => { this.lost = false; this.vao = null; this.setup(); this.rebuild(); this.onreset && this.onreset(); });
   }
   setup() {
     const gl = this.gl; this.fmts = GpuFormats(gl);
     const info = gl.getExtension('WEBGL_debug_renderer_info'), g = p => gl.getParameter(p); this.name = String(g(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)).replace(/^ANGLE \((.*)\)$/, '$1');
     this.lim = { tex: g(gl.MAX_TEXTURE_SIZE), t3: g(gl.MAX_3D_TEXTURE_SIZE), cube: g(gl.MAX_CUBE_MAP_TEXTURE_SIZE), layers: g(gl.MAX_ARRAY_TEXTURE_LAYERS), draw: Math.min(8, g(gl.MAX_DRAW_BUFFERS), g(gl.MAX_COLOR_ATTACHMENTS)), attr: Math.min(16, g(gl.MAX_VERTEX_ATTRIBS)), vtex: g(gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS), ftex: Math.min(16, g(gl.MAX_TEXTURE_IMAGE_UNITS)), units: g(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS), ubo: g(gl.MAX_UNIFORM_BLOCK_SIZE), uoff: Math.max(256, g(gl.UNIFORM_BUFFER_OFFSET_ALIGNMENT)), uvec: Math.min(g(gl.MAX_VERTEX_UNIFORM_VECTORS), g(gl.MAX_FRAGMENT_UNIFORM_VECTORS)), point: g(gl.ALIASED_POINT_SIZE_RANGE)[1], line: g(gl.ALIASED_LINE_WIDTH_RANGE)[1], vary: g(gl.MAX_VARYING_VECTORS) };
-    const an = gl.getExtension('EXT_texture_filter_anisotropic'); this.aniso = an ? g(an.MAX_TEXTURE_MAX_ANISOTROPY_EXT) : 1; this.anisoP = an && an.TEXTURE_MAX_ANISOTROPY_EXT; this.idb = gl.getExtension('OES_draw_buffers_indexed'); this.pmode = gl.getExtension('WEBGL_polygon_mode'); this.clampZ = gl.getExtension('EXT_depth_clamp'); this.poc = gl.getExtension('EXT_polygon_offset_clamp'); this.pv = gl.getExtension('WEBGL_provoking_vertex');
+    const an = gl.getExtension('EXT_texture_filter_anisotropic'); this.aniso = an ? g(an.MAX_TEXTURE_MAX_ANISOTROPY_EXT) : 1; this.anisoP = an && an.TEXTURE_MAX_ANISOTROPY_EXT; this.idb = gl.getExtension('OES_draw_buffers_indexed'); this.pmode = gl.getExtension('WEBGL_polygon_mode'); this.clampZ = gl.getExtension('EXT_depth_clamp'); this.poc = gl.getExtension('EXT_polygon_offset_clamp'); this.pv = gl.getExtension('WEBGL_provoking_vertex'); this.bfe = gl.getExtension('WEBGL_blend_func_extended');
     this.shaders = new Map(); this.programs = new Map(); this.fbos = new Map(); this.samplers = new Map(); this.reset();
   }
   warn(k, ...a) { if (!this.warned.has(k)) { this.warned.add(k); this.log(`gpu: ${k} ${a.join(' ')}`); } }
   reset() {                            // what WebGL has at the moment, as far as we know
-    const gl = this.gl; this.now = { prog: null, fbo: undefined, units: [], samp: [], cap: new Map(), attr: [], vp: '', sc: '', ub: [] }; gl.bindVertexArray(this.vao ||= gl.createVertexArray()); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.pixelStorei(gl.PACK_ALIGNMENT, 1); gl.disable(gl.DITHER); gl.enable(gl.SCISSOR_TEST);
+    const gl = this.gl; this.now = { prog: null, fbo: undefined, units: [], samp: [], cap: new Map(), attr: [], same: [], vp: null, sc: null, ub: [], ab: null, ib: null }; gl.bindVertexArray(this.vao ||= gl.createVertexArray()); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.pixelStorei(gl.PACK_ALIGNMENT, 1); gl.disable(gl.DITHER); gl.enable(gl.SCISSOR_TEST);
   }
   // Everything anew in WebGL: after a reset of the real card, or in a machine that was loaded.  Textures are empty then.
   rebuild() {
-    for (const m of [this.shaders, this.programs, this.fbos, this.samplers]) m.clear(); this.own = this.quads = this.dummies = this.vao = this.ibo = this.zero = this.turns = null; this.ring = []; this.frames = []; this.attrs = 0; this.reset();
-    for (const r of [...this.res.values()]) if (r.id < 0) this.res.delete(r.id); else { r.other = r.packs = r.tbo = r.turns = r.part = r.mirror = null; if (r.target) this.texture(r); else r.gl = {}; }
-    for (const c of this.ctxs.values()) for (const s of c.subs.values()) { s.fbd = null; s.qs = []; for (const o of s.objs.values()) { delete o.s0; delete o.s1; delete o.s2; delete o.s3; } for (const l of s.st.cb) for (const x of l) if (x) x.gl = null; }
+    for (const m of [this.shaders, this.programs, this.fbos, this.samplers]) m.clear(); this.own = this.quads = this.dummies = this.vao = this.ibo = this.zero = this.turns = this.feeds = this.spell = null; this.ring = []; this.frames = []; this.attrs = 0; this.reset();
+    for (const r of [...this.res.values()]) if (r.id < 0) this.res.delete(r.id); else { r.other = r.packs = r.tbo = r.turns = r.part = r.mirror = r.far = null; if (r.target) this.texture(r); else r.gl = {}; }
+    for (const c of this.ctxs.values()) for (const s of c.subs.values()) { s.fbd = s.prog = s.view = null; s.qs = []; for (const o of s.objs.values()) o.x = null; for (const l of s.st.cb) for (const x of l) if (x) x.gl = null; }
   }
   // ------------------------------------------------------------ in a saved machine
   async idle() { while (this.waits.length || this.held.length) await new Promise(r => setTimeout(r, 2)); }
@@ -77,15 +77,15 @@ class Gpu {
     const but = (o, ...no) => Object.fromEntries(Object.entries(o).filter(([k]) => !no.includes(k))), res = [], lost = this.lost;
     for (const r of this.res.values()) if (r.id >= 0) {
       const x = { id: r.id, target: r.target, format: r.format, bind: r.bind, w: r.w, h: r.h, d: r.d, layers: r.layers, levels: r.levels, samples: r.samples, pages: r.pages, room: r.room };
-      if (!r.target) x.data = r.data; else if (r.f.n !== 126 && !lost) { x.tex = []; Gpu.levels(r, (l, box) => x.tex.push(this.read(r, l, box))); } res.push(x);
+      if (!r.target) { if (!lost) this.near(r); x.data = r.data; } else if (r.f.n !== 126 && !lost) { x.tex = []; Gpu.levels(r, (l, box) => x.tex.push(this.read(r, l, box))); } res.push(x);
     }
-    const ctxs = [...this.ctxs].map(([id, c]) => ({ id, sub: c.sub, subs: [...c.subs].map(([k, s]) => ({ k, st: { ...s.st, cb: s.st.cb.map(l => l.map(x => x && but(x, 'gl'))) }, objs: [...s.objs.values()].map(o => but(o, 'tgsi', 'no', 's0', 's1', 's2', 's3', 'parts')) })) }));
+    const ctxs = [...this.ctxs].map(([id, c]) => ({ id, sub: c.sub, subs: [...c.subs].map(([k, s]) => ({ k, st: { ...s.st, cb: s.st.cb.map(l => l.map(x => x && but(x, 'gl', 'i'))) }, objs: [...s.objs.values()].map(o => but(o, 'tgsi', 'x', 'vf', 'parts')) })) }));
     return { q: this.q, res, ctxs };
   }
   load(x) {
     this.q = x.q.map(q => q || undefined);
     for (const { pages, room, data, tex, ...o } of x.res) { this.create(o.id, o); const r = this.res.get(o.id); r.pages = pages; r.room = room; if (data) r.data.set(data); if (tex) { let i = 0; Gpu.levels(r, (l, box) => { if (tex[i]) this.write(r, l, box, this.layout(r, l, box, 0, 0), tex[i]); i++; }); } }
-    for (const c of x.ctxs) this.ctxs.set(c.id, { sub: c.sub, subs: new Map(c.subs.map(s => { const n = this.newSub(); Object.assign(n.st, s.st); for (const l of n.st.cb) l.ver = ++n.cver; for (const o of s.objs) n.objs.set(o.id, o); return [s.k, n]; })) });
+    for (const c of x.ctxs) this.ctxs.set(c.id, { sub: c.sub, subs: new Map(c.subs.map(s => { const n = this.newSub(); Object.assign(n.st, s.st); for (const l of n.st.cb) for (const x of l) if (x) x.ver = ++n.cver; for (const o of s.objs) n.objs.set(o.id, o); return [s.k, n]; })) });
   }
   // ------------------------------------------------------------ what the machine has to wait for
   // The card does its work later than we ask for it.  Where that matters -- answers to questions, too many pictures on their way --
@@ -175,7 +175,7 @@ class Gpu {
   samplesOf(f) { const gl = this.gl; if (f.ms === undefined) { const s = (f.r || f.k === 'd') && !f.z && f.k !== 'i' && f.k !== 'u' ? gl.getInternalformatParameter(gl.RENDERBUFFER, f.i, gl.SAMPLES) : null; f.ms = s && s.length ? s[0] : 1; } return f.ms; }
   // Antialiasing: programs draw into r.rb, which has four samples, and everything else uses r.tex, their average.  r.at: 1 or 2 if only r.rb or r.tex is up to date
   average(r) {
-    if (r.at !== 1) return; r.at = 0; const gl = this.gl, d = r.f.k === 'd', a = { c: d ? [] : [{ r, level: 0, z: 0 }], z: d ? { r, level: 0, z: 0 } : null }, D = this.target(a); if (!d) this.drawBuffers(D, 1, 1); const S = this.target({ ...a, ms: true }); if (!d) gl.readBuffer(gl.COLOR_ATTACHMENT0);
+    if (r.at !== 1) return; r.at = 0; const gl = this.gl, d = r.f.k === 'd', a = { c: d ? [] : [{ r, level: 0, z: 0 }], z: d ? { r, level: 0, z: 0 } : null }, D = this.target(a); if (!d) this.drawBuffers(D, 1, 1); const S = this.target({ c: a.c, z: a.z, ms: true }); if (!d) gl.readBuffer(gl.COLOR_ATTACHMENT0);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, D.o); this.cap(gl.SCISSOR_TEST, false); gl.blitFramebuffer(0, 0, r.w, r.h, 0, 0, r.w, r.h, d ? gl.DEPTH_BUFFER_BIT | (r.f.st ? gl.STENCIL_BUFFER_BIT : 0) : gl.COLOR_BUFFER_BIT, gl.NEAREST); this.now.fbo = undefined;
   }
   spread(r) {
@@ -194,11 +194,12 @@ class Gpu {
   }
   plain(r, written) { if (r.part) this.whole(r); if (r.rb) { this.average(r); if (written) r.at = 2; } }
   destroy(id) {
-    const r = this.res.get(id); if (!r) return; this.res.delete(id); const gl = this.gl; if (r.other) for (const x of r.other.values()) this.destroy(x.id); if (r.mirror) this.destroy(r.mirror.id);
-    if (r.rb) gl.deleteRenderbuffer(r.rb); if (r.tex) { gl.deleteTexture(r.tex); this.now.units.forEach((x, i) => { if (x === r.tex) this.now.units[i] = null; }); for (const [k, f] of this.fbos) if (f.on.includes(r)) { gl.deleteFramebuffer(f.o); this.fbos.delete(k); this.now.fbo = undefined; } }
-    if (r.gl) for (const k in r.gl) if (r.gl[k].b) { gl.deleteBuffer(r.gl[k].b); this.now.attr = []; this.now.ub = []; } if (r.tbo) gl.deleteTexture(r.tbo.tex); if (r.turns) for (const t of r.turns.values()) gl.deleteBuffer(t.b);
+    const r = this.res.get(id); if (!r) return; this.res.delete(id); this.gone++; const gl = this.gl; if (r.other) for (const x of r.other.values()) this.destroy(x.id); if (r.mirror) this.destroy(r.mirror.id);
+    if (r.rb) gl.deleteRenderbuffer(r.rb); if (r.tex) { gl.deleteTexture(r.tex); this.now.units.forEach((x, i) => { if (x === r.tex) this.now.units[i] = null; }); for (const [k, f] of this.fbos) if (f.on.includes(r)) { gl.deleteFramebuffer(f.o); f.dead = true; this.fbos.delete(k); this.now.fbo = undefined; } }
+    if (r.gl) for (const k in r.gl) if (r.gl[k].b) { gl.deleteBuffer(r.gl[k].b); this.now.attr = []; this.now.ub = []; this.now.ab = this.now.ib = null; } if (r.tbo) gl.deleteTexture(r.tbo.tex); if (r.turns) for (const t of r.turns.values()) { gl.deleteBuffer(t.b); this.now.ib = null; }
   }
-  bind(unit, target, tex) { const gl = this.gl, n = this.now; if (n.units[unit] === tex) return; if (n.unit !== unit) { gl.activeTexture(gl.TEXTURE0 + unit); n.unit = unit; } gl.bindTexture(target, tex); n.units[unit] = tex; }
+  bind(unit, target, tex) { const gl = this.gl, n = this.now; if (n.units[unit] === tex) return; if (n.unit !== unit) { gl.activeTexture(gl.TEXTURE0 + unit); n.unit = unit; } gl.bindTexture(target, tex); n.units[unit] = tex; n.tx = null; }
+  samp(unit, s) { const n = this.now; if (n.samp[unit] === s) return; this.gl.bindSampler(unit, s); n.samp[unit] = s; n.tx = null; }
   // bytes [off, off + n) of what the machine attached to r; a view if they are in one piece there and `align` fits
   mem(r, off, n, align = 1) {
     const p = r.pages; let lo = 0, hi = p.length - 1; if (hi < 0 || off + n > r.room) { n = Math.max(0, Math.min(n, r.room - off)); if (!n) return new Uint8Array(0); }
@@ -249,7 +250,7 @@ class Gpu {
   }
   static half(v) { const f = Gpu.f1 ||= new Float32Array(1), u = Gpu.u1 ||= new Uint32Array(f.buffer); f[0] = v; const x = u[0], s = x >>> 16 & 0x8000, e = (x >>> 23 & 255) - 112, m = x & 0x7fffff; return e <= 0 ? e < -10 ? s : s | (m | 0x800000) >> 14 - e : e >= 31 ? s | 0x7c00 | ((x & 0x7fffffff) > 0x7f800000 ? 512 : 0) : s | e << 10 | m >> 13; }
   download(r, level, box, stride, ls, dst, off) {
-    if (!r.target) { this.put(dst, off, r.data.subarray(box.x, box.x + box.w)); return; } if (level >= r.levels || !box.w || !box.h || !box.d) return;
+    if (!r.target) { this.near(r); this.put(dst, off, r.data.subarray(box.x, box.x + box.w)); return; } if (level >= r.levels || !box.w || !box.h || !box.d) return;
     const l = this.layout(r, level, box, stride, ls), b = this.read(r, level, box); if (l.stride === l.row && (box.d === 1 || l.ls === l.row * l.by)) { this.put(dst, off, b); return; }
     for (let z = 0; z < box.d; z++) for (let y = 0; y < l.by; y++) { const o = (z * l.by + y) * l.row; this.put(dst, off + z * l.ls + y * l.stride, b.subarray(o, o + l.row)); }
   }
@@ -260,24 +261,33 @@ class Gpu {
   }
   // ------------------------------------------------------------ buffers: a copy here, and one in WebGL for every kind of use, which it does not let us mix
   static padded(n) { return n + 255 & ~255; }       // a block of constants in a shader has a multiple of 16 bytes, the buffer for it need not
-  touch(r, a, b) { r.ver++; for (const k in r.gl) { const g = r.gl[k]; g.lo = Math.min(g.lo, a); g.hi = Math.max(g.hi, Math.min(b, r.w)); } }
+  // what has changed: up to eight ranges, in the order in which they came
+  touch(r, a, b) {
+    r.ver++; if (b > r.w) b = r.w; if (a >= b) return;
+    for (const k in r.gl) {
+      const l = r.gl[k].l, n = l.length; if (n && a <= l[n - 1] && b >= l[n - 2]) { if (a < l[n - 2]) l[n - 2] = a; if (b > l[n - 1]) l[n - 1] = b; continue; } if (n < 16) { l.push(a, b); continue; }
+      let at = 0, best = Infinity; for (let i = 0; i < n; i += 2) { const more = Math.max(b, l[i + 1]) - Math.min(a, l[i]) - (l[i + 1] - l[i]); if (more < best) { best = more; at = i; } } l[at] = Math.min(l[at], a); l[at + 1] = Math.max(l[at + 1], b);
+    }
+  }
+  index(b) { if (this.now.ib !== b) { this.gl.bindBuffer(this.gl.ELEMENT_ARRAY_BUFFER, b); this.now.ib = b; } }
   buffer(r, kind) {
-    const gl = this.gl, t = kind === 'i' ? gl.ELEMENT_ARRAY_BUFFER : gl.COPY_WRITE_BUFFER; let g = r.gl[kind];
-    const all = () => { gl.bindBuffer(t, g.b); if (kind === 'u') { gl.bufferData(t, Gpu.padded(r.w), gl.DYNAMIC_DRAW); gl.bufferSubData(t, 0, r.data); } else gl.bufferData(t, r.data, gl.DYNAMIC_DRAW); };
-    if (!g) { g = r.gl[kind] = { b: gl.createBuffer(), lo: Infinity, hi: 0 }; all(); return g.b; }
-    if (g.lo < g.hi) { gl.bindBuffer(t, g.b); if (g.lo === 0 && g.hi === r.w) all(); else gl.bufferSubData(t, g.lo, r.data, g.lo, g.hi - g.lo); g.lo = Infinity; g.hi = 0; } return g.b;
+    if (r.far && kind !== 'v') this.near(r); let g = r.gl[kind]; if (g && !g.l.length) return g.b; const gl = this.gl, t = kind === 'i' ? gl.ELEMENT_ARRAY_BUFFER : gl.COPY_WRITE_BUFFER, first = !g; if (first) g = r.gl[kind] = { b: gl.createBuffer(), l: [] };
+    const l = g.l; if (kind === 'i') this.index(g.b); else gl.bindBuffer(t, g.b);
+    if (first || l[0] === 0 && l[1] === r.w) { if (kind === 'u') { gl.bufferData(t, Gpu.padded(r.w), gl.DYNAMIC_DRAW); gl.bufferSubData(t, 0, r.data); } else gl.bufferData(t, r.data, gl.DYNAMIC_DRAW); }
+    else for (let i = 0; i < l.length; i += 2) gl.bufferSubData(t, l[i], r.data, l[i], l[i + 1] - l[i]); l.length = 0; return g.b;
   }
   // ------------------------------------------------------------ targets
   // at: { c: [{ r, level, z }...], z: { r, level, z } }
   target(at, only) {
-    const gl = this.gl, k = at.c.map(c => c ? `${c.r.id}.${c.level}.${c.z}` : '-').join() + '/' + (at.z ? `${at.z.r.id}.${at.z.level}.${at.z.z}` : '') + (at.ms ? 'm' : ''); let f = this.fbos.get(k);
+    const gl = this.gl; if (at.fb && !at.fb.dead) { if (this.now.fbo !== at.fb) { gl.bindFramebuffer(gl.FRAMEBUFFER, at.fb.o); this.now.fbo = at.fb; } return at.fb; }
+    const k = at.c.map(c => c ? `${c.r.id}.${c.level}.${c.z}` : '-').join() + '/' + (at.z ? `${at.z.r.id}.${at.z.level}.${at.z.z}` : '') + (at.ms ? 'm' : ''); let f = this.fbos.get(k);
     if (!f) {
       f = { o: gl.createFramebuffer(), on: [...at.c, at.z].filter(Boolean).map(c => c.r), db: '' }; this.fbos.set(k, f); gl.bindFramebuffer(gl.FRAMEBUFFER, f.o); this.now.fbo = f;
       const att = (p, c) => { const { r } = c; if (at.ms) gl.framebufferRenderbuffer(gl.FRAMEBUFFER, p, gl.RENDERBUFFER, r.rb); else if (r.t === gl.TEXTURE_2D) gl.framebufferTexture2D(gl.FRAMEBUFFER, p, r.t, r.tex, c.level); else if (r.t === gl.TEXTURE_CUBE_MAP) gl.framebufferTexture2D(gl.FRAMEBUFFER, p, gl.TEXTURE_CUBE_MAP_POSITIVE_X + c.z, r.tex, c.level); else gl.framebufferTextureLayer(gl.FRAMEBUFFER, p, r.tex, c.level, c.z); };
       at.c.forEach((c, i) => c && att(gl.COLOR_ATTACHMENT0 + i, c)); if (at.z) att(at.z.r.f.st ? gl.DEPTH_STENCIL_ATTACHMENT : gl.DEPTH_ATTACHMENT, at.z);
-      const s = gl.checkFramebufferStatus(gl.FRAMEBUFFER); f.ok = s === gl.FRAMEBUFFER_COMPLETE; if (!f.ok) this.warn('framebuffer ' + s.toString(16), f.on.map(r => r.format)); if (this.fbos.size > 400) { const [o, v] = this.fbos.entries().next().value; if (v !== f) { gl.deleteFramebuffer(v.o); this.fbos.delete(o); } }
+      const s = gl.checkFramebufferStatus(gl.FRAMEBUFFER); f.ok = s === gl.FRAMEBUFFER_COMPLETE; if (!f.ok) this.warn('framebuffer ' + s.toString(16), f.on.map(r => r.format)); if (this.fbos.size > 400) { const [o, v] = this.fbos.entries().next().value; if (v !== f) { gl.deleteFramebuffer(v.o); v.dead = true; this.fbos.delete(o); } }
     }
-    if (this.now.fbo !== f) { gl.bindFramebuffer(gl.FRAMEBUFFER, f.o); this.now.fbo = f; } return f;
+    if (this.now.fbo !== f) { gl.bindFramebuffer(gl.FRAMEBUFFER, f.o); this.now.fbo = f; } return at.fb = f;
   }
   drawBuffers(f, bits, n) { const k = bits + ':' + n; if (f.db === k) return; f.db = k; const gl = this.gl, l = []; for (let i = 0; i < Math.max(1, n); i++) l.push(bits >> i & 1 ? gl.COLOR_ATTACHMENT0 + i : gl.NONE); gl.drawBuffers(l); }
   scratch(name, ifmt, w, h) {          // a picture for our own use, at least this large
@@ -295,14 +305,16 @@ class Gpu {
   quad(expr, tex, { fbo, x = 0, y = 0, w, h, u = [0, 0, 0, 0], nearest, out = 'vec4', kind = '', scissor, blend }) {
     if (this.now.q) this.uncount(); const gl = this.gl, k = kind + out + expr; let p = (this.quads ||= new Map()).get(k);
     if (!p) { p = this.build('#version 300 es\nout vec2 v; void main() { v = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.; gl_Position = vec4(v * 2. - 1., 0., 1.); }', `#version 300 es\nprecision highp float; precision highp int; uniform highp ${kind}sampler2D s; uniform vec4 u, r; in vec2 v; ${TGSI_HELP}\n${out === 'depth' ? '' : `out ${out} o;`} void main() { ${out === 'depth' ? 'gl_FragDepth' : 'o'} = ${expr}; }`); p.u = gl.getUniformLocation(p.o, 'u'); p.r = gl.getUniformLocation(p.o, 'r'); this.quads.set(k, p); }
-    if (fbo !== undefined) { gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); this.now.fbo = undefined; } gl.useProgram(p.o); this.now.prog = null; gl.uniform4fv(p.u, u); gl.uniform4f(p.r, x, y, w, h); this.bind(0, gl.TEXTURE_2D, tex); gl.bindSampler(0, this.sampler({ nearest })); this.now.samp[0] = null;
-    gl.viewport(x, y, w, h); this.now.vp = ''; if (scissor) { this.cap(gl.SCISSOR_TEST, true); gl.scissor(...scissor); this.now.sc = ''; } else this.cap(gl.SCISSOR_TEST, false); for (const c of [gl.DEPTH_TEST, gl.STENCIL_TEST, gl.CULL_FACE, gl.RASTERIZER_DISCARD]) this.cap(c, false); this.cap(gl.BLEND, !!blend); if (blend) { gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.blendEquation(gl.FUNC_ADD); } this.now.blend = null; gl.colorMask(true, true, true, true); this.now.mask = null; if (out === 'depth') { this.cap(gl.DEPTH_TEST, true); gl.depthFunc(gl.ALWAYS); gl.depthMask(true); this.now.dsa = null; }
-    if (this.attrs) { for (let i = 0; i < 16; i++) if (this.attrs >> i & 1) gl.disableVertexAttribArray(i); this.attrs = 0; this.now.attr = []; } gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (fbo !== undefined) { gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); this.now.fbo = undefined; } gl.useProgram(p.o); this.now.prog = null; gl.uniform4fv(p.u, u); gl.uniform4f(p.r, x, y, w, h); this.bind(0, gl.TEXTURE_2D, tex); this.samp(0, this.sampler({ nearest }));
+    gl.viewport(x, y, w, h); this.now.vp = null; if (scissor) { this.cap(gl.SCISSOR_TEST, true); gl.scissor(...scissor); this.now.sc = null; } else this.cap(gl.SCISSOR_TEST, false); for (const c of [gl.DEPTH_TEST, gl.STENCIL_TEST, gl.CULL_FACE, gl.RASTERIZER_DISCARD]) this.cap(c, false); this.cap(gl.BLEND, !!blend); if (blend) { gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.blendEquation(gl.FUNC_ADD); } this.now.blend = null; gl.colorMask(true, true, true, true); this.now.mask = null; if (out === 'depth') { this.cap(gl.DEPTH_TEST, true); gl.depthFunc(gl.ALWAYS); gl.depthMask(true); this.now.dsa = null; }
+    if (this.attrs) { for (let i = 0; i < 16; i++) if (this.attrs >> i & 1) gl.disableVertexAttribArray(i); this.attrs = 0; } gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
   sampler(o) { const gl = this.gl, k = o.nearest ? 'n' : 'l'; let s = this.samplers.get(k); if (!s) { s = gl.createSampler(); this.samplers.set(k, s); const m = o.nearest ? gl.NEAREST : gl.LINEAR; gl.samplerParameteri(s, gl.TEXTURE_MIN_FILTER, o.nearest ? gl.NEAREST_MIPMAP_NEAREST : gl.LINEAR_MIPMAP_NEAREST); gl.samplerParameteri(s, gl.TEXTURE_MAG_FILTER, m); for (const w of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.samplerParameteri(s, w, gl.CLAMP_TO_EDGE); } return s; }
-  cap(c, on) { const m = this.now.cap; if (m.get(c) === on) return; m.set(c, on); if (on) this.gl.enable(c); else this.gl.disable(c); }
-  build(v, f) {
-    const gl = this.gl, o = gl.createProgram(), sh = (t, s) => { let x = this.shaders.get(s); if (!x) { x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); this.shaders.set(s, x); } return x; }, a = sh(gl.VERTEX_SHADER, v), b = sh(gl.FRAGMENT_SHADER, f); gl.attachShader(o, a); gl.attachShader(o, b); gl.linkProgram(o);
+  cap(c, on) { const m = this.now.cap; if (m.get(c) === on) return; m.set(c, on); this.now.rs = null; if (on) this.gl.enable(c); else this.gl.disable(c); }
+  // How transform feedback is told to WebGL.  apart: every output has a buffer of its own; plain: all go to one, without gaps, as WebGL writes them
+  static feed({ o, st }) { let at = 0, plain = o.length > 0; for (const x of o) { plain &&= x.b === o[0].b && x.at === at; at += x.n; } plain &&= st[o[0].b] === at; return { all: at, plain, apart: !plain && o.length <= 4 && new Set(o.map(x => x.b)).size === o.length && o.every(x => x.at === 0 && st[x.b] === x.n) }; }
+  build(v, f, so) {
+    const gl = this.gl, o = gl.createProgram(), sh = (t, s) => { let x = this.shaders.get(s); if (!x) { x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); this.shaders.set(s, x); } return x; }, a = sh(gl.VERTEX_SHADER, v), b = sh(gl.FRAGMENT_SHADER, f); gl.attachShader(o, a); gl.attachShader(o, b); if (so) gl.transformFeedbackVaryings(o, so.o.map((_, i) => 'tf' + i), Gpu.feed(so).apart ? gl.SEPARATE_ATTRIBS : gl.INTERLEAVED_ATTRIBS); gl.linkProgram(o);
     if (!gl.getProgramParameter(o, gl.LINK_STATUS) && !gl.isContextLost()) { const la = gl.getShaderInfoLog(a), lb = gl.getShaderInfoLog(b); this.warn('shader', gl.getProgramInfoLog(o), la, lb, '\n' + (la ? v : f)); return { o, bad: true }; } return { o };
   }
   // ------------------------------------------------------------ pictures for the page

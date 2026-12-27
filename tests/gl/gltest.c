@@ -213,6 +213,46 @@ static void state(void)
 	if (on("map")) { GLuint b; glGenBuffers(1, &b); glBindBuffer(GL_COPY_WRITE_BUFFER, b); glBufferData(GL_COPY_WRITE_BUFFER, 4096, NULL, GL_DYNAMIC_DRAW); unsigned *p = glMapBufferRange(GL_COPY_WRITE_BUFFER, 1024, 1024, GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT); for (int i = 0; i < 256; i++) p[i] = i * i; glUnmapBuffer(GL_COPY_WRITE_BUFFER); glCopyBufferSubData(GL_COPY_WRITE_BUFFER, GL_COPY_WRITE_BUFFER, 1024, 3000, 400); unsigned g[4]; glGetBufferSubData(GL_COPY_WRITE_BUFFER, 3200, 16, g); printf("map: %u %u %u %u\n", g[0], g[1], g[2], g[3]); target(GL_RGBA8, 8, 8); program(VS, f); quad(); glBindBuffer(GL_PIXEL_PACK_BUFFER, b); glReadPixels(0, 0, 8, 8, GL_RGBA, GL_UNSIGNED_BYTE, 0); unsigned char *q = glMapBuffer(GL_PIXEL_PACK_BUFFER, GL_READ_ONLY); printf("pixel buffer: %.3f %.3f %.3f\n", q[100] / 255., q[101] / 255., q[103] / 255.); glUnmapBuffer(GL_PIXEL_PACK_BUFFER); glBindBuffer(GL_PIXEL_PACK_BUFFER, 0); errors("map"); }
 }
 
+/* transform feedback: what the vertex shader puts out, written to buffers */
+static void bytes(const char *name, GLuint b, int floats) { float p[400]; glBindBuffer(GL_COPY_READ_BUFFER, b); glGetBufferSubData(GL_COPY_READ_BUFFER, 0, floats * 4, p); printf("%s:", name); for (int i = 0; i < floats; i++) printf(" %.3f", p[i]); printf("\n"); errors(name); }
+static void feedback(void)
+{
+	static const float pos[] = { -1, -1, 1, -1, -1, 1, 1, 1, 0, 0, .5, .5 }; static const unsigned short idx[] = { 2, 1, 3, 0, 65535, 5, 4, 3, 1 }; GLuint b[3], in, ib, q[2], tf, va, p[4], n; char s[60];
+	static const char *V = "#version 330\nlayout(location=0) in vec2 p; layout(location=1) in float k; out vec3 a; out vec2 b; flat out ivec2 c; out float skip; void main() { a = vec3(p * 2., k); b = p.yx + float(gl_InstanceID) * 10.; c = ivec2(gl_VertexID, -7); skip = 5.; gl_Position = vec4(p, 0., 1.); }", *F = "#version 330\nin vec3 a; out vec4 o; void main() { o = vec4(a, 1.); }";
+	static const struct { const char *n; int mode, count, inst, index, first; } D[] = { { "points", GL_POINTS, 5, 1, 0, 1 }, { "triangles", GL_TRIANGLES, 5, 1, 0, 0 }, { "strip", GL_TRIANGLE_STRIP, 5, 1, 0, 0 }, { "fan", GL_TRIANGLE_FAN, 5, 1, 0, 0 }, { "loop", GL_LINE_LOOP, 3, 1, 0, 0 }, { "instances", GL_POINTS, 2, 3, 0, 0 }, { "elements", GL_TRIANGLES, 3, 2, 1, 0 }, { "elements restart", GL_TRIANGLE_STRIP, 9, 1, 1, 0 } };
+	static const char *VAR[4][6] = { { "a", "b", "c" }, { "a", "gl_SkipComponents2", "b", "gl_NextBuffer", "c", "gl_SkipComponents1" }, { "a", "b", "c" }, { "gl_Position", "skip" } }; static const int NV[4] = { 3, 6, 3, 2 }, size[4][3] = { { 28 }, { 28, 12 }, { 12, 8, 8 }, { 20 } };
+
+	if (!on("feedback")) return; glGenVertexArrays(1, &va); glBindVertexArray(va); glGenBuffers(3, b); glGenBuffers(1, &in); glGenBuffers(1, &ib); glGenQueries(2, q); glBindBuffer(GL_ARRAY_BUFFER, in); glBufferData(GL_ARRAY_BUFFER, sizeof(pos), pos, GL_STATIC_DRAW); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ib); glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(idx), idx, GL_STATIC_DRAW);
+	glEnableVertexAttribArray(0); glVertexAttribPointer(0, 2, GL_FLOAT, 0, 8, 0); glVertexAttrib1f(1, 9); target(GL_RGBA32F, 8, 8); glPrimitiveRestartIndex(65535);
+	for (int k = 0; k < 4; k++) {	/* one buffer without gaps; two with gaps; one for every output; the position */
+		p[k] = cur = glCreateProgram(); glAttachShader(cur, shader(GL_VERTEX_SHADER, V)); glAttachShader(cur, shader(GL_FRAGMENT_SHADER, F)); glTransformFeedbackVaryings(cur, NV[k], VAR[k], k == 2 ? GL_SEPARATE_ATTRIBS : GL_INTERLEAVED_ATTRIBS); glLinkProgram(cur); glUseProgram(cur);
+		for (unsigned i = 0; i < sizeof(D) / sizeof(*D); i++) {
+			if (k == 1 ? i != 0 && i != 2 : k == 3 ? i != 1 : 0) continue; for (int j = 0; j < 3; j++) { float z[100]; for (int l = 0; l < 100; l++) z[l] = -3; glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, b[j]); glBufferData(GL_TRANSFORM_FEEDBACK_BUFFER, 400, z, GL_DYNAMIC_COPY); if (size[k][j]) glBindBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, j, b[j], 4, size[k][j] * 10); else glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, j, 0); }
+			if (i & 1) glEnable(GL_RASTERIZER_DISCARD); if (D[i].index) glEnable(GL_PRIMITIVE_RESTART); glClearColor(0, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT); glBeginQuery(GL_PRIMITIVES_GENERATED, q[0]); glBeginQuery(GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN, q[1]);
+			glBeginTransformFeedback(D[i].mode == GL_POINTS ? GL_POINTS : D[i].mode == GL_LINE_LOOP ? GL_LINES : GL_TRIANGLES); if (D[i].index) glDrawElementsInstanced(D[i].mode, D[i].count, GL_UNSIGNED_SHORT, 0, D[i].inst); else glDrawArraysInstanced(D[i].mode, D[i].first, D[i].count, D[i].inst); glEndTransformFeedback(); glEndQuery(GL_PRIMITIVES_GENERATED); glEndQuery(GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN); glDisable(GL_RASTERIZER_DISCARD); glDisable(GL_PRIMITIVE_RESTART);
+			for (int j = 0; j < 3; j++) if (size[k][j]) { snprintf(s, sizeof(s), "feedback %s %d %d", D[i].n, k, j); bytes(s, b[j], j ? 40 : 80); } unsigned g[2] = { 0, 0 }; for (int j = 0; j < 2; j++) glGetQueryObjectuiv(q[j], GL_QUERY_RESULT, &g[j]); if (!D[i].index) printf("feedback count %s %d: %u %u\n", D[i].n, k, g[0], g[1]); snprintf(s, sizeof(s), "feedback picture %s %d", D[i].n, k); show(s);
+		}
+	}
+	/* one picture after the other from its own output, twice in one go, with a pause; then drawn */
+	glUseProgram(p[0]); glGenTransformFeedbacks(1, &tf); glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, tf); for (int j = 0; j < 2; j++) { glBindBuffer(GL_ARRAY_BUFFER, b[j]); glBufferData(GL_ARRAY_BUFFER, 400, NULL, GL_DYNAMIC_COPY); }
+	glEnable(GL_RASTERIZER_DISCARD); for (int k = 0; k < 4; k++) { glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, b[k & 1]); glBindBuffer(GL_ARRAY_BUFFER, k ? b[~k & 1] : in); glVertexAttribPointer(0, 2, GL_FLOAT, 0, k ? 28 : 8, 0); glBeginTransformFeedback(GL_TRIANGLES); glDrawArrays(GL_TRIANGLES, 0, 3); glPauseTransformFeedback(); glDrawArrays(GL_TRIANGLES, 0, 3); glResumeTransformFeedback(); glDrawArrays(GL_TRIANGLES, k ? 3 : 1, 3); glEndTransformFeedback(); } glDisable(GL_RASTERIZER_DISCARD);
+	program("#version 330\nlayout(location=0) in vec2 p; layout(location=1) in vec2 b; out vec4 c; void main() { c = vec4(p, b); gl_Position = vec4(p / 16., 0., 1.); }", "#version 330\nin vec4 c; out vec4 o; void main() { o = c; }"); glBindBuffer(GL_ARRAY_BUFFER, b[1]); glVertexAttribPointer(0, 2, GL_FLOAT, 0, 28, 0); glEnableVertexAttribArray(1); glVertexAttribPointer(1, 2, GL_FLOAT, 0, 28, (void *)12);
+	glClear(GL_COLOR_BUFFER_BIT); glDrawTransformFeedback(GL_TRIANGLES, tf); show("feedback again and drawn"); bytes("feedback again", b[1], 42); glBindBuffer(GL_ARRAY_BUFFER, b[1]); glBufferSubData(GL_ARRAY_BUFFER, 8, 8, pos); bytes("feedback changed", b[1], 42); glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_ARRAY_BUFFER, 0, 200, 100); bytes("feedback copied", b[1], 75); glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, 0); (void)n;
+}
+static void second(void)
+{
+	/* a second colour from the shader for blending, as text with subpixels has it */
+	static const GLenum S1[] = { GL_SRC1_COLOR, GL_ONE_MINUS_SRC1_COLOR, GL_SRC1_ALPHA, GL_ONE_MINUS_SRC1_ALPHA, GL_ONE }; char n[40];
+	for (int k = 0; k < 8; k++) { snprintf(n, sizeof(n), "second colour %d", k); if (!on(n)) continue; target(k & 1 ? GL_RGB8 : GL_RGBA8, 8, 8); glClearColor(.3, .6, .2, .7); glClear(GL_COLOR_BUFFER_BIT); glEnable(GL_BLEND); glBlendFuncSeparate(S1[(k + 4) % 5], S1[(k * 3 + 1) % 5], S1[k % 5], S1[(k + 3) % 5]); program(VS, "#version 330\nin vec2 v; in vec4 c; layout(location=0, index=0) out vec4 a; layout(location=0, index=1) out vec4 b; void main() { a = c; b = vec4(v, .4, .8); }"); quad(); glDisable(GL_BLEND); show(n); }
+	/* straight on the screen, without perspective */
+	if (on("noperspective")) { target(GL_RGBA32F, 8, 8); program("#version 330\nlayout(location=0) in vec2 p; noperspective out vec2 v; out vec2 q; void main() { v = p * .5 + .5; q = v; float w = 1. + v.x * 2. + v.y; gl_Position = vec4(p * w, 0., w); }", "#version 330\nnoperspective in vec2 v; in vec2 q; out vec4 o; void main() { o = vec4(v, q); }"); quad(); show("noperspective"); }
+	/* triangles that use the highest index of 16 bits, and strips without */
+	if (on("strip")) { GLuint ib; static const unsigned short x[] = { 0, 1, 2, 3, 65535 }; target(GL_RGBA8, 8, 8); program(VS, "#version 330\nin vec4 c; out vec4 o; void main() { o = c; }"); quad(); glGenBuffers(1, &ib); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ib); glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(x), x, GL_STATIC_DRAW); glClearColor(0, 0, 0, 0);
+		for (int k = 0; k < 3; k++) { glClear(GL_COLOR_BUFFER_BIT); glDrawElements(k ? GL_TRIANGLE_FAN : GL_TRIANGLE_STRIP, 4 - k, GL_UNSIGNED_SHORT, 0); snprintf(n, sizeof(n), "strip %d", k); show(n); } }
+	/* a mask for the colours, then everything is cleared, then the same mask again */
+	if (on("mask and clear")) { target(GL_RGBA8, 8, 8); program(VS, "#version 330\nin vec4 c; out vec4 o; void main() { o = c; }"); glColorMask(1, 0, 0, 0); quad(); glColorMask(1, 1, 1, 1); glClearColor(.1, .2, .3, .4); glClear(GL_COLOR_BUFFER_BIT); glColorMask(1, 0, 0, 0); quad(); glColorMask(1, 1, 1, 1); show("mask and clear"); }
+}
+
 int main(int c, char **v)
 {
 	EGLDisplay d; EGLConfig cfg; EGLint n, a[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_SURFACE_TYPE, 0, EGL_NONE }, x[] = { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3, EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT, EGL_NONE };
@@ -220,5 +260,5 @@ int main(int c, char **v)
 	only = c > 1 ? v[1] : NULL; d = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL); if (!eglInitialize(d, NULL, NULL)) { printf("no EGL\n"); return 1; }
 	eglBindAPI(EGL_OPENGL_API); eglChooseConfig(d, a, &cfg, 1, &n); EGLContext k = eglCreateContext(d, cfg, EGL_NO_CONTEXT, x); if (!eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, k)) { printf("no context\n"); return 1; }
 	fprintf(stderr, "%s, %s\n", glGetString(GL_RENDERER), glGetString(GL_VERSION)); setvbuf(stdout, NULL, _IOLBF, 0);
-	glGenFramebuffers(1, &fbo); glGenVertexArrays(1, &vao); glGenBuffers(1, &vbo); shaders(); vertices(); textures(); state(); printf("done\n"); return 0;
+	glGenFramebuffers(1, &fbo); glGenVertexArrays(1, &vao); glGenBuffers(1, &vbo); shaders(); vertices(); textures(); state(); feedback(); second(); printf("done\n"); return 0;
 }
