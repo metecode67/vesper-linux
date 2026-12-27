@@ -3,7 +3,7 @@
 // Leaves in shots/ the profile of the worker (jitnames: with the addresses of the guest's code) and what the threads of Java were doing.
 const { chromium } = require('playwright'), path = require('path'), fs = require('fs'), os = require('os'), zlib = require('zlib'), E = process.env, { execSync } = require('child_process');
 const LIVE = 'https://metecode67.github.io/vesper-linux/', HERE = 'file://' + path.resolve(process.argv[2] || 'vesper.html');
-// page; vars: put in front of the command; options: of the game, other than the launcher writes them; edit: a sed script for the launcher; prof: with profiles; loud: with sounds;
+// page; vars: put in front of the command; options: of the game, other than the launcher writes them; edit: a sed script for the launcher; before: a command; prof: with profiles; loud: with sounds;
 // term: end the program in its menu, for a second start
 const RUNS = JSON.parse(E.RUNS || 'null') || [{ name: 'published', page: 'live' }, { name: 'this page' }];
 const t0 = Date.now(), s = () => ((Date.now() - t0) / 1000).toFixed(0).padStart(4), wait = ms => new Promise(r => setTimeout(r, ms)), say = (...a) => console.log(s(), ...a);
@@ -70,7 +70,7 @@ const measure = async (r, k) => {
       if (r.fresh) { await measure(r, k); continue; }
       await wait(15000); await p.keyboard.press('Escape'); await wait(4000); await click(427, 348, 0); await says(/Stopping server/, 25000); await wait(12000); await stop(); await sh('rm -rf /tmp/saves; cp -a .minecraft/saves /tmp/saves; cp .minecraft/options.txt /tmp/options');
     }
-    await stop(); await sh('rm -rf /tmp/gc.log .minecraft/saves; cp -a /tmp/saves .minecraft/saves; cp /tmp/minecraft.orig /usr/bin/minecraft; cp /tmp/options .minecraft/options.txt'); if (r.loud) await sh('cp /tmp/minecraft.loud /usr/bin/minecraft'); for (const [k, v] of Object.entries(r.options || {})) await sh(`sed -i /^${k}:/d .minecraft/options.txt; echo ${k}:${v} >> .minecraft/options.txt`); if (r.edit) await sh(`sed -i ${JSON.stringify(r.edit)} /usr/bin/minecraft`);
+    await stop(); await sh('rm -rf /tmp/gc.log .minecraft/saves; cp -a /tmp/saves .minecraft/saves; cp /tmp/minecraft.orig /usr/bin/minecraft; cp /tmp/options .minecraft/options.txt'); if (r.before) await sh(r.before); if (r.loud) await sh('cp /tmp/minecraft.loud /usr/bin/minecraft'); for (const [k, v] of Object.entries(r.options || {})) await sh(`sed -i /^${k}:/d .minecraft/options.txt; echo ${k}:${v} >> .minecraft/options.txt`); if (r.edit) await sh(`sed -i ${JSON.stringify(r.edit)} /usr/bin/minecraft`);
     if (r.java || !r.vars) r.vars = `${r.vars || ''} JDK_JAVA_OPTIONS="-Xlog:gc:file=/tmp/gc.log ${r.java || ''}"`; if (!await start(r)) { await shot(`run${k}-failed`); continue; } if (r.term) { const t = Date.now(); await sh('kill -TERM $(pgrep -x java); while pgrep -x java > /dev/null; do sleep 0.2; done'); say(`RUN ${k} ${r.name}: ended after`, ((Date.now() - t) / 1000).toFixed(0), 's', await sh('ls -la .minecraft/*.jsa; tail -5 /tmp/mc.log | cut -c1-200')); continue; } await click(427, 236); await click(427, 100, 1500); const t = Date.now(); await click(269, 396, 0); if (!await says(/logged in with entity/, 120000)) { await shot(`run${k}-failed`); continue; } say('in the world after', ((Date.now() - t) / 1000).toFixed(0), 's'); await measure(r, k);
   }
   process.exit(0);
