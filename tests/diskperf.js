@@ -9,7 +9,7 @@ class Store {                          // as BlockStore
   constructor() { this.m = new Map(); this.opened = 0; this.n = { tx: 0, put: 0, del: 0, get: 0, got: 0 }; }
   async open() { this.opened ||= 1; } close() {} async count() { return this.m.size; } async keys() { return [...this.m.keys()]; }
   async range(a, b) { this.n.get++; const l = []; for (let i = a; i <= b; i++) if (this.m.has(i)) l.push([i, this.m.get(i).slice()]); this.n.got += l.length; await wait(COMMIT / 4 + l.length * PUT); return l; }
-  async put(l) { const now = l.map(([i, d]) => [i, d && d.slice()]); await wait(COMMIT + l.length * PUT); this.n.tx++; for (const [i, d] of now) if (d) { this.m.set(i, d); this.n.put++; } else { this.m.delete(i); this.n.del++; } }
+  async put(l, get) { const now = []; if (get) for (const i of l) { const d = get(i); now.push([i, d && d.slice()]); if (!(now.length % 48)) await wait(0); } else for (const [i, d] of l) now.push([i, d && d.slice()]); await wait(COMMIT + l.length * PUT); this.n.tx++; for (const [i, d] of now) if (d) { this.m.set(i, d); this.n.put++; } else { this.m.delete(i); this.n.del++; } }
 }
 const sq = path.join(B, 'bench/d.sqfs'); if (!fs.existsSync(sq) || fs.statSync(sq).mtimeMs < fs.statSync(D).mtimeMs) execFileSync(path.join(__dirname, '../tools/hostrun'), ['mksquashfs', D, sq, '-comp', 'zstd', '-Xcompression-level', '1', '-noappend', '-quiet', '-no-progress'], { stdio: 'ignore' });
 const file = f => { const d = fs.readFileSync(f); return new RomDisk({ size: d.length, read: i => d.subarray(i * RomDisk.STEP, (i + 1) * RomDisk.STEP) }); };

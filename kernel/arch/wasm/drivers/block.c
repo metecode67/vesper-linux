@@ -10,6 +10,7 @@
 #include <linux/bitmap.h>
 #include <linux/init.h>
 #include <linux/interrupt.h>
+#include <linux/sizes.h>
 #include <linux/wait.h>
 #include <asm/wasm.h>
 
@@ -190,6 +191,7 @@ static int __init wd_init(void)
 		if (!sectors)
 			continue;
 		if (!(host_disk_flags(i) & 1)) {
+			lim.io_opt = SZ_512K;	/* read twice that ahead: the browser takes nearly as long for a little */
 			/* what is discarded reads as zeroes and takes no space on the host */
 			lim.max_hw_discard_sectors = UINT_MAX >> SECTOR_SHIFT;
 			lim.discard_granularity = PAGE_SIZE;

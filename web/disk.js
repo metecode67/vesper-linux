@@ -44,7 +44,7 @@ class KeptDisk {
   static CACHE = 2048; static MOST = 512; static RETRY = 10000;
   constructor({ size, store, blocks, hold, tell, stored }) {
     Object.assign(this, { size, store, hold, tell, onstored: stored || (() => {}) });
-    this.cache = blocks || new Map(); this.have = new Set(this.cache.keys()); this.dirty = new Set(); this.sending = new Set();
+    this.cache = blocks || new Map(); this.have = new Set(this.cache.keys()); this.dirty = new Set(); this.sending = new Set(); this.unsent = new Map();
     this.count = { puts: 0, blocks: 0, ms: 0, flushes: 0, full: 0, reads: 0 }; this.ticket = this.stored = 0; this.waiting = []; this.timer = 0;
     this.coming = new Map(); this.ends = new Map(); this.marks = new Map();       // blocks that are being fetched; what would follow on what was fetched, and how much; where to fetch that
   }
@@ -63,7 +63,7 @@ class KeptDisk {
       if (wr) {
         if (!d && !this.have.has(i) && isZero(b, p, p + n)) { p += n; continue; }
         if (!d) { this.cache.set(i, d = new Uint8Array(BLOCK)); this.have.add(i); }
-        d.set(b.subarray(p, p + n), o); this.touch(i);
+        this.own(i, d).set(b.subarray(p, p + n), o); this.touch(i);
       } else if (d) b.set(d.subarray(o, o + n), p); else b.fill(0, p, p + n);
       p += n;
     }
@@ -75,7 +75,7 @@ class KeptDisk {
       if (this.have.has(i)) {
         let d = this.cache.get(i);
         if (n < BLOCK && !d) return this.fetch(i).then(() => this.discard(off, end - off));
-        if (n < BLOCK) d.fill(0, o, o + n);
+        if (n < BLOCK) (d = this.own(i, d)).fill(0, o, o + n);
         if (n === BLOCK || isZero(d, 0, BLOCK)) { this.cache.delete(i); this.have.delete(i); }
         this.touch(i);
       }
@@ -89,6 +89,10 @@ class KeptDisk {
   }
 
   // ---- between here and the store
+  own(i, d) {                          // a block that is about to change.  The transaction under way gets it as it was
+    if (this.unsent.get(i) !== d) return d;
+    this.unsent.set(i, d.slice()); return d;
+  }
   touch(i) { if (this.store) { this.dirty.add(i); this.timer ||= setTimeout(() => this.save(), 1200); } }
   room() {
     if (this.dirty.size < KeptDisk.MOST || !this.store || this.bad || this.gone || this.hold === 'size') return true;
@@ -140,12 +144,13 @@ class KeptDisk {
           if (this.hold) return;
           // from here to the requests nothing else runs: this is the moment that is stored
           upto = this.ticket; this.sending = this.dirty; this.dirty = new Set();
-          const t = performance.now(); await this.store.put([...this.sending].map(i => [i, this.cache.get(i) || null])); this.count.puts++; this.count.blocks += this.sending.size; this.count.ms += performance.now() - t;
+          const t = performance.now(); for (const i of this.sending) this.unsent.set(i, this.cache.get(i) || null);
+          await this.store.put([...this.sending], i => { const d = this.unsent.get(i); this.unsent.delete(i); return d; }); this.count.puts++; this.count.blocks += this.sending.size; this.count.ms += performance.now() - t;
           this.sending = new Set(); this.kept = again = true; this.stored = upto;
           if (this.bad) { this.bad = false; this.tell({ t: 'storing', ok: true }); }
           this.trim(); this.after();
         } catch (e) {
-          for (const i of this.sending) this.dirty.add(i);              // or later saves would lack them
+          this.unsent.clear(); for (const i of this.sending) this.dirty.add(i);              // or later saves would lack them
           this.sending = new Set();
           if (e.name === 'InvalidStateError' && again) { again = false; continue; }
           // The machine goes on, and all changes stay here.

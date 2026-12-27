@@ -1,6 +1,7 @@
 // Where the disk is kept: an IndexedDB store of 64 KiB blocks, those that were ever written.  In the page and in the worker.
 const BLOCK = 65536;
 class BlockStore {
+  static PART = 48;
   constructor(name) { this.name = name; this.db = null; this.opened = 0; }
   open() {
     if (this.db) return Promise.resolve(this.db);
@@ -27,7 +28,13 @@ class BlockStore {
     } catch (e) { if (e.name === 'InvalidStateError' && this.db === db) this.close(); throw e; }       // the next one opens it again
   }
   async read(f) { try { return await this.tx('readonly', f); } catch (e) { if (e.name !== 'InvalidStateError') throw e; return this.tx('readonly', f); } }
-  put(blocks) { return this.tx('readwrite', s => { for (const [i, b] of blocks) if (b) s.put(b.buffer, i); else s.delete(i); }); }
+  // Blocks ids, get(i) being the bytes of one or null: stored in one step, all or none.  They are handed over (and so copied) in parts, for the machine to
+  // have a turn in between.
+  put(ids, get) {
+    return this.tx('readwrite', s => {
+      let at = 0; const part = () => { const first = at; for (const end = Math.min(ids.length, at + BlockStore.PART); at < end; at++) { const i = ids[at], b = get(i), q = b ? s.put(b.buffer, i) : s.delete(i); if (at === first) q.onsuccess = () => { if (at < ids.length) part(); }; } }; part();
+    });
+  }
   clear() { return this.tx('readwrite', s => s.clear()); }
   count() { return this.read(s => s.count()); }
   keys() { return this.read(s => s.getAllKeys()); }
