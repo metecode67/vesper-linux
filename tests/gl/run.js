@@ -14,7 +14,7 @@ exports.guest = (name, out = path.join(dir, name)) => {
 exports.open = async (page, args = ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist']) => {
   const b = await chromium.launch({ args }), p = await b.newPage(); await p.goto(/^https?:/.test(page) ? page : 'file://' + path.resolve(page)); p.on('console', m => { if (/gpu/.test(m.text())) console.log(m.text().slice(0, 1500)); });
   await p.waitForFunction(() => document.querySelector('#cover .btn.main') || document.body.dataset.ready, null, { timeout: 60000 }); if (!await p.evaluate(() => document.body.dataset.ready)) await p.locator('#cover .btn.main').click(); await p.waitForFunction(() => document.body.dataset.ready, null, { timeout: 90000 });
-  const run = c => p.evaluate(async c => new TextDecoder().decode((await vesper.fs.call('exec', '/tmp', c)).data), c), put = async f => { const n = path.basename(f), b64 = fs.readFileSync(f).toString('base64'); for (let i = 0; i < b64.length; i += 60000) await run(`echo ${b64.slice(i, i + 60000)} >> ${n}.b64`); await run(`base64 -d ${n}.b64 > ${n}; chmod +x ${n}; rm ${n}.b64`); };
+  const run = c => p.evaluate(async c => new TextDecoder().decode((await vesper.fs.call('exec', '/tmp', c)).data), c), put = async f => { const n = path.basename(f), b64 = fs.readFileSync(f).toString('base64'); for (let i = 0; i < b64.length; i += 30000) await run(`echo ${b64.slice(i, i + 30000)} >> ${n}.b64`); await run(`base64 -d ${n}.b64 > ${n}; chmod +x ${n}; rm ${n}.b64`); };
   return { b, p, run, put };
 };
 if (require.main === module || process.env.GLTEST) (async () => {
