@@ -122,7 +122,7 @@ const onworker = {
   snd(d) { if (d.on) { sndRate = d.rate; sndCh = d.ch; sndAt = 0; } }, pcm(d) { pcm(d.b); },
   ctl(d) { if (d.ch === 1) return duskMessage(d.b); if (d.ch === 2) return fs.message(d.b); const f = guest[String.fromCharCode(d.b[0])]; if (f) f(d.b.subarray(1)); },
   gpu(d) { gpuName = d.name; gpuWhy = d.why || ''; },
-  relay(d) { relayUp = d.on; if (d.on) blockedHosts.clear(); relayShown(); }, blocked(d) { blocked(d.host, d.port); },
+  relay(d) { relayChanged(d); }, blocked(d) { blocked(d.host, d.port, d.why); },
   gpureset() { toast('This computer reset its graphics card. If a program shows wrong pictures now, start it again.'); },
   picnew(d) { const old = dusk.pics.get(d.id); if (!old) return; const c = newPic(d.id); c.className = old.className; c.style.cssText = old.style.cssText; old.replaceWith(c); },
   picgone(d) { const c = dusk.pics.get(d.id); if (c) { c.remove(); dusk.pics.delete(d.id); } },
