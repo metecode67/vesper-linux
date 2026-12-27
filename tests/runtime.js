@@ -1,4 +1,4 @@
-require('child_process').spawnSync('bash', ['-c', `uname -r; cd tests/emu; mkdir -p ../../build; make -s; ../../build/emutest/diff 1 2000 2>&1 | tail -12; sudo dmesg | tail -5; ../../build/emutest/diff 1 2000 int 2>&1 | tail -4; ../../build/emutest/diff 1 2000 sse 2>&1 | tail -4; which strace && strace ../../build/emutest/diff 1 2000 2>&1 | tail -20`], { stdio: 'inherit' }); process.exit(1);
+require('child_process').spawnSync('bash', ['-c', `uname -r; cd tests/emu; mkdir -p ../../build; make -s; ../../build/emutest/diff 1 2000 2>&1 | tail -12; for i in 1 2 3 4; do ../../build/emutest/diff $i; done; ./r.sh 1 1500 all; ./r.sh 1 1000 32all`], { stdio: 'inherit' }); process.exit(1);
 // node tests/runtime.js: byte-level checks for the single HTML file, ROM and gateway, without a build.
 'use strict';
 const assert = require('node:assert/strict');
