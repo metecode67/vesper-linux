@@ -6,6 +6,7 @@
  *   blocks   a newer engine: uniform blocks, instances, several targets, passes over the whole picture
  *   stream   vertices written for every batch into a large buffer
  *   upload   parts of textures and of buffers that change in every picture
+ *   queries  whether something was seen, asked in one picture and answered in the next, as for lens flares
  */
 #define GL_GLEXT_PROTOTYPES
 #include <EGL/egl.h>
@@ -128,9 +129,17 @@ static void upload(int n)
 	for (int k = 0; k < 60; k++) { a[0] = sinf(k + n); glBufferSubData(GL_ARRAY_BUFFER, 0, 64, a); glBufferSubData(GL_ARRAY_BUFFER, sizeof(a) - 4096 + k * 64, 64, a + 32); glUniform2f(U("k"), k % 10 * .2 - .9, k / 10 * .3 - .8); glBindTexture(GL_TEXTURE_2D, tex[k % 8]); glDrawArrays(GL_TRIANGLES, k * 3, 3); }
 }
 
+static void queries(int n)
+{
+	static GLuint q[10], p, vb, vao; static int asked; static float a[8] = { -1, -1, 1, -1, -1, 1, 1, 1 }; GLuint r;
+	if (!p) { p = program("#version 330\nlayout(location=0) in vec2 a; uniform vec2 k; void main() { gl_Position = vec4(a * .1 + k, 0., 1.); }", "#version 330\nout vec4 o; void main() { o = vec4(1.); }"); glGenVertexArrays(1, &vao); glBindVertexArray(vao); glGenBuffers(1, &vb); glBindBuffer(GL_ARRAY_BUFFER, vb); glBufferData(GL_ARRAY_BUFFER, sizeof(a), a, GL_STATIC_DRAW); glGenQueries(10, q); }
+	screen(); glUseProgram(cur = p); glBindVertexArray(vao); glBindBuffer(GL_ARRAY_BUFFER, vb); glEnableVertexAttribArray(0); glVertexAttribPointer(0, 2, GL_FLOAT, 0, 0, 0);
+	for (int k = 0; k < 10; k++) { if (asked) { glGetQueryObjectuiv(q[k], GL_QUERY_RESULT, &r); if (!r != (k == 9)) printf("query %d: %u\n", k, r); } glUniform2f(U("k"), k == 9 ? 4 : k * .2 - .9, sinf(n + k) * .8); glBeginQuery(GL_SAMPLES_PASSED, q[k]); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); glEndQuery(GL_SAMPLES_PASSED); } asked = 1;
+}
+
 int main(int c, char **v)
 {
-	static const struct { const char *n; void (*f)(int); } S[] = { { "chunks", chunks }, { "d3d9", d3d9 }, { "blocks", blocks }, { "stream", stream }, { "upload", upload } }; int pictures = 30, first = 1; EGLConfig cfg; EGLint n;
+	static const struct { const char *n; void (*f)(int); } S[] = { { "chunks", chunks }, { "d3d9", d3d9 }, { "blocks", blocks }, { "stream", stream }, { "upload", upload }, { "queries", queries } }; int pictures = 30, first = 1; EGLConfig cfg; EGLint n;
 	if (c > 2 && !strcmp(v[1], "-n")) { pictures = atoi(v[2]); first = 3; } EGLDisplay d = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL); eglInitialize(d, NULL, NULL); eglBindAPI(EGL_OPENGL_API); eglChooseConfig(d, (EGLint[]){ EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_SURFACE_TYPE, 0, EGL_NONE }, &cfg, 1, &n);
 	EGLContext k = eglCreateContext(d, cfg, EGL_NO_CONTEXT, (EGLint[]){ EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3, EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_COMPATIBILITY_PROFILE_BIT, EGL_NONE }); if (!k) k = eglCreateContext(d, cfg, EGL_NO_CONTEXT, NULL); eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, k);
 	printf("%s, %s\n", glGetString(GL_RENDERER), glGetString(GL_VERSION)); unsigned char *b = malloc(256 * 256 * 4); glGenTextures(16, tex); for (int i = 0; i < 16; i++) { glBindTexture(GL_TEXTURE_2D, tex[i]); pixels(b, 256 * 256 * 4); for (int j = 3; j < 256 * 256 * 4; j += 4) b[j] |= 128; glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, i & 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, i & 2 ? GL_LINEAR : GL_NEAREST); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, i < 8 ? 256 : 16, i < 8 ? 256 : 16, 0, GL_BGRA, GL_UNSIGNED_BYTE, b); glGenerateMipmap(GL_TEXTURE_2D); }

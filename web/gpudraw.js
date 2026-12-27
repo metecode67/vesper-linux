@@ -162,8 +162,8 @@ Object.assign(Gpu.prototype, {
     const vf = this.fmts.tex.get(v.fmt) || r.f, x = vf.srgb && !r.f.srgb ? 's' : !vf.srgb && r.f.srgb ? 'l' : ''; return v.w = x + [0, 3, 6, 9].map(b => { const c = v.sw >> b & 7; return c < 4 ? vf.s[c] : c === 5 ? '1' : '0'; }).join('');
   },
   attributes(ve, vs) { const m = ve.x ||= new Map(); let s = m.get(vs); if (s === undefined) { s = ''; vs.ins.forEach((v, i) => { const e = v && ve.e[i], f = e && this.fmts.vertex.get(e.f); s += f ? f.int || (f.sw ? 'b' : 'f') : 'f'; }); m.set(vs, s); } return s; },
-  // whether blending wants a second colour from the shader
-  two(bl) { if (bl.two === undefined) { const r = bl.rt[0], is = x => x === 9 || x === 10 || x === 25 || x === 26; bl.two = !!this.bfe && !!r.on && (is(r.s) || is(r.d) || is(r.sa) || is(r.da)); } return bl.two; },
+  // whether blending wants a second colour from the shader.  2: it does, and WebGL cannot
+  two(bl) { if (bl.two === undefined) { const r = bl.rt[0], is = x => x === 9 || x === 10 || x === 25 || x === 26; bl.two = r.on && (is(r.s) || is(r.d) || is(r.sa) || is(r.da)) ? this.bfe ? 1 : 2 : 0; } return bl.two; },
   program(sub, d, rs, dsa, points, bl) {
     const { st, objs } = sub, vo = objs.get(st.sh[0]), fo = objs.get(st.sh[1]); if (!vo || !fo || !vo.text || !fo.text) return null;
     const vs = vo.tgsi || this.tgsi(vo), fs = fo.tgsi || this.tgsi(fo), ve = objs.get(st.ve), L = sub.prog;
@@ -171,10 +171,10 @@ Object.assign(Gpu.prototype, {
     // what the state changes about the shaders
     const sw = []; for (const i of vs.used) sw.push(this.swizzle(sub, st.views[0][i])); for (const i of fs.used) sw.push(this.swizzle(sub, st.views[1][i]));
     const attr = ve ? this.attributes(ve, vs) : '', outs = d.outs ||= d.c.map(c => c && { t: c.r.f.k, w: c.r.f.o, srgb: c.enc }), oc = d.oc ??= outs.map(o => o ? '/' + o.t + o.w + o.srgb : '/-').join('');
-    const alpha = dsa.a ? dsa.af : 7, sprites = points ? rs.sprites : 0, src1 = bl.logic && this.logic(bl.op)[2] || 0, dual = this.two(bl), k = alpha | (rs.flat ? 8 : 0) | (rs.two ? 16 : 0) | (points ? rs.upper ? 96 : 32 : 0) | src1 << 7 | rs.clip << 9 | (dual ? 1 << 17 : 0);
+    const alpha = dsa.a ? dsa.af : 7, sprites = points ? rs.sprites : 0, src1 = bl.logic && this.logic(bl.op)[2] || 0, dual = this.two(bl), near = !rs.zclip && !this.clampZ, k = alpha | (rs.flat ? 8 : 0) | (rs.two ? 16 : 0) | (points ? rs.upper ? 96 : 32 : 0) | src1 << 7 | rs.clip << 9 | dual << 17 | (dual === 2 ? bl.rt[0].s << 19 | bl.rt[0].d << 24 : 0) | (near ? 1 << 29 : 0);
     const no = vs.no * 65536 + fs.no; let l = this.programs.get(no), p = null; if (!l) this.programs.set(no, l = []);
     for (let i = 0; i < l.length && !p; i++) { const q = l[i]; if (q.k === k && q.sprites === sprites && q.attr === attr && q.oc === oc) { let j = 0; while (j < sw.length && sw[j] === q.sw[j]) j++; if (j === sw.length) { p = q; if (i) { l[i] = l[0]; l[0] = p; } } } }
-    if (!p) { p = this.link(vs, fs, sw, attr, outs, { alpha, flat: !!rs.flat, two: !!rs.two, points, sprites, upper: rs.upper, clip: rs.clip, src: src1, dual }); Object.assign(p, { k, sprites, attr, oc, sw }); l.unshift(p); }
+    if (!p) { p = this.link(vs, fs, sw, attr, outs, { alpha, flat: !!rs.flat, two: !!rs.two, points, sprites, upper: rs.upper, clip: rs.clip, src: src1, dual, fs: bl.rt[0].s, fd: bl.rt[0].d, near }); Object.assign(p, { k, sprites, attr, oc, sw }); l.unshift(p); }
     sub.prog = { vs, fs, ve, d, rs, dsa, bl, points, vv: sub.vv, p }; return p;
   },
   link(vs, fs, sw, attr, outs, key) {
@@ -308,7 +308,7 @@ Object.assign(Gpu.prototype, {
     // blending
     if (now.blend !== bl || now.bd !== d || now.bcol !== st.bcol) {
       now.blend = bl; now.bd = d; now.bcol = st.bcol; const c0 = d.c.find(Boolean), rf = c0 ? c0.r.f : null, b1 = this.bfe; const F = (x, al) => { x = rf && rf.x ? x === 4 ? 1 : x === 20 ? 17 : x === 6 ? 17 : x : x; if (rf && rf.a) x = x === 4 ? 5 : x === 20 ? 21 : x === 3 && !al ? 3 : x; return [gl.ZERO, gl.ONE, gl.SRC_COLOR, gl.SRC_ALPHA, gl.DST_ALPHA, gl.DST_COLOR, gl.SRC_ALPHA_SATURATE, gl.CONSTANT_COLOR, gl.CONSTANT_ALPHA, b1 ? b1.SRC1_COLOR_WEBGL : gl.ONE, b1 ? b1.SRC1_ALPHA_WEBGL : gl.SRC_ALPHA, 0, 0, 0, 0, 0, 0, gl.ZERO, gl.ONE_MINUS_SRC_COLOR, gl.ONE_MINUS_SRC_ALPHA, gl.ONE_MINUS_DST_ALPHA, gl.ONE_MINUS_DST_COLOR, 0, gl.ONE_MINUS_CONSTANT_COLOR, gl.ONE_MINUS_CONSTANT_ALPHA, b1 ? b1.ONE_MINUS_SRC1_COLOR_WEBGL : gl.ZERO, b1 ? b1.ONE_MINUS_SRC1_ALPHA_WEBGL : gl.ZERO][x] ?? gl.ONE; }, E = e => [gl.FUNC_ADD, gl.FUNC_SUBTRACT, gl.FUNC_REVERSE_SUBTRACT, gl.MIN, gl.MAX][e], o = rf && rf.o || 'xyzw';
-      const set = (r, i) => { const on = r.on || bl.logic && bl.op !== 12; if (i === null) { this.cap(gl.BLEND, !!on && (!rf || rf.k === 'f')); } else if (on) this.idb.enableiOES(gl.BLEND, i); else this.idb.disableiOES(gl.BLEND, i); if (!on) return; let a = [E(r.f), E(r.fa)], b = [F(r.s), F(r.d), F(r.sa, 1), F(r.da, 1)]; if (rf && rf.a) { a = [E(r.fa), E(r.fa)]; const x = [F(r.sa), F(r.da)]; b = [...x, ...x]; } if (bl.logic) { const [x, y] = this.logic(bl.op); a = [gl.FUNC_ADD, gl.FUNC_ADD]; b = [x, y, x, y]; }
+      const set = (r, i) => { const on = r.on || bl.logic && bl.op !== 12; if (i === null) { this.cap(gl.BLEND, !!on && (!rf || rf.k === 'f')); } else if (on) this.idb.enableiOES(gl.BLEND, i); else this.idb.disableiOES(gl.BLEND, i); if (!on) return; let a = [E(r.f), E(r.fa)], b = [F(r.s), F(r.d), F(r.sa, 1), F(r.da, 1)]; if (rf && rf.a) { a = [E(r.fa), E(r.fa)]; const x = [F(r.sa), F(r.da)]; b = [...x, ...x]; } if (bl.logic) { const [x, y] = this.logic(bl.op); a = [gl.FUNC_ADD, gl.FUNC_ADD]; b = [x, y, x, y]; } else if (this.two(bl) === 2) { a = [gl.FUNC_ADD, gl.FUNC_ADD]; b = [gl.ONE, gl.SRC_ALPHA, gl.ZERO, gl.ONE]; }
         if (i === null) { gl.blendEquationSeparate(...a); gl.blendFuncSeparate(...b); } else { this.idb.blendEquationSeparateiOES(i, ...a); this.idb.blendFuncSeparateiOES(i, ...b); } };
       if (bl.ind && this.idb && d.c.length > 1) { now.cap.delete(gl.BLEND); d.c.forEach((c, i) => c && set(bl.rt[i], i)); } else set(bl.rt[0], null); gl.blendColor(...[0, 1, 2, 3].map(i => st.bcol['xyzw'.indexOf(o[i])]));
       const m = r => [0, 1, 2, 3].map(i => !!(r.m >> 'xyzw'.indexOf(o[i]) & 1)); now.mask = null; if (rf && rf.a) gl.colorMask(!!(bl.rt[0].m & 8), true, true, true); else if (bl.ind && this.idb && d.c.length > 1) d.c.forEach((c, i) => c && this.idb.colorMaskiOES(i, ...m(bl.rt[i]))); else { const x = m(bl.rt[0]); gl.colorMask(...x); now.mask = x.every(Boolean) ? 15 : null; }
