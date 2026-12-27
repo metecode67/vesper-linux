@@ -47,7 +47,9 @@ const parts = {
     const s = await new Site(live).listen(), c = await open(), p = await visit(c, s); await desktop(p); await loaded(p); await p.waitForTimeout(3000); const was = await kept(p); await run(p, 'cd /root; echo from 3.0 > mine; sync'); await p.waitForTimeout(1500);
     s.dir = dir; s.forget(); await p.reload({ waitUntil: 'commit' }); await desktop(p); check(/from 3.0/.test(await run(p, 'cat /root/mine')), 'the disk of the version before goes on'); await loaded(p); await p.waitForTimeout(2000);
     check(await p.evaluate(() => new Promise(ok => { const r = indexedDB.open('vesper-system'); r.onsuccess = () => { const q = r.result.transaction('system').objectStore('system').getAllKeys(); q.onsuccess = () => ok(q.result.length > 100 && q.result.every(Array.isArray)); }; })), 'and its copy of the system is gone', `${was} files; now ${MB(await usage(p))} of ${MB(all)}`);
-    s.forget(); await p.reload({ waitUntil: 'commit' }); await desktop(p); check(!s.count(/machine/), 'the visit after that loads nothing of the system'); await c.close(); s.close();
+    s.forget(); await p.reload({ waitUntil: 'commit' }); await desktop(p); check(!s.count(/machine/), 'the visit after that loads nothing of the system');
+    const [d] = await Promise.all([p.waitForEvent('download', { timeout: 120000 }), p.evaluate(() => { vesper.saveState(); })]), file = path.join(temp('saved'), d.suggestedFilename()); await d.saveAs(file); await c.close(); s.close();
+    const o = await open(), q = await o.newPage(); await q.goto('file://' + file, { waitUntil: 'commit' }); await desktop(q); check(/from 3.0/.test(await run(q, 'cat /root/mine; python3 --version')), 'saved from the website as one file, it goes on', MB(fs.statSync(file).size)); await o.close();
   },
 };
 (async () => { for (const [k, f] of Object.entries(parts)) if (!only.length || only.includes(k)) { console.log('== ' + k); try { await f(); } catch (e) { check(false, k, e.stack.slice(0, 600)); } } clearTimeout(limit); console.log(bad ? `${bad} failed` : 'all good'); process.exit(bad ? 1 : 0); })();
