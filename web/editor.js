@@ -202,7 +202,7 @@ class TextView {
 // ------------------------------------------------------------- choosing a file: -> its path, or null
 Object.assign(G, { undo: '<path d="M8 5L4 9l4 4M4 9h9.5a5.500 5.500 0 0 1 0 11H9"/>', redo: '<path d="M16 5l4 4-4 4M20 9h-9.5a5.500 5.500 0 0 0 0 11H15"/>', wrap: '<path d="M4 6h16M4 12h13a3 3 0 0 1 0 6h-4M15 15.500L12.500 18l2.500 2.500M4 18h4"/>' });
 let pickedIn = null;                   // the folder of the last time
-function pickPath({ title, save, path, parent = Win.active, button }) {
+function pickPath({ title, save, path, dir, parent = Win.active, button }) {    // dir: where to begin, if there is no path
   return new Promise(done => {
     let over = false; const end = p => { if (over) return; over = true; if (p) pickedIn = dirOf(p); v.close(); w.destroy(); done(p || null); }, b = (label, ic, f) => el('button', { class: 'fb', title: label, 'aria-label': label, onclick: f, html: icon(ic) });
     const name = el('input', { autofocus: true, type: 'text', spellcheck: false, value: path ? baseOf(path) : '', 'aria-label': 'Name' }), here = el('span', { class: 'phere' });
@@ -215,7 +215,7 @@ function pickPath({ title, save, path, parent = Win.active, button }) {
     };
     const w = new Win({ title, icon: parent ? parent.icon : tile('folder', 'amber'), w: 620, h: 420, min: [300, 240], parent, modal: true, quiet: true, class: 'picker', onclose: () => { end(); return false; }, content: el('div', { class: 'files' },
       el('div', { class: 'ftools' }, b('Up', 'up', () => v.up()), b('Home', 'home', () => go(HOME)), b('Desktop', 'screen', () => go(DESKTOP)), here), el('div', { class: 'fstack' }, v.el), el('form', { class: 'pname', onsubmit: e => { e.preventDefault(); take(); } }, el('label', {}, 'Name', name), el('button', { class: 'btn', type: 'button', onclick: () => end() }, 'Cancel'), el('button', { class: 'btn main' }, button || (save ? 'Save' : 'Open')))) });
-    w.root.addEventListener('keydown', e => { if (e.key === 'Escape') { end(); e.stopPropagation(); } }); go(path ? dirOf(path) : pickedIn || HOME); name.focus(); name.setSelectionRange(0, name.value.replace(/\.[^.]*$/, '').length);
+    w.root.addEventListener('keydown', e => { if (e.key === 'Escape') { end(); e.stopPropagation(); } }); go(path ? dirOf(path) : dir || pickedIn || HOME); name.focus(); name.setSelectionRange(0, name.value.replace(/\.[^.]*$/, '').length);
   });
 }
 
@@ -301,7 +301,7 @@ class EditWin {
   free(d) { const f = d.saved; d.saving = d.saved = null; if (f) f(); }
   // A large file is written next to the drafts first: if the page is closed in the middle of it, or the disk is full, the old one is still whole
   async write(d, path, b) { if (b.length < 60000) return writeFile(path, b); const t = `${DRAFTS}/${d.id}.new`; try { await writeFile(t, b); await fs.sh(`cat ${sh(t)} > ${sh(path)}`); } finally { fs.call('delete', t).catch(() => {}); } }
-  async pick() { const p = await pickPath({ title: 'Open', parent: this.win, path: this.doc.path ? dirOf(this.doc.path) + '/' : undefined }); if (p) this.open(p); }
+  async pick() { const p = await pickPath({ title: 'Open', parent: this.win, dir: this.doc.path && dirOf(this.doc.path) }); if (p) this.open(p); }
   say(d, text, ...acts) { d.said = text ? [text, acts] : null; if (this.doc === d) this.tell(); }
   tell() { const s = this.doc.said; this.note.hidden = !s; if (s) this.note.replaceChildren(el('span', {}, s[0]), ...s[1].map(([n, f]) => el('button', { class: 'btn', onclick: f }, n)), el('button', { class: 'fb', 'aria-label': 'Close', html: icon('x'), onclick: () => this.say(this.doc) })); }
 
