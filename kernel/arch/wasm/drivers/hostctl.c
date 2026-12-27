@@ -18,8 +18,8 @@
 #define RING 131072	/* power of two */
 #define MAX_MSG 65536
 
-/* messages: u32 length, data, padded to 4; written by the host */
-struct ctl_ring { u32 head, tail, open, pad; u8 buf[RING]; };
+/* messages: u32 length, data, padded to 4; written by the host, which sets `full` when it waits for room */
+struct ctl_ring { u32 head, tail, open, full; u8 buf[RING]; };
 #define CHANNELS 3
 static struct channel {
 	struct ctl_ring *ring;
@@ -71,6 +71,10 @@ static ssize_t ctl_read(struct file *f, char __user *ubuf, size_t n, loff_t *pos
 		goto out;
 	WRITE_ONCE(ring->tail, ring->tail + 4 + ALIGN(len, 4));
 	ret = len;
+	if (READ_ONCE(ring->full)) {
+		WRITE_ONCE(ring->full, 0);
+		host_ctl(c - chan, 0, 0);	/* it may go on */
+	}
 out:
 	mutex_unlock(&c->lock);
 	return ret;

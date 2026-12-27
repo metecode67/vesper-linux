@@ -1,0 +1,6 @@
+/* The file manager, behind style.css: large folders, jobs, questions */
+.fileview.many { overflow: hidden scroll; } .many[data-view=compact] { overflow: scroll hidden; } .many[data-view=list] { overflow: auto scroll; } .many > .item { overflow: hidden; }
+.job { height: auto; min-height: 92px; gap: 3px 12px; box-sizing: border-box; } .job progress { grid-column: 1 / -1; } .job small { grid-column: 1 / -1; font-variant-numeric: tabular-nums; } .job .jobbtns { display: flex; gap: 6px; } .job .btn { grid-area: auto; }
+.askfile { display: flex; gap: 12px; align-items: center; margin: 0 0 10px; } .askfile img { width: 36px; height: 36px; flex: none; } .askfile span { display: block; color: var(--dim); font-size: 12.5px; }
+.result .line { font: 12px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .result > span { min-width: 0; flex: 1; } .searchhead { display: flex; align-items: center; gap: 10px; padding: 6px 10px; } .searchhead span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font-size: 12.5px; }
+.place.off { opacity: .55; }
