@@ -75,15 +75,49 @@ addEventListener('focusin', e => {
   if (keyField(e.target)) { if (coarse.matches) e.target.inputMode = osk.on ? 'text' : 'none'; else e.target.removeAttribute('inputmode'); e.target.autocomplete = 'off'; typing.fill(e.target); } osk.draw();
 }, true);
 sink.addEventListener('blur', () => { osk.mods.clear(); osk.draw(); });
-// a tap on a terminal is for writing.  In the window of a program it can mean anything: there the keyboard comes with its button
+// ------------------------------------------------------------- a finger on a terminal, where xterm.js knows none
+// A tap is for writing.  (In the window of a program it can mean anything: there the keyboard comes with its button.)  A finger that moves scrolls: what was
+// printed before, or the program that fills the terminal.  One that stays takes the word below it, and more when it then moves; the menu to copy it follows.
 {
-  let at = null; addEventListener('pointerdown', e => { at = e.pointerType === 'touch' && e.isPrimary && e.target.closest && e.target.closest('.term') ? e : null; }, true);
-  addEventListener('pointerup', e => { if (at && e.pointerId === at.pointerId && e.timeStamp - at.timeStamp < 400 && Math.hypot(e.clientX - at.clientX, e.clientY - at.clientY) < 9 && !osk.real && !(osk.on && osk.up)) { const t = [...terms.values()].find(t => t.win.root.contains(e.target)); if (t) { if (!keyField(document.activeElement)) t.win.focus(); osk.toggle(true); } } at = null; }, true);
+  let g = null, fling = 0, quiet = 0;
+  const cell = (g, x, y) => { const T = g.t.term, r = $('.xterm-screen', T.element).getBoundingClientRect(); return [clamp(Math.floor((x - r.left) / r.width * T.cols), 0, T.cols - 1), T.buffer.active.viewportY + clamp(Math.floor((y - r.top) / r.height * T.rows), 0, T.rows - 1)]; };
+  const scroll = (g, d) => {
+    const T = g.t.term, h = $('.xterm-screen', T.element).offsetHeight / T.rows; g.rest += d / h; const n = Math.trunc(g.rest); if (!n) return; g.rest -= n;
+    if (T.modes.mouseTrackingMode !== 'none') for (let i = 0; i < Math.abs(n); i++) $('.xterm-screen', T.element).dispatchEvent(new WheelEvent('wheel', { deltaY: Math.sign(n), deltaMode: 1, clientX: g.x, clientY: g.y, bubbles: true, cancelable: true }));
+    else if (T.buffer.active.type === 'alternate') T.input(`\x1b${T.modes.applicationCursorKeysMode ? 'O' : '['}${n > 0 ? 'B' : 'A'}`.repeat(Math.abs(n))); else T.scrollLines(n);
+  };
+  const take = (g, x, y) => {      // from the word where it began to the place where the finger is
+    const T = g.t.term, n = T.cols, [c, r] = cell(g, x, y), at = r * n + c, from = Math.min(g.word[0], at), to = Math.max(g.word[1], at); T.select(from % n, Math.floor(from / n), to - from + 1);
+  };
+  const held = () => {
+    const T = g.t.term, [c, r] = cell(g, g.x, g.y), line = T.buffer.active.getLine(r), is = i => i >= 0 && i < T.cols && line && line.getCell(i) && (line.getCell(i).getWidth() === 0 || /[^\s"'`()<>|;,\u2500-\u257f]/.test(line.getCell(i).getChars()));
+    let a = c, b = c; if (is(c)) { while (is(a - 1)) a--; while (is(b + 1)) b++; } g.mode = 'held'; g.word = [r * T.cols + a, r * T.cols + b]; if (is(c)) take(g, g.x, g.y); else T.clearSelection(); if (navigator.vibrate) navigator.vibrate(15);
+  };
+  addEventListener('pointerdown', e => {
+    if (e.pointerType !== 'touch') return; cancelAnimationFrame(fling); if (g) { clearTimeout(g.timer); g = null; return; }      // two fingers
+    const v = e.isPrimary && e.target.closest && e.target.closest('.term'), t = v && [...terms.values()].find(t => v.contains(t.term.element)); if (!t) return;
+    g = { t, id: e.pointerId, x: e.clientX, y: e.clientY, last: e.clientY, when: e.timeStamp, speed: 0, rest: 0, mode: 'tap', timer: setTimeout(held, 450) };
+  }, true);
+  addEventListener('pointermove', e => {
+    if (!g || e.pointerId !== g.id) return; const far = Math.hypot(e.clientX - g.x, e.clientY - g.y);
+    if (g.mode === 'tap' && far > 9) { clearTimeout(g.timer); g.mode = 'scroll'; } if (g.mode === 'held' && far > 9) g.mode = 'take';
+    if (g.mode === 'take') take(g, e.clientX, e.clientY); else if (g.mode === 'scroll') { const d = g.last - e.clientY, dt = Math.max(4, e.timeStamp - g.when); g.speed = g.speed * .6 + d / dt * .4; g.last = e.clientY; g.when = e.timeStamp; scroll(g, d); }
+  }, true);
+  const end = e => {
+    if (!g || e.pointerId !== g.id) return; const it = g, off = e.type === 'pointercancel'; g = null; clearTimeout(it.timer);
+    if (it.mode === 'tap') { if (!off && !osk.real && !(osk.on && osk.up)) { if (!keyField(document.activeElement)) it.t.win.focus(); osk.toggle(true); } return; }
+    if (it.mode !== 'scroll') { quiet = e.timeStamp; if (!off) e.target.dispatchEvent(new MouseEvent('contextmenu', { clientX: e.clientX, clientY: e.clientY, bubbles: true, cancelable: true })); return; }
+    if (off || e.timeStamp - it.when > 60 || Math.abs(it.speed) < .25 || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    let at = performance.now(); const step = n => { const dt = Math.min(40, n - at); at = n; it.speed *= .996 ** dt; if (Math.abs(it.speed) < .03 || !it.t.term.element.isConnected) return; scroll(it, it.speed * dt); fling = requestAnimationFrame(step); }; fling = requestAnimationFrame(step);
+  };
+  addEventListener('pointerup', end, true); addEventListener('pointercancel', end, true);
+  // the browser's own long press comes while the finger is still there, or just after
+  addEventListener('contextmenu', e => { if (e.isTrusted && e.target.closest && e.target.closest('.term') && (g || e.timeStamp - quiet < 600)) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
 }
 // two fingers make its letters larger and smaller
 addEventListener('touchstart', e => {
-  const view = e.touches.length === 2 && e.target.closest && e.target.closest('.term'); if (!view) return;
-  const far = l => Math.hypot(l[0].clientX - l[1].clientX, l[0].clientY - l[1].clientY), d = far(e.touches), size = cfg.font, move = ev => { if (ev.touches.length !== 2) return; ev.preventDefault(); ev.stopPropagation(); const n = clamp(Math.round(size * far(ev.touches) / d), 8, 32); if (n !== cfg.font) setFont(n); };
+  const view = e.touches.length === 2 && e.target.closest && e.target.closest('.term'); if (!view) return; const t = [...terms.values()].find(t => view.contains(t.term.element)), host = t && t.host;      // host: the window with its tabs, which has a size of its own
+  const far = l => Math.hypot(l[0].clientX - l[1].clientX, l[0].clientY - l[1].clientY), d = far(e.touches), size = host ? host.font : cfg.font, move = ev => { if (ev.touches.length !== 2) return; ev.preventDefault(); ev.stopPropagation(); const n = clamp(Math.round(size * far(ev.touches) / d), 8, 32); if (host) { if (n !== host.font) host.zoom(n - host.font); } else if (n !== cfg.font) setFont(n); };
   const end = () => { view.removeEventListener('touchmove', move, true); removeEventListener('touchend', end, true); removeEventListener('touchcancel', end, true); }; view.addEventListener('touchmove', move, { passive: false, capture: true }); addEventListener('touchend', end, true); addEventListener('touchcancel', end, true);
 }, { passive: true, capture: true });
 
