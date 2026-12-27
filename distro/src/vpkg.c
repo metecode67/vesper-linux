@@ -487,7 +487,10 @@ static void ask(struct path *p)
 	if (p->state || from_db(p))
 		return;
 	if (p->text) {
-		learn(p, p->text);
+		if (*p->text)
+			learn(p, p->text);
+		else
+			p->state = 3;
 		return;
 	}
 	p->state = 1;
@@ -623,8 +626,11 @@ static void settle(void)
 				follow(p);
 				more = true;
 			}
-		if (!more && wanted && !by_page())
-			by_curl();
+		if (!more && wanted) {
+			more = true;		/* what comes now may ask for others */
+			if (!by_page())
+				by_curl();
+		}
 	}
 }
 #define MOST_PATHS 32768

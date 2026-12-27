@@ -32,7 +32,7 @@ const unpackWorker = () => {
       };
       const one = async h => {
         let t = known.get(h);
-        if (t === undefined) { const l = []; try { for await (const b of load(`${base}${h}.narinfo`)) l.push(b); } catch (e) { if (e.status !== 404 && e.status !== 403) throw e; } t = dec.decode(l.length === 1 ? l[0] : new Uint8Array(await new Blob(l).arrayBuffer())); known.set(h, t); }
+        if (t === undefined) { const l = []; try { for await (const b of load(`${base}${h}.narinfo`)) l.push(b); } catch (e) { if (e.status !== 404 && e.status !== 403) throw e; } t = dec.decode(l.length === 1 ? l[0] : new Uint8Array(await new Blob(l).arrayBuffer())); if (t) known.set(h, t); }
         const b = enc.encode(`${h} ${enc.encode(t).length}\n${t}\n`); all += b.length; postMessage({ id: j.id, b, packed: all }, [b.buffer]);
         for (const x of (/^References: (.*)$/m.exec(t) || ['', ''])[1].split(' ')) { const r = x.slice(0, 32); if (r.length === 32 && !seen.has(r)) { seen.add(r); todo.push(r); } }
       };

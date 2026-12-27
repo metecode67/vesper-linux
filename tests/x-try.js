@@ -7,7 +7,7 @@ const list = process.env.PROGRAMS.split(/\s*;\s*/).filter(Boolean).map(x => { co
   const r = spawn('python3', ['-I', __dirname + '/../tools/wisp.py', '--listen', '127.0.0.1:0', '--key', 'k', '--quiet'], { stdio: ['ignore', 'pipe', 'inherit'] }); process.on('exit', () => r.kill()); const relay = await new Promise(ok => { let s = ''; r.stdout.on('data', d => { s += d; const m = /ws:\S+/.exec(s); if (m) ok(m[0]); }); });
   const c = await chromium.launchPersistentContext(fsn.mkdtempSync(path.join(os.tmpdir(), 'prof-')), { viewport: { width: 1100, height: 760 } }), p = c.pages()[0] || await c.newPage(); await p.addInitScript(u => { if (!localStorage.getItem('vesper')) localStorage.setItem('vesper', JSON.stringify({ wisp: u })); }, relay);
   p.on('pageerror', e => console.log('page error:', e.message.slice(0, 300))); p.on('console', m => { if (/unpack|disk|panic|BUG|Oops|out of/i.test(m.text())) console.log('  console:', m.text().slice(0, 300)); });
-  await p.goto('file://' + path.resolve(process.argv[2])); await p.waitForFunction('document.body.dataset.ready==="1"', null, { timeout: 60000 }); console.log(at(), 'ready');
+  await p.goto(process.env.PAGE || 'file://' + path.resolve(process.argv[2])); await p.waitForFunction('document.body.dataset.ready==="1"', null, { timeout: 60000 }); console.log(at(), 'ready');
   const sh = c => p.evaluate(async c => { const r = await vesper.fs.call('exec', '/root', c); return new TextDecoder().decode(r.data).trim(); }, c), wait = ms => p.waitForTimeout(ms); await wait(3000);
   const shot = n => p.screenshot({ path: `${process.env.SHOT || '/tmp/x'}-${n}.jpg`, type: 'jpeg', quality: 45 }).catch(e => console.log(e.message));
   for (let [id, cmd] of list) try {
