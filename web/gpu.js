@@ -90,10 +90,9 @@ class Gpu {
   // ------------------------------------------------------------ what the machine has to wait for
   // The card does its work later than we ask for it.  Where that matters -- answers to questions, too many pictures on their way --
   // the machine does not hear that its commands are done until test() is true.
-  later(test) { this.waits.push({ test, until: performance.now() + 300 }); this.timer ||= this.soon(0); }
-  soon(ms) { const f = () => this.poll(), s = globalThis.scheduler; if (s && s.postTask) s.postTask(f, { delay: ms }); else setTimeout(f, ms); return 1; }       // setTimeout() waits 4 ms if it is used again and again
+  later(test) { this.waits.push({ test, until: performance.now() + 300 }); this.timer ||= setTimeout(() => this.poll(), 0); }
   poll() {
-    this.timer = 0; const now = performance.now(); this.waits = this.waits.filter(w => !w.test(this.lost || now > w.until)); if (this.waits.length) { this.timer ||= this.soon(1); return; }
+    this.timer = 0; const now = performance.now(); this.waits = this.waits.filter(w => !w.test(this.lost || now > w.until)); if (this.waits.length) { this.timer = setTimeout(() => this.poll(), 1); return; }
     const h = this.held; this.held = []; for (const x of h) this.done(...x); if (h.length) this.irq();
   }
   pace() {                             // a picture was made: go on only when the one of 40 ms ago is finished
@@ -103,7 +102,8 @@ class Gpu {
   // ------------------------------------------------------------ rings
   capsets() { return 2; }
   queue(i, size, desc, avail, used) { if (i > 1) { this.q = []; this.held = []; return; } this.q[i] = { size, desc, avail, used, last: 0 }; }
-  notify(i) {
+  notify(i) { const t = performance.now(), d = this.draws || 0; this.notify2(i); this.tt = (this.tt || 0) + performance.now() - t; this.td = (this.td || 0) + (this.draws || 0) - d; if (this.td >= 4000) { this.log(`gpu: ${(this.tt / this.td * 1000).toFixed(1)} us per draw, ${this.td} draws, compiled ${(this.tc || 0).toFixed(0)} ms for ${this.nc || 0}, longest ${(this.lc || 0).toFixed(0)}`); this.tt = this.td = 0; } }
+  notify2(i) {
     const q = this.q[i], { u16, u32, dv } = this; if (!q) return; let any = false;
     while (q.last !== u16[q.avail + 2 >>> 1]) {
       const head = u16[q.avail + 4 + (q.last & q.size - 1) * 2 >>> 1], rd = [], wr = []; let table = q.desc, d = head;
