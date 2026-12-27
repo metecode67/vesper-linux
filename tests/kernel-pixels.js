@@ -59,16 +59,41 @@ test('kernel SIMD conversion matches scalar for opaque and translucent rows in f
       assert.deepEqual(row(b), row(a), 'format ' + f + ', width ' + n);
       if (off < n) input[off] = old;
     }
-    if (process.argv.includes('--bench')) {
+    if (!process.argv.includes('--bench')) continue;
+    for (const pattern of f & 1 ? ['Opaque','Mixed','Translucent'] : ['Opaque']) {
+      const pixels = input.map((v,i) => pattern === 'Opaque' || pattern === 'Mixed' && i%100 ? v : i*212518977);
       const samples = [[],[]];
       for (let i=0;i<10;i++) for (const slot of [i&1,1-(i&1)]) {
         const m = [a,b][slot], convert = m.x.x;
-        m.u32.set(input,src/4);
+        m.u32.set(pixels,src/4);
         const begin = performance.now();
         for (let j=0;j<20000;j++) convert(q,p,1280,f);
         if (i) samples[slot].push(performance.now()-begin);
       }
-      console.log('Opaque format', f, '25.6M pixels, median ms (scalar, SIMD)', samples.map(s=>s.sort((x,y)=>x-y)[4].toFixed(2)));
+      console.log(pattern, 'format', f, '25.6M pixels, median ms (scalar, SIMD)', samples.map(s=>s.sort((x,y)=>x-y)[4].toFixed(2)));
     }
+  }
+});
+
+test('all alpha and color pairs match Linux, including zeros and saturation', async t => {
+  const a = await link(t, kernel), b = await link(t, await variant(kernel));
+  const src = 16<<20, dst = 20<<20, n = 256*256;
+  const compare = (format, input) => {
+    for (const m of [a,b]) {
+      m.u32.set(input, src/4);
+      m.x.x(BigInt(dst), BigInt(src), n, format);
+    }
+    const x = a.u32.subarray(dst/4,dst/4+n), y = b.u32.subarray(dst/4,dst/4+n);
+    for (let i=0; i<n; i++) assert.equal(y[i], x[i], 'input ' + input[i].toString(16));
+  };
+  for (const format of [1,3]) {
+    const input = Uint32Array.from({length:n}, (_,i) => {
+      const c = i & 255;
+      return (i >>> 8) << 24 | c << 16 | (255-c) << 8 | (c*37 & 255);
+    });
+    compare(format, input);
+    // Each vector now mixes different alphas. Cover transitions to and from opaque.
+    for (let i=0; i<n; i++) input[i] = input[i] & 0xffffff | (i%8 < 4 ? 255 : i) << 24;
+    compare(format, input);
   }
 });

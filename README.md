@@ -83,19 +83,24 @@ its existing settings. Longer regions can reduce jumps between compiled function
 
 **The desktop** is the page. In the machine runs `dusk`, a Wayland compositor on wlroots that has no screen and draws nothing: it
 hands the pixels of every surface to the page through `/dev/hostwin`, where the browser puts them together, and gets keys and
-pointer back. When the browser supports WebAssembly SIMD, the kernel converts groups of four opaque pixels together
-for software windows. The page builder generates the extra instructions from the linked kernel's function layout
+pointer back. On browsers with WebAssembly SIMD, the kernel processes up to sixteen opaque pixels at a time
+for software windows. It converts translucent pixels in groups of four, preserving the original rounding and clearing
+fully transparent pixels. The page builder generates the extra instructions from the linked kernel's function layout
 (`kernel/arch/wasm/drivers/pixels-simd.js`). The worker selects them while decompressing the kernel. The original
-converter handles transparency, short tails and older processors. X11 programs come through Xwayland, which starts with the first of them. The file manager is HTML, too, and
+converter handles short tails and older processors. X11 programs come through Xwayland, which starts with the first of them. The file manager is HTML, too, and
 asks `filesd` in the machine through `/dev/hostfiles`. Their protocols are described at the top of `distro/src/dusk.c` and `filesd.c`.
 
 **3D graphics** need no driver of ours in the machine: the kernel sees a virtio graphics card (its own `virtio-gpu` driver, with
 `arch/wasm/drivers/gpu.c` as the bus), and Mesa speaks to it with its driver for virtual machines, virgl. The card is `web/gpu.js`: it carries
 out Mesa's command stream with WebGL 2 and translates its shaders from TGSI to GLSL (`web/tgsi.js`). Pictures go from there to the windows
 without a copy. When a program updates a buffer, the renderer tracks the changed byte range so it can upload just the
-affected texels and repack only the affected vertices. Consecutive draws with the same state share setup work. The renderer joins
-adjacent lists of complete triangles, lines or points and can send separate ranges to WebGL together with `WEBGL_multi_draw`.
-It keeps the original boundaries for strips and fans. Direct3D is Wine's translation to OpenGL. `tests/gl` draws some 300 small pictures and compares them with those
+affected texels and repack only the affected vertices. The emulated GPU copies scattered vertex and index data
+directly into its buffers. It reuses shader setup when the next object changes only a uniform or switches to
+a texture with the same channel mapping.
+
+The renderer joins adjacent lists of complete triangles, lines or points, including indexed meshes. It checks
+index data for WebGL restart markers before joining and repeats the check after a write. Strips, fans and incomplete
+primitives keep their original boundaries. Where available, `WEBGL_multi_draw` can submit separate ranges together. Direct3D is Wine's translation to OpenGL. `tests/gl` draws some 300 small pictures and compares them with those
 of Mesa on a real processor.
 
 **Checking game performance.** Hover over the load meter or click it and look under *Processor* in System Monitor.
@@ -227,7 +232,7 @@ checksums in their lists, Alpine's list by its signature; so two builds some wee
 | `node tests/kernel-pixels.js [vmlinux.wasm] [--bench]` | compare both kernel pixel converters, including partially transparent rows and uneven widths. Requires WebAssembly SIMD and a built kernel |
 | `node --expose-gc tests/scene.js [pairs] [vmlinux.wasm]` | compare JIT settings in a booted guest against a native checksum for 120 simulated frames. Measures CPU work only. Requires Linux x86-64, GCC with static libc, Python 3 and a built kernel |
 | `node tests/graphics.js --bench [path/to/web]` | measure CPU time for draw preparation and screen updates with simulated WebGL calls |
-| `node tests/frames.js [path/to/web]` | render 960 moving blocks at 640×360 in Chromium with Playwright. Reports offscreen FPS, frame times and a pixel checksum. Excludes guest execution and display refresh. Set `HEADED=1` for a visible browser |
+| `node tests/frames.js web indexed` | render 960 moving blocks at 640×360 in Chromium with Playwright. Use `arrays` for the same image without indices or `objects` for separate transforms. Reports offscreen FPS, frame times and a pixel checksum. Excludes guest execution and display refresh. Set `HEADED=1` for a visible browser |
 | `node tests/loader.js` | check startup with slow storage, limited quota, cached files and servers with or without range support |
 | `node tests/runtime.js` | check the HTML encoding, disk reads and writes, and network packets without a build |
 | `node --expose-gc tests/perf.js [path/to/web]` | local timings for decoding, disk I/O, directory dates, software search and HTTP uploads, without a build |

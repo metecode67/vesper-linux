@@ -67,6 +67,7 @@ class Gpu {
   }
   // Everything anew in WebGL: after a reset of the real card, or in a machine that was loaded.  Textures are empty then.
   rebuild() {
+    this.viewKeys = null;
     for (const m of [this.shaders, this.programs, this.fbos, this.samplers]) m.clear(); this.own = this.quads = this.dummies = this.vao = this.ibo = this.expanded = this.zero = this.turns = null; this.ring = []; this.frames = []; this.attrs = 0; this.reset();
     for (const r of [...this.res.values()]) if (r.id < 0) this.res.delete(r.id); else { r.other = r.packs = r.tbo = r.turns = r.part = r.mirror = null; if (r.target) this.texture(r); else r.gl = {}; }
     for (const c of this.ctxs.values()) for (const s of c.subs.values()) { s.fbd = s.pipeline = null; s.qs = []; for (const o of s.objs.values()) { delete o.s0; delete o.s1; delete o.s2; delete o.s3; } for (const l of s.st.cb) for (const x of l) if (x) x.gl = null; }
@@ -104,9 +105,14 @@ class Gpu {
   capsets() { return 2; }
   queue(i, size, desc, avail, used) { if (i > 1) { this.q = []; this.held = []; return; } this.q[i] = { size, desc, avail, used, last: 0 }; }
   notify(i) {
-    const q = this.q[i], { u16, u32, dv } = this; if (!q) return; let any = false;
+    const q = this.q[i], { u16, u32 } = this; if (!q) return; let any = false;
+    // Command completion retains the descriptor head and byte count only.
+    // Reuse the scatter lists, without including them in saved queues.
+    const rd = this.readList ||= [], wr = this.writeList ||= [];
     while (q.last !== u16[q.avail + 2 >>> 1]) {
-      const head = u16[q.avail + 4 + (q.last & q.size - 1) * 2 >>> 1], rd = [], wr = []; let table = q.desc, d = head;
+      const head = u16[q.avail + 4 + (q.last & q.size - 1) * 2 >>> 1];
+      rd.length = wr.length = 0;
+      let table = q.desc, d = head;
       for (let n = 0; n < 4096; n++) {
         const p = table + d * 16, addr = u32[p >>> 2], len = u32[p + 8 >>> 2], fl = u16[p + 12 >>> 1];
         if (fl & 4) { table = addr; d = 0; continue; }
@@ -137,10 +143,17 @@ class Gpu {
     if (size > 1048576) buf = new Uint8Array(size);
     else if (!buf || buf.length < size) buf = this.commands = new Uint8Array(Math.min(1048576, Math.max(4096, size * 2)));
     let at = 0;
-    for (let k = i; k < rd.length; k += 2) {
-      buf.set(this.u8.subarray(rd[k] + skip, rd[k] + rd[k + 1]), at);
-      at += rd[k + 1] - skip; skip = 0;
+    // A fragmented submission often still includes long runs of adjoining
+    // pages. Make one typed view and one copy per run.
+    let base = start, end = rd[i] + rd[i+1];
+    for (let k = i + 2; k < rd.length; k += 2) {
+      if (rd[k] !== end) {
+        buf.set(this.u8.subarray(base, end), at);
+        at += end - base; base = rd[k];
+      }
+      end = rd[k] + rd[k+1];
     }
+    buf.set(this.u8.subarray(base, end), at);
     return buf.subarray(0, size);
   }
   command(rd, wr) {
@@ -239,20 +252,42 @@ class Gpu {
     this.gl.bindTexture(target, tex);
     this.now.units[unit] = tex;
   }
-  // bytes [off, off + n) of what the machine attached to r; a view if they are in one piece there and `align` fits
-  mem(r, off, n, align = 1) {
-    const p = r.pages; let lo = 0, hi = p.length - 1; if (hi < 0 || off + n > r.room) { n = Math.max(0, Math.min(n, r.room - off)); if (!n) return new Uint8Array(0); }
-    while (lo < hi) { const m = lo + hi + 1 >> 1; if (p[m].o <= off) lo = m; else hi = m - 1; }
-    let q = p[lo], a = q.a + off - q.o; if (off + n <= q.o + q.n && !(a % align)) return this.u8.subarray(a, a + n);
-    if (this.stage.length < n) this.stage = new Uint8Array(Math.max(n, this.stage.length * 2)); const s = this.stage; let o = 0;
-    while (o < n) { const k = Math.min(n - o, q.o + q.n - off - o); s.set(this.u8.subarray(a, a + k), o); o += k; q = p[++lo]; if (q) a = q.a; } return s.subarray(0, n);
+  // Texture uploads can use a contiguous view. Vertex/index uploads already
+  // have a destination, so copy scattered pages straight there, bypassing stage.
+  mem(r, off, n, align = 1, dest = null, start = 0) {
+    const pages = r.pages;
+    n = Math.min(n, r.room - off);
+    if (!pages.length || n <= 0) return dest ? 0 : new Uint8Array(0);
+    let lo = 0, hi = pages.length - 1;
+    while (lo < hi) {
+      const mid = lo + hi + 1 >> 1;
+      if (pages[mid].o <= off) lo = mid; else hi = mid - 1;
+    }
+    let q = pages[lo], a = q.a + off - q.o;
+    if (!dest && off + n <= q.o + q.n && !(a % align)) return this.u8.subarray(a, a+n);
+    if (!dest && this.stage.length < n) this.stage = new Uint8Array(Math.max(n, this.stage.length * 2));
+    const out = dest || this.stage;
+    for (let pos = 0; pos < n;) {
+      const k = Math.min(n - pos, q.o + q.n - off - pos);
+      out.set(this.u8.subarray(a, a+k), start + pos);
+      pos += k;
+      if (pos < n) { q = pages[++lo]; a = q.a; }
+    }
+    return dest ? n : out.subarray(0, n);
   }
   put(r, off, b) { const p = r.pages; let lo = 0, hi = p.length - 1, o = 0; if (hi < 0) return; const n = Math.min(b.length, r.room - off); while (lo < hi) { const m = lo + hi + 1 >> 1; if (p[m].o <= off) lo = m; else hi = m - 1; } while (o < n) { const q = p[lo++], a = q.a + off + o - q.o, k = Math.min(n - o, q.o + q.n - off - o); this.u8.set(b.subarray(o, o + k), a); o += k; } }
   static dims(r, level) { return [Math.max(1, r.w >> level), Math.max(1, r.h >> level)]; }
   layout(r, level, box, stride, ls) { const f = r.f, bx = Math.ceil(box.w / f.bw), by = Math.ceil(box.h / f.bh); if (!stride) stride = Math.ceil(Gpu.dims(r, level)[0] / f.bw) * f.b; if (!ls) ls = stride * Math.ceil(Gpu.dims(r, level)[1] / f.bh); return { bx, by, row: bx * f.b, stride, ls, all: ls * (box.d - 1) + stride * (by - 1) + bx * f.b }; }
   // from the memory that `src` has, at off; box in r
   upload(r, level, box, stride, ls, src, off, bytes) {
-    if (!r.target) { const b = bytes || this.mem(src, off, box.w); r.data.set(b.subarray(0, Math.max(0, r.w - box.x)), box.x); this.touch(r, box.x, box.x + b.length); return; }
+    if (!r.target) {
+      const room = Math.min(box.w, r.w - box.x);
+      if (room <= 0) return;
+      const n = bytes ? Math.min(bytes.length, room) : this.mem(src, off, room, 1, r.data, box.x);
+      if (bytes) r.data.set(bytes.length === n ? bytes : bytes.subarray(0, n), box.x);
+      if (n) this.touch(r, box.x, box.x + n);
+      return;
+    }
     if (r.target === 1 || r.target === 6) { if (r.target === 6 && box.d === 1 && box.h > 1) { box = { ...box, z: box.y, d: box.h, y: 0, h: 1 }; ls = stride; } }
     if (!box.w || !box.h || !box.d || level >= r.levels) return; const l = this.layout(r, level, box, stride, ls), b = bytes || this.mem(src, off, l.all, 4); if (b.length < l.all) { if (!b.length) return; this.warn('short transfer'); return; } this.write(r, level, box, l, b);
   }
