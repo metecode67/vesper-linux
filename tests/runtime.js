@@ -112,3 +112,5 @@ test('custom Ethernet bypasses Wisp and switching off Wisp closes pending connec
 });
 
 require('./text.js');      // what the editor does with texts
+
+require('./site.js');       // the website form: what it loads, keeps and gives up
