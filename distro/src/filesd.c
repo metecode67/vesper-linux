@@ -1581,10 +1581,6 @@ ended:
 }
 
 
-<<<<<<< HERE
-
-=======
-static void field(const char *s) { put(s, strlen(s) + 1); }
 static void unescape(char *s)			/* the values of .desktop files: \\ is one of them */
 {
 	static const char from[] = "sntr\\", to[] = " \n\t\r\\";
@@ -1596,7 +1592,6 @@ static void unescape(char *s)			/* the values of .desktop files: \\ is one of th
 	*o = 0;
 }
 
->>>>>>> THERE
 static void one_app(const char *dir, const char *file)
 {
 	static const char *const keys[] = { "Name", "Comment", "Exec", "Icon", "Categories", "MimeType", "Terminal", "StartupWMClass", "NoDisplay", "Hidden", "Type", "Path" };
