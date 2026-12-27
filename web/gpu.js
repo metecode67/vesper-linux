@@ -102,7 +102,8 @@ class Gpu {
   // ------------------------------------------------------------ rings
   capsets() { return 2; }
   queue(i, size, desc, avail, used) { if (i > 1) { this.q = []; this.held = []; return; } this.q[i] = { size, desc, avail, used, last: 0 }; }
-  notify(i) {
+  notify(i) { const t = performance.now(), d = this.draws || 0; this.notify2(i); this.tt = (this.tt || 0) + performance.now() - t; this.td = (this.td || 0) + (this.draws || 0) - d; if (this.td >= 4000) { this.log(`gpu: ${(this.tt / this.td * 1000).toFixed(1)} us per draw, ${this.td} draws, compiled ${(this.tc || 0).toFixed(0)} ms for ${this.nc || 0}, longest ${(this.lc || 0).toFixed(0)}`); this.tt = this.td = 0; } }
+  notify2(i) {
     const q = this.q[i], { u16, u32, dv } = this; if (!q) return; let any = false;
     while (q.last !== u16[q.avail + 2 >>> 1]) {
       const head = u16[q.avail + 4 + (q.last & q.size - 1) * 2 >>> 1], rd = [], wr = []; let table = q.desc, d = head;

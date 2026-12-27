@@ -189,7 +189,7 @@ Object.assign(Gpu.prototype, {
       for (const b of src.ubo[l]) { const x = gl.getUniformBlockIndex(p.o, `${l.toUpperCase()}C${b}`); if (x !== gl.INVALID_INDEX) { gl.uniformBlockBinding(p.o, x, p.blocks.length); p.blocks.push({ g, b: +b, n: sh.consts[b] * 16 }); } }
     }
     if (vs.so) p.feed = Gpu.feed(vs.so);
-    p.ms = performance.now() - t0; return p;
+    p.ms = performance.now() - t0; this.tc = (this.tc || 0) + p.ms; this.nc = (this.nc || 0) + 1; this.lc = Math.max(this.lc || 0, p.ms); return p;
   },
   textures(sub, p, d) {
     const { gl, now } = this, { st, objs } = sub; if (now.tx === p && now.txs === sub && now.txv === sub.vv && now.txd === d && now.txg === this.gone) return; let same = true;
