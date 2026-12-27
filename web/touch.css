@@ -10,6 +10,9 @@ html { touch-action: pan-x pan-y; -webkit-tap-highlight-color: transparent; -web
 .menu.wins { width: 300px; } .mline { display: flex; } .mline .mi { flex: 1; min-width: 0; } .mx { border: 0; background: none; width: 28px; flex: none; display: grid; place-items: center; padding: 0; color: var(--dim); } .mx svg { width: 14px; height: 14px; } .mx:hover, .mx:focus { background: var(--rose); color: #fff; outline: none; }
 .menu.wins .mic, .menu.wins .mic > * { width: 20px; height: 20px; object-fit: contain; }
 
+/* touch.js moves what is in a terminal */
+.term { touch-action: none; }
+
 /* the row of keys above the keyboard */
 #keyrow { flex: none; position: relative; z-index: 3; background: var(--win); border-top: 1px solid var(--edge); padding: 2px env(safe-area-inset-right) 2px env(safe-area-inset-left); touch-action: none; }
 #keyrow > div { display: flex; justify-content: center; } #keyrow > div + div { display: none; } #keyrow.more > div + div { display: flex; }
