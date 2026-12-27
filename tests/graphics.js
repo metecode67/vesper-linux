@@ -123,13 +123,121 @@ else {
     g.create(4, { target: 0, w: 64 });
     s.ib = { r: 4, size: 2, off: 0 };
     const indices = off => [3 << 16 | 11,4,2,off];
-    send(direct(8,3), direct(0,6), direct(0,3,4,1), indices(6), direct(0,6,4,1));
-    assert.equal(s.ib.off, 6);
+    send(direct(8,3), direct(0,6), direct(0,3,4,1), indices(8), direct(0,6,4,1));
+    assert.equal(s.ib.off, 8);
     send(direct(0,3,4,1), indices(18), direct(0,3,4,1), indices(24), direct(0,3,4,1,1,1));
-    assert.deepEqual(batches, [[4,[8,0],[3,6]], [4,[3,6],gl.UNSIGNED_SHORT,[0,6]], [4,[3,3],gl.UNSIGNED_SHORT,[6,18]]]);
+    assert.deepEqual(batches, [[4,[8,0],[3,6]], [4,[3,6],gl.UNSIGNED_SHORT,[0,8]], [4,[3,3],gl.UNSIGNED_SHORT,[8,18]]]);
     assert.deepEqual(trace('drawElements'), [[4,3,gl.UNSIGNED_SHORT,24]]);
     assert.equal(s.ib.off, 24);
     assert.equal(g.draws, 7);
+  });
+  test('join adjacent whole indexed primitives and keep the last offset, even with multi-draw', () => {
+    for (const size of [1,2,4]) {
+      const { g, s, gl, trace, send } = stream();
+      g.create(4, { target: 0, w: 96 });
+      g.multi = { multiDrawElementsWEBGL: assert.fail };
+      const at = n => [3 << 16 | 11,4,size,n*size];
+      const type = size === 1 ? gl.UNSIGNED_BYTE : size === 2 ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT;
+      send(at(2),direct(0,3,4,1),at(5),direct(0,6,4,1),at(11),direct(0,3,4,1));
+      assert.deepEqual(trace('drawElements'), [[4,12,type,2*size]]);
+      assert.equal(s.ib.off,11*size);
+      assert.equal(g.draws,3);
+      const r = g.res.get(4);
+      r.data.fill(255, 2*size, 3*size);
+      g.touch(r,2*size,3*size);
+      g.multi = null;
+      send(at(2),direct(0,3,4,1),at(5),direct(0,6,4,1));
+      assert.deepEqual(trace('drawElements').slice(1), [[4,3,type,2*size],[4,6,type,5*size]]);
+      r.data.fill(0); g.touch(r,0,r.w);
+      send(at(2),direct(0,3,4,1),at(5),direct(0,6,4,1));
+      assert.deepEqual(trace('drawElements').at(-1), [4,9,type,2*size]);
+    }
+  });
+  test('indexed strips, partial triangles, gaps and repeated ranges preserve boundaries', () => {
+    const { g, trace, send } = stream();
+    g.create(4, { target: 0, w: 96 });
+    const at = n => [3 << 16 | 11,4,4,n*4];
+    send(at(0),direct(0,4,5,1),at(4),direct(0,4,5,1),
+      at(0),direct(0,4,4,1),at(4),direct(0,5,4,1),at(9),direct(0,3,4,1),
+      at(14),direct(0,3,4,1),direct(0,3,4,1));
+    assert.deepEqual(trace('drawElements').map(a=>[a[0],a[1],a[3]]),
+      [[5,4,0],[5,4,16],[4,4,0],[4,5,16],[4,3,36],[4,3,56],[4,3,56]]);
+  });
+  test('changing a single inline uniform reuses setup and retains the final value after submission', () => {
+    for (const indexed of [0,1]) {
+      const { g, gl, trace, s, sub } = stream(), colors = [];
+      const color = v => [6<<16 | 12,1,0, v,0,0,0];
+      const at = off => indexed ? [3<<16 | 11,4,2,off] : [];
+      const draw = n => direct(3*n,3,4,indexed);
+      const commands = Uint32Array.from([color(1),at(0),draw(0),color(2),at(6),draw(1),
+        color(3),at(12),draw(2), [3<<16 | 15,0,0,64<<16|64],draw(3)].flat());
+      g.create(4, { target: 0, w: 48 });
+      let setups = 0;
+      const vertices = g.vertices;
+      g.vertices = function(...a) { setups++; vertices.apply(this,a); };
+      gl.uniform4fv = (_,data,start,n) => colors.push(new Uint32Array(data.buffer,data.byteOffset+4*start,n)[0]);
+      g.submit(1,commands);
+      commands.fill(0);
+      assert.equal(setups,2);
+      assert.deepEqual(colors,[1,2,3]);
+      assert.equal(new Uint32Array(s.cb[1][0].d.buffer)[0],3);
+      assert.equal(g.draws,4);
+      if (indexed) {
+        assert.equal(s.ib.off,12);
+        assert.deepEqual(trace('drawElements').map(v=>v[3]),[0,6,12,12]);
+      } else assert.deepEqual(trace('drawArrays').map(v=>v[1]),[0,3,6,9]);
+      sub.pipeline.program.c[1][0].input = null;
+      g.submit(1,Uint32Array.from(draw(0)));
+      assert.deepEqual(colors,[1,2,3,3]);
+    }
+  });
+  test('short constants, changed bias, instancing and feedback leave the inline uniform path', () => {
+    const { g, gl, sub, s, send, trace } = stream(), colors = [];
+    const change = v => [6<<16|12,1,0,v,0,0,0];
+    gl.uniform4fv = (_,d,start,n) => colors.push([...new Uint32Array(d.buffer,d.byteOffset+start*4,n)]);
+    send(change(7),direct(0,3),[3<<16|12,1,0,8],direct(3,3),change(9),direct(3,3,4,0,2));
+    assert.deepEqual(colors,[[7,0,0,0],[8,0,0,0],[9,0,0,0]]);
+    assert.equal(trace('drawArraysInstanced').length,1);
+    g.create(4,{target:0,w:48}); s.ib = {r:4,off:0,size:2};
+    send(direct(0,3,4,1),change(12),direct(0,3,4,1,1,2));
+    assert.equal(trace('vertexAttribPointer').at(-1).at(-1),32);
+    sub.objs.set(13,{res:1}); s.views[1][0]=13;
+    let reflected=0; g.reflect=()=>reflected++;
+    send(direct(0,3),change(14),direct(3,3));
+    assert.equal(reflected,2);
+  });
+  test('same-format material switches reuse pipeline, bind new texture, and honor a recreated view', () => {
+    const { g, s, sub, draw, trace } = scene();
+    sub.objs.set(3, { text: 'FRAG\nDCL OUT[0], COLOR\nDCL CONST[0]\nDCL SAMP[0]\n0: TEX OUT[0], CONST[0], SAMP[0], 2D\n1: END' });
+    for (const id of [20,21]) {
+      g.create(id, { target:2, w:4,h:4,levels:1,format:67 });
+      sub.objs.set(id, { res:id,fmt:0,sw:0x688,b:0 });
+    }
+    s.views[1][0]=20; draw();
+    const pipeline=sub.pipeline;
+    s.views[1][0]=21; draw();
+    assert.equal(sub.pipeline,pipeline);
+    assert.equal(trace('bindTexture').at(-1)[1],g.res.get(21).tex);
+    sub.objs.set(21,{res:21,fmt:0,sw:0x600,b:0}); draw();
+    assert.notEqual(sub.pipeline,pipeline);
+    assert.equal(trace('linkProgram').length,2);
+  });
+  test('fragmented buffer transfers bypass scratch, clip borders and track only copied bytes', () => {
+    const { g, trace } = scene(), dst = g.res.get(2), box = {x:4,w:12};
+    const src = { room:16, pages:[{a:24,n:8,o:0},{a:8,n:4,o:8},{a:40,n:4,o:12}] };
+    g.u8.set(Uint8Array.from({length:64},(_,i)=>i));
+    dst.data.fill(0); g.buffer(dst,'v'); g.stage.fill(33);
+    g.upload(dst,0,box,0,0,src,6);
+    assert.deepEqual([...dst.data.slice(4,14)],[30,31,8,9,10,11,40,41,42,43]);
+    assert.equal(g.stage[0],33);
+    g.buffer(dst,'v');
+    assert.deepEqual(trace('bufferSubData').at(-1).slice(-2),[4,10]);
+    assert.deepEqual([...g.mem(src,6,12)],[...dst.data.slice(4,14)]);
+    g.upload(dst,0,{x:46,w:20},0,0,src,1);
+    assert.deepEqual([...dst.data.slice(-2)],[25,26]);
+    g.upload(dst,0,{x:0,w:1},0,0,null,0,Uint8Array.of(1,2,3,4));
+    assert.deepEqual([...dst.data.slice(0,4)],[1,0,0,0]);
+    assert.deepEqual([...g.gather([24,8,32,2,8,4,12,1,42,2],6)],[30,31,32,33,8,9,10,11,12,42,43]);
   });
   test('texture feedback takes a snapshot before each draw and debug mode checks each draw', () => {
     const { g, gl, s, sub, send, trace } = stream();

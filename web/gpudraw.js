@@ -145,6 +145,22 @@ Object.assign(Gpu.prototype, {
   // ------------------------------------------------------------ drawing
   // what the logic operations are for zeroes and ones: factors for blending; 2: the source is all ones, 1: it is inverted
   logic(op) { const g = this.gl, Z = g.ZERO, O = g.ONE, S = g.ONE_MINUS_SRC_COLOR, D = g.ONE_MINUS_DST_COLOR, C = g.DST_COLOR; return [[Z, Z], [D, Z, 1], [Z, S], [O, Z, 1], [D, Z], [D, Z, 2], [D, S], [D, O, 1], [C, Z], [D, S, 1], [Z, O], [O, S, 1], [O, Z], [D, O], [O, S], [O, Z, 2]][op]; },
+  // Material changes commonly select a different texture with the same
+  // channel order. Cache that shader input independently of the texture ID.
+  viewKey(v, r) {
+    if (!r?.target) return 'xyzw';
+    const keys = this.viewKeys ||= new WeakMap();
+    const hit = keys.get(v);
+    if (hit && hit.serial === r.serial) return hit.key;
+    const f = this.fmts.tex.get(v.fmt) || r.f;
+    let key = f.srgb && !r.f.srgb ? 's' : !f.srgb && r.f.srgb ? 'l' : '';
+    for (let shift = 0; shift < 12; shift += 3) {
+      const channel = v.sw >> shift & 7;
+      key += channel < 4 ? f.s[channel] : channel === 5 ? '1' : '0';
+    }
+    keys.set(v, { serial: r.serial, key });
+    return key;
+  },
   program(sub, d, rs, dsa, points, bl) {
     const { st } = sub, vo = sub.objs.get(st.sh[0]), fo = sub.objs.get(st.sh[1]); if (!vo || !fo || !vo.text || !fo.text) return null;
     // Shader and fixed-function objects are immutable. Texture data can change
@@ -154,8 +170,10 @@ Object.assign(Gpu.prototype, {
         last.rs === rs && last.dsa === dsa && last.points === points && last.bl === bl) {
       let same = true;
       for (const input of last.inputs) {
-        const v = sub.objs.get(st.views[input.g][input.i]);
-        if (v !== input.v || (v && this.res.get(v.res)?.serial) !== input.serial) { same = false; break; }
+        const v = sub.objs.get(st.views[input.g][input.i]), r = v && this.res.get(v.res);
+        if (v === input.v && r?.serial === input.serial) continue;
+        if (this.viewKey(v, r) !== input.key) { same = false; break; }
+        input.v = v; input.serial = r?.serial;
       }
       if (same) return last.program;
     }
@@ -163,7 +181,16 @@ Object.assign(Gpu.prototype, {
     const vs = vo.tgsi ||= TGSI.parse(vo.text), fs = fo.tgsi ||= TGSI.parse(fo.text); vo.no ||= this.shNo = (this.shNo || 0) + 1; fo.no ||= this.shNo = (this.shNo || 0) + 1;
     // what the state changes about the shaders
     let k = vo.no + ',' + fo.no; const swz = {}, attr = [];
-    for (let g = 0; g < 2; g++) { const sh = g ? fs : vs; for (const i in sh.samps) { if (!sh.samps[i].used) continue; const v = sub.objs.get(st.views[g][i]), r = v && this.res.get(v.res); inputs.push({ g, i, v, serial: r?.serial }); let w = 'xyzw'; if (r && r.target) { const vf = this.fmts.tex.get(v.fmt) || r.f, x = vf.srgb && !r.f.srgb ? 's' : !vf.srgb && r.f.srgb ? 'l' : ''; w = x + [0, 3, 6, 9].map(b => { const c = v.sw >> b & 7; return c < 4 ? vf.s[c] : c === 5 ? '1' : '0'; }).join(''); } swz[(g ? 'f' : 'v') + i] = w; k += ';' + w; } }
+    for (let g = 0; g < 2; g++) {
+      const sh = g ? fs : vs;
+      for (const i in sh.samps) {
+        if (!sh.samps[i].used) continue;
+        const v = sub.objs.get(st.views[g][i]), r = v && this.res.get(v.res);
+        const key = this.viewKey(v, r);
+        inputs.push({ g, i, v, serial: r?.serial, key });
+        swz[(g ? 'f' : 'v') + i] = key; k += ';' + key;
+      }
+    }
     vs.ins.forEach((v, i) => { const e = v && ve && ve.e[i], f = e && this.fmts.vertex.get(e.f); attr[i] = f ? f.int || (f.sw ? 'b' : 'f') : 'f'; k += attr[i]; });
     const outs = d.c.map(c => c && { t: c.r.f.k, w: c.r.f.o, srgb: c.enc }); for (const o of outs) k += o ? '/' + o.t + o.w + o.srgb : '/-';
     const alpha = dsa.a ? dsa.af : 7, flat = !!rs.flat, two = !!rs.two, sprites = points ? rs.sprites : 0, clip = rs.clip, src1 = bl.logic && this.logic(bl.op)[2] || 0; k += src1 ? '!' + src1 : ''; k += `|${alpha}${+flat}${+two}${points ? 'p' + sprites + rs.upper : ''}|${clip}`;
@@ -447,18 +474,40 @@ Object.assign(Gpu.prototype, {
     gl.viewport(x0, y0, vw, vh); gl.depthRange(Math.max(0, Math.min(1, n)), Math.max(0, Math.min(1, f)));
     return now.vp = { input: st.vp, w: d.w, h: d.h, halfz: rs.halfz, vp: [2 * sx / vw, 2 * sy / vh, (tx - x0) * 2 / vw - 1, (ty - y0) * 2 / vh - 1], z: [zs, zt] };
   },
-  // Direct draws with unchanged state can share one setup. Only consume an index
-  // offset change if we also consume the following draw. Never cross other commands.
-  drawRun(st, a, len, mode, ib, indexType, indexBytes) {
+  // WebGL always treats the largest index as a primitive restart. A restart
+  // inside a list can leave an incomplete triangle at a draw boundary. Check
+  // the actual indices before removing that boundary, even with restart off.
+  canJoinIndices(r, size, offset, count) {
+    if (size !== 1 && size !== 2 && size !== 4 || count > 65536) return false;
+    const end = offset + count*size;
+    let scan = r.scan;
+    if (!scan || scan.size !== size) {
+      const A = size === 1 ? Uint8Array : size === 2 ? Uint16Array : Uint32Array;
+      const data = new A(r.data.buffer, r.data.byteOffset, Math.floor(r.data.byteLength/size));
+      scan = r.scan = { size, data, marker: 2**(8*size)-1 };
+    }
+    if (scan.ver === r.ver && offset >= scan.lo && end <= scan.hi) return true;
+    if (scan.data.subarray(offset/size, end/size).includes(scan.marker)) return false;
+    if (scan.ver === r.ver && offset <= scan.hi && end >= scan.lo) {
+      scan.lo = Math.min(scan.lo, offset); scan.hi = Math.max(scan.hi, end);
+    } else {
+      scan.ver = r.ver; scan.lo = offset; scan.hi = end;
+    }
+    return true;
+  },
+  // Direct draws with unchanged state share setup. Only consume a new
+  // buffer offset when its following draw is also part of the run.
+  drawRun(st, a, len, mode, ib, indexType, indices) {
     const { w, gl } = this, header = w[a - 1];
     const batch = this.batch ||= { first: new Int32Array(256), count: new Int32Array(256) };
     const { first, count } = batch;
     const group = mode === 4 ? 3 : mode === 1 ? 2 : mode === 0 ? 1 : 0;
-    let pos = a - 1, offset = ib ? ib.off : 0, used = 0, total = 0, join = !ib && !!group;
+    const step = ib ? ib.size : 1;
+    let pos = a - 1, offset = ib ? ib.off : 0, used = 0, total = 0, join = !!group;
     while (used < first.length) {
       let draw = pos, begin = offset;
       if (ib && w[draw] === (3 << 16 | 11)) {
-        if (w[draw + 1] !== ib.r || w[draw + 2] !== ib.size) break;
+        if (w[draw + 1] !== ib.r || w[draw + 2] !== step) break;
         begin = w[draw + 3]; draw += 4;
       }
       if (w[draw] !== header || draw + 1 + len > w.length) break;
@@ -466,19 +515,20 @@ Object.assign(Gpu.prototype, {
       if (!n || n > 0x7fffffff || w[q + 2] !== mode || w[q + 3] !== w[a + 3] ||
           w[q + 4] !== 1 || w[q + 5] !== w[a + 5] || w[q + 6] || w[q + 7]) break;
       if (ib) {
-        if (begin % ib.size || begin > 0x7fffffff || begin + n * ib.size > indexBytes) break;
+        if (begin % step || begin > 0x7fffffff || begin + n * step > indices.w) break;
         offset = begin;
       } else {
         begin = w[q];
         if (begin + n > 0x7fffffff) break;
-        // Strips, fans and incomplete primitives must retain the original boundaries.
-        if (join && (n % group || used && begin !== first[0] + total)) join = false;
       }
+      if (join && (n % group || used && begin !== first[0] + total * step)) join = false;
       first[used] = begin; count[used++] = n;
       total += n; pos = q + len;
     }
     if (used < 2) return null;
-    if (join) gl.drawArrays(mode, first[0], total);
+    if (join && ib && this.canJoinIndices(indices, step, first[0], total))
+      gl.drawElements(mode, total, indexType, first[0]);
+    else if (join && !ib) gl.drawArrays(mode, first[0], total);
     else if (this.multi && ib) this.multi.multiDrawElementsWEBGL(mode, count, 0, indexType, first, 0, used);
     else if (this.multi) this.multi.multiDrawArraysWEBGL(mode, first, 0, count, 0, used);
     else if (ib) for (let i = 0; i < used; i++) gl.drawElements(mode, count[i], indexType, first[i]);
@@ -486,6 +536,39 @@ Object.assign(Gpu.prototype, {
     if (ib && ib.off !== offset) st.ib = { r: ib.r, size: ib.size, off: offset };
     batch.next = pos; batch.used = used;
     return batch;
+  },
+  // A row of independently positioned objects often changes just one inline
+  // uniform between draws. Use the command stream directly until the last one,
+  // whose value must survive the guest reusing its command buffer.
+  objectRun(st, p, a, len, mode, pos, ib, indexType, indexBytes) {
+    const { w, gl } = this, update = w[pos], words = update >>> 16;
+    const stage = w[pos+1], slot = w[pos+2], x = p.c[stage]?.[slot];
+    if (!x?.loc || words < x.n + 2) return null; // block, absent or needs padding
+    const header = w[a-1];
+    let used = 1, last, offset = ib?.off;
+    while (used < 256 && w[pos] === update && w[pos+1] === stage && w[pos+2] === slot) {
+      let draw = pos + 1 + words, begin = offset;
+      if (ib && w[draw] === (3 << 16 | 11)) {
+        if (w[draw+1] !== ib.r || w[draw+2] !== ib.size) break;
+        begin = w[draw+3]; draw += 4;
+      }
+      const q = draw+1, count = w[q+1], after = q+len;
+      if (w[draw] !== header || after > w.length || !count || count > 0x7fffffff ||
+          w[q+2] !== mode || w[q+3] !== w[a+3] || w[q+4] !== 1 || w[q+5] !== w[a+5] ||
+          w[q+6] || w[q+7]) break;
+      // Leave the start of a potential multi-draw run to drawRun.
+      if (w[after] === header || ib && w[after] === (3 << 16 | 11)) break;
+      if (ib && (begin % ib.size || begin + count * ib.size > indexBytes)) break;
+      last = pos+3;
+      gl.uniform4fv(x.loc, this.f, last, x.n);
+      if (ib) { gl.drawElements(mode, count, indexType, begin); offset = begin; }
+      else gl.drawArrays(mode, w[q], count);
+      pos = after; used++;
+    }
+    if (used === 1) return null;
+    x.input = st.cb[stage][slot] = { d: this.f.slice(last, last+words-2) };
+    if (ib && ib.off !== offset) st.ib = { r: ib.r, size: ib.size, off: offset };
+    return { used, next: pos };
   },
   draw(sub, a, len, next) {
     const { w, gl } = this, { st } = sub; let start = w[a], count = w[a + 1], n = w[a + 4], bias = w[a + 5] | 0, inst = w[a + 6]; const mode = w[a + 2], indexed = w[a + 3], restart = w[a + 7], ri = w[a + 8], indirect = len > 14 && !!w[a + 14];
@@ -495,8 +578,9 @@ Object.assign(Gpu.prototype, {
     if (!count || !n || mode > 6 && mode !== 9) { if (mode > 6) this.warn('primitives ' + mode); return; }
     const frame = this.look(sub);
     let batch = null, canBatch = next < w.length && (len === 12 || len === 14) && mode <= 6 &&
-      n === 1 && !inst && !restart && !frame.small && !this.debug &&
-      (w[next] === w[a - 1] || indexed && w[next] === (3 << 16 | 11));
+      n === 1 && !inst && !restart && !frame.small && !this.debug;
+    const objects = canBatch && (w[next] & 255) === 12;
+    canBatch &&= objects || w[next] === w[a - 1] || indexed && w[next] === (3 << 16 | 11);
     { const { rs } = frame; for (const l of st.views) for (const h of l) { const v = h && sub.objs.get(h), r = v && this.res.get(v.res); if (!r || !r.tex) continue; if (r.rb || r.part) this.plain(r); if (rs.includes(r)) { canBatch = false; this.reflect(r); } } }
     const d = this.frame(sub, frame), rs = sub.objs.get(st.rs), dsa = sub.objs.get(st.dsa), bl = sub.objs.get(st.blend);
     if (!rs || !dsa || !bl || d.none) return; const fb = this.target(d.at); if (!fb.ok) return;
@@ -519,9 +603,12 @@ Object.assign(Gpu.prototype, {
     if (p.flat && rs.first && !this.pv && M !== 0) { this.turned(sub, p, M, start, count, n, bias, inst, indexed, indirect, restart, ri); }
     else if (!indexed) {
       this.vertices(sub, p, 0, start, inst);
-      if (canBatch) batch = this.drawRun(st, a, len, M);
+      if (canBatch && !objects) batch = this.drawRun(st, a, len, M);
       if (n > 1 || inst) gl.drawArraysInstanced(M, start, count, n);
-      else if (!batch) gl.drawArrays(M, start, count);
+      else if (!batch) {
+        gl.drawArrays(M, start, count);
+        if (canBatch && objects) batch = this.objectRun(st, p, a, len, M, next);
+      }
     }
     else {
       const ib = st.ib, r = ib && this.res.get(ib.r); if (!r || !r.data) return; let off = ib.off + (indirect ? start * ib.size : 0), buf;     // else Mesa has put the start into the offset
@@ -543,9 +630,12 @@ Object.assign(Gpu.prototype, {
       }
       else {
         buf = this.buffer(r, 'i'); this.element(buf);
-        if (canBatch) batch = this.drawRun(st, a, len, M, ib, T, r.w);
+        if (canBatch && !objects) batch = this.drawRun(st, a, len, M, ib, T, r);
         if (n > 1 || inst) gl.drawElementsInstanced(M, count, T, off, n);
-        else if (!batch) gl.drawElements(M, count, T, off);
+        else if (!batch) {
+          gl.drawElements(M, count, T, off);
+          if (canBatch && objects) batch = this.objectRun(st, p, a, len, M, next, ib, T, r.w);
+        }
       }
     }
     const draws = batch ? batch.used : 1;
