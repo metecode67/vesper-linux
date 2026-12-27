@@ -2,7 +2,7 @@
 const downloads = new Map();                            // what programs in the machine send (vesper get), see main.js
 const uploads = new Map(); let more = null;             // main.js still has the two lines of how it was before
 let feeding = 0;                                        // files are on their way: not the moment to save the machine or to leave
-const AHEAD = 6 << 20, PIECE = 60000;                   // how much may be on its way: with less, large files wait for the machine; with more, stopping takes long
+const AHEAD = 6 << 20, CHUNK = 60000;                   // how much may be on its way: with less, large files wait for the machine; with more, stopping takes long
 // files: [{ file, path }, { dir: path }], paths below `dir`, a folder before what is in it.  -> how many were left out.  how: a (ask), w (write into what is there)
 async function bring(label, how, dir, files) {
   const size = files.reduce((n, f) => n + (f.file ? f.file.size : 0), 0), answers = []; let id, sent = 0, back = 0, room = null, over = false; const unread = [];
@@ -15,7 +15,7 @@ async function bring(label, how, dir, files) {
     if (n > 1 << 20 && !await go) continue;             // it is left out: small ones are sent all the same, which is quicker than to wait for the answer
     for (let o = 0; o < n && !over; o += 1 << 20) {
       let d; try { d = new Uint8Array(await f.file.slice(o, o + (1 << 20)).arrayBuffer()); } catch { unread.push(f.path); fs.feed(id, 'X', ''); break; }
-      for (let i = 0; i < d.length; i += PIECE) fs.feed(id, 'W', d.subarray(i, i + PIECE));
+      for (let i = 0; i < d.length; i += CHUNK) fs.feed(id, 'W', d.subarray(i, i + CHUNK));
       sent += d.length; if (sent - back >= AHEAD && !over) await new Promise(r => { room = r; });
     }
   }
