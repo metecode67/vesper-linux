@@ -218,7 +218,7 @@ async function start() {
   waking = st && { page: st.head.page, when: st.head.when, file: st.name }; let t0 = null;
   if (st) cover('Waking up…', 'Your programs go on in a moment.', []); else { t0 = makeTerm(0, 'Terminal'); t0.term.write('\x1b[38;5;242m'); }    // the kernel's log, until the first prompt
   const size = st ? 0 : cfg.disk; cfg.disk = 0; saveCfg(); asked = size;        // asked for once: if that start fails, the disk is as before
-  const m = { t: 'boot', hold: !!size, state: st && { json: st.head.dev, gz: st.head.gz, mem: st.mem, aux: st.aux }, kernel: await kernel, root: +META.n, initrd: await initrd, blocks, store: keeping || other ? diskName : null, diskSize: MAXDISK * GIB, keep: keeping, memory: automatic() ? MOSTMB : memoryMB(), start: automatic() ? STARTMB : 0, gpu: cfg.gpu, relay: cfg.relay, wisp: cfg.wisp, corsProxy: cfg.corsProxy,
+  const m = { t: 'boot', hold: !!size, state: st && { json: st.head.dev, gz: st.head.gz, mem: st.mem, aux: st.aux }, kernel: await kernel, root: +META.n, initrd: await initrd, blocks, store: keeping || other ? diskName : null, diskSize: MAXDISK * GIB, keep: keeping, memory: automatic() ? AUTOMB : memoryMB(), start: automatic() ? STARTMB : 0, gpu: cfg.gpu, relay: cfg.relay, wisp: cfg.wisp, corsProxy: cfg.corsProxy,
     cmdline: `fb=${cfg.fb} ${size ? `vesper.disk=${size * 1024} ` : ''}${/*@cmdline*/''} ${keeping ? '' : 'vesper.volatile '}${cfg.cmdline}`, sizes: t0 ? [[t0.term.cols, t0.term.rows]] : [] };
   running = true;
   const transfers = [m.kernel.buffer];

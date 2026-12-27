@@ -291,7 +291,7 @@ class EditWin {
   async save(as, d = this.doc) {       // -> saved?
     if (d.loading || d.saving) return false; if (d.cut) { toast('Only a part of this file is here. Saving would cut it off.', true); return false; } let path = d.path;
     if (as || !path) { path = await pickPath({ title: 'Save as', save: true, path: path || `${pickedIn || HOME}/New document.txt`, parent: this.win }); if (!path) return false; }
-    let b = d.bytes(); if (!b) { if (!await ask({ title: 'Other characters', text: `${CODES[d.code]} does not have all the characters of this text.`, buttons: ['Cancel', 'Save as UTF-8'], parent: this.win })) return false; d.code = 'utf-8'; b = d.bytes(); }
+    let b = d.bytes(); if (!b) { if (!await ask({ title: 'Other characters', text: `${CHARSETS[d.code]} does not have all the characters of this text.`, buttons: ['Cancel', 'Save as UTF-8'], parent: this.win })) return false; d.code = 'utf-8'; b = d.bytes(); }
     const { kept, forced } = d, same = path === d.path;
     try {
       if (same && d.size >= 0) { const [st] = await fs.stat(path); if (st && (st.mtime !== d.mtime || st.size !== d.size) && hashOf(await fs.read(path, MOST)) !== d.hash && !await ask({ title: 'Changed by another program', text: `“${baseOf(path)}” is not as it was when you opened it. Write over what is in it now?`, buttons: ['Cancel', 'Write over it'], danger: true, parent: this.win })) return false; b = d.bytes(); }
@@ -343,14 +343,14 @@ class EditWin {
   stat() {
     const d = this.doc, { a, b } = this.view.range(), s = d.lines[d.sel.h.l]; if (d.loading) { this.where.textContent = 'Reading…'; return; } const n = samePlace(a, b) ? 0 : a.l === b.l ? b.c - a.c : b.l - a.l < 5000 ? d.text(a, b).length : 0;
     this.where.textContent = `Line ${(d.sel.h.l + 1).toLocaleString()} of ${d.lines.length.toLocaleString()}, column ${columnOf(s.length > 1e5 ? '' : s, Math.min(d.sel.h.c, s.length), this.view.tab) + 1}` + (samePlace(a, b) ? '' : a.l === b.l ? ` (${n} selected)` : ` (${(b.l - a.l + 1).toLocaleString()} lines selected)`);
-    this.lang.textContent = d.lang ? LANGNAMES[d.lang.key] : 'Text'; this.indents.textContent = d.tabs ? 'Tabs' : `${d.indent} spaces`; this.ends.textContent = d.lines[0].endsWith('\r') && d.eol === '\n' ? 'Mixed line ends' : { '\n': 'LF', '\r\n': 'CRLF', '\r': 'CR' }[d.eol]; this.code.textContent = CODES[d.code]; this.back.disabled = !d.undos.length; this.fwd.disabled = !d.redos.length;
+    this.lang.textContent = d.lang ? LANGNAMES[d.lang.key] : 'Text'; this.indents.textContent = d.tabs ? 'Tabs' : `${d.indent} spaces`; this.ends.textContent = d.lines[0].endsWith('\r') && d.eol === '\n' ? 'Mixed line ends' : { '\n': 'LF', '\r\n': 'CRLF', '\r': 'CR' }[d.eol]; this.code.textContent = CHARSETS[d.code]; this.back.disabled = !d.undos.length; this.fwd.disabled = !d.redos.length;
   }
   choices(k) {
     const d = this.doc, v = this.view, done = other => { if (other) { d.forced = true; this.draft(d); } this.title(); this.stat(); v.draw(); v.focus(); };
     if (k === 'lang') return [['', 'Text'], ...Object.entries(LANGNAMES)].map(([x, n]) => ({ label: n, check: (d.lang ? d.lang.key : '') === x, run: () => { d.lang = x ? langs(x) : null; d.chosen = true; d.fresh(); done(); } }));
     if (k === 'indents') return [{ label: 'Tabs', check: d.tabs, run: () => { d.tabs = true; done(); } }, ...[2, 3, 4, 8].map(n => ({ label: `${n} spaces`, check: !d.tabs && d.indent === n, run: () => { d.tabs = false; d.indent = n; done(); } })), '-', ...[2, 4, 8].map(n => ({ label: `A tab is ${n} columns wide`, check: look().tab === n, run: () => { look().tab = n; saveCfg(); for (const e of editors) e.dress(); done(); } }))];
     if (k === 'ends') return Object.entries(EOLS).map(([x, n]) => ({ label: n, check: d.eol === x, run: () => { const t = d.lines.some(s => s.includes('\r')); if (t) { d.rest(); d.edit({ l: 0, c: 0 }, d.end, d.lines.join('\n').replace(/\r\n?/g, '\n')); d.sel = { a: d.put(d.sel.a), h: d.put(d.sel.h) }; d.rest(); } const other = d.eol !== x; d.eol = x; done(other); } }));
-    return Object.entries(CODES).map(([x, n]) => ({ label: n, check: d.code === x, run: () => { const other = d.code !== x; d.code = x; done(other); } }));
+    return Object.entries(CHARSETS).map(([x, n]) => ({ label: n, check: d.code === x, run: () => { const other = d.code !== x; d.code = x; done(other); } }));
   }
   menu(x, y) {
     const v = this.view, { a, b } = v.range(), some = !samePlace(a, b), ro = v.readonly;

@@ -1,7 +1,7 @@
 // Text as the editor keeps it: lines, undo, search, encodings, colours.  Knows nothing of the page, so tests/text.js can try it in Node.
 
 // ------------------------------------------------------------- bytes and line ends, both of them kept as they were
-const CODES = { 'utf-8': 'UTF-8', 'utf-8-bom': 'UTF-8 with BOM', 'utf-16le': 'UTF-16 LE', 'utf-16be': 'UTF-16 BE', latin1: 'Windows-1252' }, EOLS = { '\n': 'Unix (LF)', '\r\n': 'Windows (CRLF)', '\r': 'Old Mac (CR)' };
+const CHARSETS = { 'utf-8': 'UTF-8', 'utf-8-bom': 'UTF-8 with BOM', 'utf-16le': 'UTF-16 LE', 'utf-16be': 'UTF-16 BE', latin1: 'Windows-1252' }, EOLS = { '\n': 'Unix (LF)', '\r\n': 'Windows (CRLF)', '\r': 'Old Mac (CR)' };
 // 128 to 159 in Windows-1252; the other bytes, and the five that have no sign there, stand for themselves
 const HIGH = '€\x81‚ƒ„…†‡ˆ‰Š‹Œ\x8dŽ\x8f\x90‘’“”•–—˜™š›œ\x9džŸ';
 function decodeText(b) {               // -> { text, code }.  What is no valid Unicode is read byte by byte, so nothing gets lost
