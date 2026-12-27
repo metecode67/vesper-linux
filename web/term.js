@@ -108,7 +108,7 @@ function makeTerm(port, name, opts = {}) {
     name1() { const s = this.called; if (!this.host) return; this.label.textContent = this.tab.title = s; if (this.host.at === this && this.host.win.title !== s) this.host.win.setTitle(s); },
     size() {
       if (!view.clientWidth || !view.isConnected) return; const { term } = this, b = term.buffer.active, end = b.viewportY === b.baseY, { rows } = term; this.fit.fit();
-      if (end && term.rows !== rows) { const d = term.onRender(() => { d.dispose(); setTimeout(() => { if (terms.get(port) === t) term.scrollToBottom(); }); }); }       // xterm.js goes back to where it was
+      if (end && term.rows !== rows) { const d = term.onRender(() => { d.dispose(); setTimeout(() => { if (terms.get(port) === t) { term.scrollLines(-1); term.scrollToBottom(); } }); }); }      // xterm.js learns the new height of a terminal that was hidden only when it is scrolled
     },
     copy() { const s = this.term.getSelection(); if (s) copied(s, true); }, paste() { this.term.focus(); navigator.clipboard.readText().then(s => this.term.paste(s), () => toast('This browser does not let the page look at the clipboard. Press Ctrl+Shift+V to paste here.')); },
     into(host) { host.add(this); this.term.options.fontSize = host.font; host.show(this); },
