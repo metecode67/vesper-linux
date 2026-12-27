@@ -1,15 +1,16 @@
 // node tests/gl/host.js COMMAND [ARGUMENT...]: runs a program of this computer that uses OpenGL, with web/gpu.js as its graphics card.  Mesa has the
 // same driver here as in Vesper, virgl, and speaks with a socket instead of the kernel ("vtest"): no machine is needed, and nothing is slow.
-// Needs Mesa (apt-get install libegl1 libgl1 libgles2 libegl-dev libgl-dev libgles-dev).  Without COMMAND: gltest, compared with expected.txt.
+// Needs Mesa (apt-get install libegl1 libgl1 libgles2 libegl-dev libgl-dev libgles-dev).  Without COMMAND, or - and
+// a name: gltest, compared with what this computer's Mesa draws by itself.
 //   GLDEBUG=1  look for errors after every draw      TRACE=, WITHOUT=, ANGLE=, WEB=  as for local.js
 const fs = require('fs'), os = require('os'), path = require('path'), { spawn, execFileSync } = require('child_process'), E = process.env;
 const { create, gpu } = require('./webgl.js'), { record } = require('./trace.js'), gl = create({ without: (E.WITHOUT || '').split(',') }), N = gl.native, { Gpu } = gpu(E.WEB);
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gl-')), name = path.join(dir, 's'), listen = N.serve(name); process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
-let cmd = process.argv.slice(2), out = 'inherit'; if (!cmd.length || cmd[0] === '-') { const bin = path.join(dir, 'gltest'); execFileSync('cc', ['-O1', '-w', '-o', bin, path.join(__dirname, 'gltest.c'), '-lEGL', '-lGL', '-lm'], { stdio: 'inherit' }); cmd = [bin, ...cmd.slice(1)]; out = fs.openSync(path.join(dir, 'out'), 'w'); }
+let cmd = process.argv.slice(2), out = 'inherit'; if (!cmd.length || cmd[0] === '-') { const bin = path.join(dir, 'gltest'); execFileSync('cc', ['-O1', '-w', '-o', bin, path.join(__dirname, 'gltest.c'), '-lEGL', '-lGL', '-lm'], { stdio: 'inherit' }); cmd = [bin, ...cmd.slice(1)]; out = fs.openSync(path.join(dir, 'out'), 'w'); fs.writeFileSync(path.join(dir, 'native'), execFileSync(bin, cmd.slice(1), { env: { ...E, LIBGL_ALWAYS_SOFTWARE: '1' }, stdio: ['ignore', 'pipe', 'ignore'] })); }
 const child = spawn(cmd[0], cmd.slice(1), { stdio: ['ignore', out, 'inherit'], env: { ...E, LIBGL_ALWAYS_SOFTWARE: '1', GALLIUM_DRIVER: 'virpipe', VTEST_SOCKET_NAME: name, MESA_SHADER_CACHE_DISABLE: '1' } });
 child.on('exit', code => {
   if (out === 'inherit') process.exit(code ?? 1); const f = path.join(dir, 'out'); if (E.OUT) fs.copyFileSync(f, E.OUT); let r = { code: 0 };
-  try { console.log(execFileSync('python3', [path.join(__dirname, 'compare.py'), path.join(__dirname, 'expected.txt'), f, ...process.argv.slice(3)]).toString()); } catch (e) { console.log(String(e.stdout)); r.code = 1; } console.log(`gpu: ${JSON.stringify({ draws: card.draws, programs: card.compiled })}, the program ended with ${code}`); process.exit(r.code || (code ? 1 : 0));
+  try { console.log(execFileSync('python3', [path.join(__dirname, 'compare.py'), path.join(dir, 'native'), f]).toString()); } catch (e) { console.log(String(e.stdout)); r.code = 1; } console.log(`gpu: ${JSON.stringify({ draws: card.draws, programs: card.compiled })}, the program ended with ${code}`); process.exit(r.code || (code ? 1 : 0));
 });
 let card; const memory = new Map(), u32 = n => new Uint32Array(n);
 function answer(fd, id, w) { const h = u32(2 + w.length); h[0] = w.length; h[1] = id; h.set(w, 2); N.put(fd, h, h.byteLength); }
