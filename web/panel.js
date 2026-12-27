@@ -52,7 +52,7 @@ function startMenu(show = !openMenus.some(m => m.start)) {
   closeMenus(); if (!show) return; if (guestReady) loadApps(); const r = $('#start').getBoundingClientRect();
   const m = popup([...CATS.map(([id, n, ic]) => inCategory(id).length ? { label: n, icon: ic, sub: () => inCategory(id).map(asItem) } : null), '-',
     { label: 'Preferences', icon: 'sliders', sub: () => [['look', 'Desktop', 'image'], ['keys', 'Keyboard', 'keyboard'], ['machine', 'Machine', 'chip'], ['disk', 'Save and load', 'db'], ['net', 'Network', 'globe'], ['about', 'About', 'star']].map(([p, n, ic]) => ({ label: n, icon: ic, run: () => openSettings(p) })) },
-    { label: 'Run…', icon: 'play', key: 'Ctrl+Alt+R', run: runDialog }, '-', { label: 'Full screen', icon: 'full', run: fullPage }, { label: 'Leave', icon: 'power', sub: leaveMenu }], r.left, r.top, 0, { up: r.top, kind: 'start' });
+    { label: 'Run…', icon: 'play', key: 'Ctrl+Alt+R', run: runDialog }, '-', { label: 'Full screen', icon: 'full', run: fullPage }, { label: 'Leave', icon: 'power', sub: leaveMenu }], r.left, r.top, 0, { up: r.top, kind: 'start', name: 'Programs' });
   m.start = true; $('#start').setAttribute('aria-expanded', true); m.done = () => $('#start').setAttribute('aria-expanded', false); const f = $('.mi', m); if (f) f.focus();
 }
 // one line: the name of a program, or a command
@@ -61,13 +61,14 @@ function runDialog() {
   const all = () => [...APPS.filter(a => !a.if || has[a.if]), ...extra.filter(a => !a.hidden && !known.some(k => k.x === a.id))], cmd = () => { const c = inp.value.trim(); if (!c) return; w.destroy(); if (term.checked) newShell(c + '; exec bash', c.split(' ')[0]); else launch(c, c.split(' ')[0]); };
   const draw = () => { const q = inp.value.trim().toLowerCase(), rank = a => { const n = a.n.toLowerCase(); return n.startsWith(q) ? 0 : n.includes(q) ? 1 : (a.d || '').toLowerCase().includes(q) || (a.t || a.g || a.exec || '').toLowerCase().includes(q) ? 2 : 9; }; l = q ? all().map(a => [rank(a), a]).filter(x => x[0] < 9).sort((a, b) => a[0] - b[0]).slice(0, 6).map(x => x[1]) : []; list.replaceChildren(...l.map(a => el('button', { class: 'mi', type: 'button', onclick: () => { w.destroy(); runApp(a); } }, el('span', { class: 'mic', html: iconFor(a) }), el('span', { class: 'ml' }, a.n), el('kbd', {}, a.d || '')))); };
   const box = el('form', { class: 'ask run', onsubmit: e => { e.preventDefault(); const q = inp.value.trim().toLowerCase(), a = l[0]; if (a && a.n.toLowerCase().startsWith(q)) { w.destroy(); runApp(a); } else cmd(); } }, inp, list, el('label', { class: 'check' }, term, el('span', {}, 'Run in a terminal')), el('div', { class: 'btns end' }, el('button', { class: 'btn', type: 'button', onclick: () => w.destroy() }, 'Cancel'), el('button', { class: 'btn main', type: 'submit' }, 'Run')));
+  box.addEventListener('keydown', e => { if (e.key === 'Escape') { w.destroy(); return; } const b = [inp, ...list.children], i = b.indexOf(document.activeElement), d = { ArrowDown: 1, ArrowUp: -1 }[e.key]; if (d && i >= 0 && b[i + d]) { b[i + d].focus(); e.preventDefault(); } });
   const w = new Win({ title: 'Run', icon: tile('play', 'ash'), w: 420, h: 330, resizable: false, class: 'dialog', content: box }); if (guestReady) loadApps(); return w;
 }
 const pin = a => fs.call('new', `${DESKTOP}/${a.n.replace(/\//g, '-')}.desktop`, `[Desktop Entry]\nType=Application\nName=${a.n}\nComment=${a.d || ''}\nExec=${a.exec || a.t || a.g || 'onscreen ' + a.s}\nIcon=${a.ic || ''}\nTerminal=${!!(a.t || a.term)}\n`).then(() => toast(`${a.n} is on the desktop`), e => toast(e.message, true));
 
 function fullPage() {
   if (document.fullscreenElement) { document.exitFullscreen(); return; }
-  document.documentElement.requestFullscreen().then(() => { if (navigator.keyboard && navigator.keyboard.lock) navigator.keyboard.lock().catch(() => {}); }, () => toast('The browser did not allow full screen.', true));
+  document.documentElement.requestFullscreen({ navigationUI: 'hide' }).then(() => { if (navigator.keyboard && navigator.keyboard.lock) navigator.keyboard.lock().catch(() => {}); }, () => toast('The browser did not allow full screen.', true));
 }
 
 // ------------------------------------------------------------- the left end of the panel: programs to start, and the workspaces
@@ -82,7 +83,7 @@ pager.addEventListener('wheel', e => Win.goto(e.deltaY > 0 ? 1 : 0), { passive: 
 let pagerDue = 0;
 function drawPager() {
   pagerDue ||= requestAnimationFrame(() => {
-    pagerDue = 0; const a = area(); [...pager.children].forEach((d, n) => { d.classList.toggle('on', n === Win.desk); d.replaceChildren(...[...Win.all].filter(w => w.desk === n && !w.minimized && !w.quiet && w.x !== null && w.root.isConnected).sort((x, y) => x.root.style.zIndex - y.root.style.zIndex).map(w => el('i', { class: w === Win.active ? 'on' : '', style: `left:${clamp(w.x / a.w, 0, .9) * 100}%;top:${clamp((w.y - w.frame) / a.h, 0, .9) * 100}%;width:${Math.min(1, w.w / a.w) * 100}%;height:${Math.min(1, (w.h + w.frame) / a.h) * 100}%` }))); });
+    pagerDue = 0; const a = area(); [...pager.children].forEach((d, n) => { d.classList.toggle('on', n === Win.desk); d.setAttribute('aria-pressed', n === Win.desk); d.replaceChildren(...[...Win.all].filter(w => w.desk === n && !w.minimized && !w.quiet && w.x !== null && w.root.isConnected).sort((x, y) => x.root.style.zIndex - y.root.style.zIndex).map(w => el('i', { class: w === Win.active ? 'on' : '', style: `left:${clamp(w.x / a.w, 0, .9) * 100}%;top:${clamp((w.y - w.frame) / a.h, 0, .9) * 100}%;width:${Math.min(1, w.w / a.w) * 100}%;height:${Math.min(1, (w.h + w.frame) / a.h) * 100}%` }))); });
   });
 }
 
@@ -91,7 +92,8 @@ const tray = $('#tray');
 const pbtn = (id, label, ic, f) => el('button', { class: 'pb', id, title: label, 'aria-label': label, onclick: f, html: icon(ic) });
 tray.append(
   el('button', { class: 'pb', id: 'meters', title: 'Load', 'aria-label': 'Load of the machine', onclick: () => openMonitor() }, el('canvas', { id: 'graph', width: 72, height: 40 }), el('span', { id: 'm-ram' }, '–')),
-  pbtn('t-kbd', 'Keyboard', 'keyboard', () => { sink.focus(); if (navigator.virtualKeyboard) navigator.virtualKeyboard.show(); }),
+  pbtn('t-win', 'Windows', 'windows', e => { const r = e.currentTarget.getBoundingClientRect(); windowList(r.right - 300, r.top, { up: r.top }); }),
+  pbtn('t-kbd', 'Keyboard', 'keyboard', () => osk.toggle()),
   pbtn('t-snd', 'Volume', 'sound', e => volume(e)),
   el('button', { class: 'pb', id: 'clock', onclick: e => calendar(e) }));
 const load = []; let meterText = '';
@@ -106,9 +108,9 @@ function meter(d) {
 const tick = () => { const n = new Date(), c = $('#clock'); c.replaceChildren(n.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })); c.title = n.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }); setTimeout(tick, 60000 - Date.now() % 60000 + 50); };
 tick(); setVolume();
 function panelBox(e, ...kids) {
-  closeMenus(); const r = e.currentTarget.getBoundingClientRect(), m = el('div', { class: 'menu box', tabIndex: -1 }, kids);
-  m.addEventListener('keydown', ev => { if (ev.key === 'Escape') closeMenus(); }); $('#layer').append(m); openMenus.push(m);
-  m.style.left = clamp(r.right - m.offsetWidth, 6, innerWidth) + 'px'; m.style.top = r.top - m.offsetHeight - 3 + 'px'; return m;
+  closeMenus(); const r = e.currentTarget.getBoundingClientRect(), m = el('div', { class: 'menu box', role: 'dialog', 'aria-label': e.currentTarget.getAttribute('aria-label') || 'Calendar', tabIndex: -1 }, kids); m.back = document.activeElement;
+  m.addEventListener('keydown', ev => { if (ev.key === 'Escape') closeMenus(); else goRound(ev, m); }); $('#layer').append(m); openMenus.push(m);
+  m.style.left = clamp(r.right - m.offsetWidth, 6, innerWidth) + 'px'; m.style.top = r.top - m.offsetHeight - 3 + 'px'; m.focus({ preventScroll: true }); return m;
 }
 function volume(e) {
   const out = el('output', {}, cfg.volume + '%');
@@ -125,10 +127,32 @@ function calendar(e) {
   };
   draw(); panelBox(e, box);
 }
+// ------------------------------------------------------------- the windows from the keyboard, and as a list for a finger
+// the last used first
+const windowsByUse = () => [...Win.all].filter(w => !w.quiet && w.root.isConnected).sort((a, b) => b.root.style.zIndex - a.root.style.zIndex);
+function windowList(x, y, opts) {
+  const l = windowsByUse(); if (!l.length) { toast('No window is open.'); return null; }
+  const m = popup(l.map(w => ({ label: w.title || 'Window', icon: w.icon, key: w.desk !== Win.desk ? `Workspace ${w.desk + 1}` : w.minimized ? 'Minimized' : '', run: () => w.focus(), x: () => w.close() })), x, y, 0, { ...opts, kind: 'wins', name: 'Windows' });
+  m.wins = true; $('.mi', m).focus(); return m;
+}
+// Alt+Tab, which only a page in full screen gets, or Ctrl+Alt+Tab: the list stays as long as the keys are held
+let switching = false;
+function switchWindow(step) {
+  let m = openMenus.find(m => m.wins); if (!m) { m = windowList(innerWidth / 2 - 150, innerHeight / 3); if (!m) return; if (!Win.active) step = 0; }
+  const l = [...m.querySelectorAll('.mi')]; l[(l.indexOf(document.activeElement) + step + l.length) % l.length].focus(); switching = true;
+}
+addEventListener('keyup', e => { if (!switching || !/^(Control|Alt)/.test(e.key)) return; switching = false; const b = document.activeElement; if (b && b.closest('.wins')) b.click(); }, true);
 addEventListener('keydown', e => {      // for the desktop itself
-  if (e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey) {
-    const f = { KeyT: () => newShell(), KeyF: () => openFiles(HOME), KeyR: () => runDialog(), Escape: () => startMenu(), KeyD: () => showDesktop(), ArrowLeft: () => Win.active && Win.active.setState('left'), ArrowRight: () => Win.active && Win.active.setState('right'), ArrowUp: () => Win.active && Win.active.maximize(true), ArrowDown: () => Win.active && (Win.active.state === 'normal' ? Win.active.minimize(true) : Win.active.setState('normal')), Tab: () => { const l = [...Win.all].filter(w => !w.quiet).sort((a, b) => a.root.style.zIndex - b.root.style.zIndex); if (l[0]) l[0].focus(); } }[e.code];
+  if (e.altKey && e.code === 'Tab' && !e.metaKey) { e.preventDefault(); e.stopImmediatePropagation(); switchWindow(e.shiftKey ? -1 : 1); return; }
+  if (e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey && !e.getModifierState('AltGraph')) {
+    const w = Win.active, f = { KeyT: () => newShell(), KeyF: () => openFiles(HOME), KeyR: () => runDialog(), Escape: () => startMenu(), KeyD: () => showDesktop(), ArrowLeft: () => w && w.setState('left'), ArrowRight: () => w && w.setState('right'), ArrowUp: () => w && w.maximize(true), ArrowDown: () => w && (w.state === 'normal' ? w.minimize(true) : w.setState('normal')),
+      KeyW: () => windowList(innerWidth / 2 - 150, innerHeight / 3), Space: () => w && w.menuHere(), KeyP: () => (w && !w.quiet ? w.task : $('#start')).focus(), PageUp: () => Win.goto(0), PageDown: () => Win.goto(1) }[e.code];
     if (f) { e.preventDefault(); e.stopImmediatePropagation(); f(); }
   }
 }, true);
+$('#panel').addEventListener('keydown', e => {      // arrow keys go along the panel, Esc back to the window
+  if (e.key === 'Escape') return Win.refocus();
+  const l = [...$('#panel').querySelectorAll('button:not(:disabled)')].filter(b => b.offsetWidth), i = l.indexOf(document.activeElement), to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: l.length - 1 }[e.key];
+  if (to !== undefined && !e.ctrlKey && !e.altKey) { e.preventDefault(); l[(to + l.length) % l.length].focus(); }
+});
 space.addEventListener('pointerdown', e => { if (e.target === space || e.target.closest('#icons, #wall')) Win.none(); });
