@@ -36,10 +36,14 @@ u32 WASM_IMPORT(host_backtrace)(u32 buf, u32 len);
 /* block: synchronous transfer between a host disk and guest memory */
 u32 WASM_IMPORT(host_disk_sectors)(u32 disk);
 u32 WASM_IMPORT(host_disk_flags)(u32 disk);
-u32 WASM_IMPORT(host_disk_rw)(u32 disk, u32 write, double sector, u32 buf, u32 len);
+/* 0: done, 1: failed, DISK_LATER: under way, and WIRQ_DISK when host_disk_done() has the answer for this id */
+#define DISK_LATER 2
+u32 WASM_IMPORT(host_disk_rw)(u32 disk, u32 write, double sector, u32 buf, u32 len, u32 id);
+u32 WASM_IMPORT(host_disk_done)(void);		/* 0: no answers; else id * 2, and 1 more if it failed */
 u32 WASM_IMPORT(host_disk_flush)(u32 disk);	/* 0: is stored; else a ticket, and WIRQ_DISK later */
 u32 WASM_IMPORT(host_disk_flushed)(u32 disk);	/* the last ticket that is stored */
-void WASM_IMPORT(host_disk_discard)(u32 disk, double sector, double count);
+u32 WASM_IMPORT(host_disk_discard)(u32 disk, double sector, double count, u32 id);	/* as host_disk_rw() */
+bool wasm_disk_busy(void);			/* is something under way? */
 
 /* network */
 void WASM_IMPORT(host_net_tx)(u32 buf, u32 len);
