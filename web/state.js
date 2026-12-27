@@ -4,7 +4,7 @@ const STATE = 'VSTATE01';
 const geo = w => ({ x: w.x, y: w.y, w: w.w, h: w.h, old: w.old, state: w.state, before: w.before, min: w.minimized, above: !!w.above, z: +w.root.style.zIndex || 0 });
 function setGeo(w, g) {
   const n = g.state !== 'normal' && g.old ? g.old : [g.x, g.y, g.w, g.h]; w.state = 'normal'; [w.x, w.y, w.w, w.h] = n.map(Number); w.above = g.above; w.keepIn(); w.apply();
-  if (g.state !== 'normal') { w.setState(g.state); w.before = g.before; } if (g.min) w.minimize(true);
+  if (g.state !== 'normal') { w.setState(g.state); w.before = g.before; } if (g.min) w.minimize(true); w.suit();
 }
 // all that is on the desktop.  The machine must be waiting, or its output goes on
 async function pageState() {
