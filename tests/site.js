@@ -45,6 +45,10 @@ test('a first visit loads everything once, first what a start needs, and a later
   assert.deepEqual(server.log.slice(0, 5), ['machine/initrd-1', 'machine/disk-1', 'machine/kernel-1', 'machine/root3-1 bytes=16000-17499', 'machine/root1-1 bytes=0-7999']); assert.equal(s.here.size, 0); await whole(s);
   const later = await visit(server, store); assert.equal(later.ready, true); assert.equal(later.got, TOTAL); server.log = []; await later.fill(); await whole(later); assert.equal(server.log.length, 0);
 });
+test('what Vesper 3.0 has kept goes, also under the hands of its tab', async () => {
+  const server = new Server(), store = new Store(), l = FILES(1).map(f => f.name); for (const k of [...l, 'machine/root9-0']) store.m.set(JSON.stringify(k), new Uint8Array(20000));
+  const s = await visit(server, store, { locks: new Locks() }); assert.equal(store.used, 0); await s.fill(); assert.equal(store.used, TOTAL); await whole(s);
+});
 test('a tab that is closed in the middle loses only the last piece', async () => {
   const server = new Server(1, { gap: 1 }), store = new Store(), s = await visit(server, store); s.fill(); while (store.used < TOTAL / 2) await real(1); server.down = true; await real(20); const had = store.used; for (const x of s.streams) x.stop.abort(); s.gone = true;
   server.down = false; server.sent = 0; const later = await visit(server, store); await later.fill(); assert.equal(server.sent, TOTAL - had); await whole(later);

@@ -7,6 +7,11 @@ function makeSite(page, env = {}) {
   if (!fs.existsSync(path.join(R, 'build/dl/npm/_xterm_xterm/lib'))) execFileSync(path.join(R, 'tools/fetch.sh'), ['page'], { stdio: 'inherit' });
   const dir = temp('site'); execFileSync(process.execPath, [path.join(R, 'tools/mkhtml.js'), dir], { env: { ...process.env, FROM: path.resolve(page), SITE: '1', FAST: '1', ...env }, stdio: ['ignore', 'ignore', 'inherit'] }); return dir;
 }
+// the image of a site, packed as tightly as in a release (tools/again.sh is quicker about it, and its images are a seventh larger) -> its path for ROOT
+function best(dir) {
+  const d = temp('best'), l = fs.readdirSync(path.join(dir, 'machine')).filter(f => /^root-/.test(f)).sort((a, b) => a.split('-')[2].localeCompare(b.split('-')[2], 'en', { numeric: true })), img = path.join(d, 'a.sqfs'); for (const f of l) fs.appendFileSync(img, fs.readFileSync(path.join(dir, 'machine', f)));
+  const sh = (c, ...a) => execFileSync('sudo', ['-n', c, ...a], { cwd: d, stdio: ['ignore', 'ignore', 'inherit'] }); sh('unsquashfs', '-q', '-n', '-d', 'root', img); execFileSync('sudo', ['-n', 'env', 'START=distro/start.list', 'BS=262144', path.join(R, 'tools/mksq.sh'), path.join(d, 'root'), path.join(d, 'b.sqfs'), '19'], { stdio: ['ignore', 'ignore', 'inherit'] }); return path.relative(R, path.join(d, 'b.sqfs'));
+}
 // dir: what it serves, may be changed; rate: Mbit/s for all requests together, 0 without a limit; delay: ms until an answer starts
 class Site {
   constructor(dir, rate = 0, delay = 0) { Object.assign(this, { dir, rate, delay, log: [], live: new Set(), down: false, broken: null }); this.tick = setInterval(() => this.pump(), 5); this.last = performance.now(); this.open = new Set(); }
@@ -34,10 +39,30 @@ class Site {
   forget() { this.log = this.log.filter(e => 0); }
   close() { clearInterval(this.tick); this.cut(); this.srv.close(); }
 }
+// the files of a squashfs image, by where their data lies: [{ path, at, size (packed), full }...]; small ones share a fragment block, which is listed as [n files]
+function squashFiles(img) {
+  const zlib = require('zlib'), u16 = o => img.readUInt16LE(o), u64 = o => Number(img.readBigUInt64LE(o)), BS = img.readUInt32LE(12), inodes = u64(64), dirs = u64(72), frags = u64(80);
+  const table = (from, to) => { const out = [], at = new Map(); let n = 0; while (from < to) { at.set(from, n); const h = u16(from), len = h & 0x7fff, d = img.subarray(from + 2, from + 2 + len), b = h & 0x8000 ? d : zlib.zstdDecompressSync(d); out.push(b); n += b.length; from += 2 + len; } return { b: Buffer.concat(out), at }; };
+  const nfrag = img.readUInt32LE(16), blocks = Math.ceil(nfrag / 512), fb = nfrag ? u64(frags) : 0, I = table(inodes, dirs), D = table(dirs, fb || frags), F = nfrag ? table(fb, frags) : { b: Buffer.alloc(0) };
+  const frag = Array.from({ length: nfrag }, (_, i) => ({ at: Number(F.b.readBigUInt64LE(i * 16)), size: F.b.readUInt32LE(i * 16 + 8) & 0xffffff, names: [] })), files = [];
+  const inode = (block, off) => {
+    const b = I.b, o = I.at.get(inodes + block) + off, type = b.readUInt16LE(o);
+    if (type === 1) return { dir: b.readUInt32LE(o + 16), off: b.readUInt16LE(o + 26), size: b.readUInt16LE(o + 24) }; if (type === 8) return { dir: b.readUInt32LE(o + 24), off: b.readUInt16LE(o + 34), size: b.readUInt32LE(o + 20) };
+    if (type !== 2 && type !== 9) return {}; const x = type === 9, at = x ? Number(b.readBigUInt64LE(o + 16)) : b.readUInt32LE(o + 16), full = x ? Number(b.readBigUInt64LE(o + 24)) : b.readUInt32LE(o + 28), f = b.readUInt32LE(o + (x ? 44 : 20)), n = f === 0xffffffff ? Math.ceil(full / BS) : Math.floor(full / BS);
+    let size = 0; for (let i = 0; i < n; i++) size += b.readUInt32LE(o + (x ? 56 : 32) + i * 4) & 0xffffff; return { file: true, at, size, full, f };
+  };
+  const walk = (d, path) => {
+    let o = D.at.get(dirs + d.dir) + d.off; const end = o + d.size - 3;
+    while (o < end) { const n = D.b.readUInt32LE(o) + 1, block = D.b.readUInt32LE(o + 4); o += 12; for (let i = 0; i < n; i++) { const off = D.b.readUInt16LE(o), len = D.b.readUInt16LE(o + 6) + 1, name = path + D.b.toString('utf8', o + 8, o + 8 + len); o += 8 + len; const x = inode(block, off); if (x.file) { if (x.f !== 0xffffffff) frag[x.f].names.push(name); if (x.size) files.push({ path: name, at: x.at, size: x.size, full: x.full }); } else if (x.dir !== undefined && x.size > 3) walk(x, name + '/'); } }
+  };
+  const root = Number(img.readBigUInt64LE(32)); walk(inode(Math.floor(root / 65536), root % 65536), '');
+  for (const [i, f] of frag.entries()) files.push({ path: `[fragment ${i}: ${f.names.length} files]`, names: f.names, at: f.at, size: f.size });
+  return files.sort((a, b) => a.at - b.at);
+}
 // notes in the page when what happens, in ms since the navigation: window.marks
 const watch = `if (parent === window) { const M = window.marks = { t: {}, out: '', lines: [] }, W = Worker, mark = n => { if (!(n in M.t)) M.t[n] = Math.round(performance.now()); };
   M.long = 0; try { new PerformanceObserver(l => { for (const e of l.getEntries()) { M.long += e.duration; M.longest = Math.max(M.longest || 0, e.duration); (M.tasks ||= []).push([Math.round(e.startTime), Math.round(e.duration)]); } }).observe({ entryTypes: ['longtask'], buffered: true }); } catch {}
   window.Worker = class extends W { constructor(...a) { super(...a); mark('worker'); this.addEventListener('message', e => { const d = e.data; if (!d || !d.t) return; mark(d.t); if (d.t === 'rom') (M.rom ||= []).push([Math.round(performance.now()), d.i]); if (d.t === 'ctl' && d.ch === 0) mark('ctl ' + String.fromCharCode(d.b[0])); if (d.t === 'out' && d.port === 0) { M.out += String.fromCharCode(...d.b); if (/\\u276f|\\xe2\\x9d\\xaf/.test(M.out)) mark('prompt'); if (/Run \\/init/.test(M.out)) mark('init'); } }); }
     postMessage(m, ...a) { if (m && m.t === 'boot') mark('boot'); if (m && m.t === 'rom') { M.pieces = (M.pieces || 0) + 1; M.lastPiece = Math.round(performance.now()); } super.postMessage(m, ...a); } };
   new MutationObserver(() => { if (document.body && document.body.dataset.ready) mark('desktop'); }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-ready'] }); }`;
-module.exports = { temp, makeSite, Site, watch };
+module.exports = { temp, makeSite, best, Site, watch, squashFiles };

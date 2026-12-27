@@ -1,7 +1,7 @@
 // node tests/start.js PAGE.html: the website form of the page with a server that counts: little room, tabs that are closed too early, two tabs,
-// a storage that is cleared, a new version on the server
+// a storage that is cleared, a new version on the server, what Vesper 3.0 has left in the browser
 'use strict';
-const { chromium } = require('playwright'), fs = require('fs'), path = require('path'), { makeSite, Site, watch, temp } = require('./startlib.js');
+const { chromium } = require('playwright'), { execFileSync, spawnSync } = require('child_process'), fs = require('fs'), path = require('path'), { makeSite, Site, watch, temp } = require('./startlib.js');
 const only = process.argv.slice(3), limit = setTimeout(() => { console.log('LIMIT'); process.exit(3); }, (+process.env.T || 600) * 1000); let bad = 0;
 const check = (ok, what, more = '') => { console.log(ok ? 'ok  ' : 'FAIL', what, more); if (!ok) bad++; return ok; }, MB = n => (n / 1e6).toFixed(1) + ' MB';
 const dir = makeSite(process.argv[2] || 'vesper.html'), all = fs.readdirSync(path.join(dir, 'machine')).reduce((n, f) => n + fs.statSync(path.join(dir, 'machine', f)).size, 0);
@@ -27,7 +27,7 @@ const parts = {
   async closed() {     // a tab is closed in the middle, a browser is killed, and the connection goes away
     const s = await new Site(dir, 200, 10).listen(), user = temp('user'); let c = await open(user), p = await visit(c, s); await desktop(p); await p.waitForTimeout(1500); const n = s.bytes(/machine/); await p.close();
     s.forget(); p = await visit(c, s); await p.waitForFunction(() => marks.t.boot); const again = s.bytes(/machine/); await desktop(p); check(s.log.every(e => !/kernel/.test(e.p)), 'after a tab that was closed nothing that is there is loaded again', `${MB(n)} before, ${MB(again)} until it boots`);
-    await p.waitForTimeout(1000); const { execSync } = require('child_process'); execSync(`pkill -9 -f ${user} || true`); await c.close().catch(() => {}); fs.rmSync(path.join(user, 'SingletonLock'), { force: true });
+    await p.waitForTimeout(1000); spawnSync('pkill', ['-9', '-f', user]); await c.close().catch(() => {}); fs.rmSync(path.join(user, 'SingletonLock'), { force: true });
     c = await open(user); s.forget(); p = await visit(c, s); await desktop(p); check(s.log.every(e => !/kernel/.test(e.p)), 'nor after a browser that was killed');
     s.cut(); await p.waitForTimeout(3000); s.down = false; s.rate = 0; await loaded(p); check(await said(p, /whole system is in this browser/), 'the connection was gone for a moment, and all of it arrives'); check(await usage(p) > all, 'all is kept', MB(await usage(p)));
     s.forget(); await p.reload({ waitUntil: 'commit' }); await desktop(p); await p.waitForTimeout(2000); check(!s.count(/machine/), 'a later visit loads nothing of the system', JSON.stringify(await p.evaluate(() => marks.t)));
@@ -41,6 +41,13 @@ const parts = {
     const next = temp('next'); fs.cpSync(dir, next, { recursive: true }); let h = fs.readFileSync(path.join(next, 'index.html'), 'utf8'); for (const f of fs.readdirSync(path.join(next, 'machine'))) { const to = f.replace(/-[0-9a-f]{16}/, '-0123456789abcdef'); fs.renameSync(path.join(next, 'machine', f), path.join(next, 'machine', to)); h = h.split(`machine/${f}:`).join(`machine/${to}:`); } fs.writeFileSync(path.join(next, 'index.html'), h); s.dir = next; s.rate = 0; s.forget();
     await b.reload({ waitUntil: 'commit' }); await desktop(b); await loaded(b); check(s.count(/0123456789abcdef/) > 3, 'the next visit has the new version', `${s.count(/machine/)} requests`); check(/Python 3/.test(await run(a, 'python3 --version; ls -R /usr/lib | md5sum; vim --version | head -1')), 'and the open tab goes on with its own'); const both = await kept(b); await a.close(); await b.waitForTimeout(2500); const one = await kept(b); check(one < both * 0.6, 'whose files go when it is closed', `${both} -> ${one} pieces`);
     await c.close(); s.close();
+  },
+  async old() {       // from Vesper 3.0, as it is on the web, to this one
+    const live = temp('live'), git = (...a) => execFileSync('git', a, { stdio: ['ignore', 'ignore', 'inherit'] }); git('fetch', '-q', '--depth', '1', 'origin', 'gh-pages'); execFileSync('sh', ['-c', 'git archive FETCH_HEAD | tar x -C "$1"', 'sh', live]);
+    const s = await new Site(live).listen(), c = await open(), p = await visit(c, s); await desktop(p); await loaded(p); await p.waitForTimeout(3000); const was = await kept(p); await run(p, 'cd /root; echo from 3.0 > mine; sync'); await p.waitForTimeout(1500);
+    s.dir = dir; s.forget(); await p.reload({ waitUntil: 'commit' }); await desktop(p); check(/from 3.0/.test(await run(p, 'cat /root/mine')), 'the disk of the version before goes on'); await loaded(p); await p.waitForTimeout(2000);
+    check(await p.evaluate(() => new Promise(ok => { const r = indexedDB.open('vesper-system'); r.onsuccess = () => { const q = r.result.transaction('system').objectStore('system').getAllKeys(); q.onsuccess = () => ok(q.result.length > 100 && q.result.every(Array.isArray)); }; })), 'and its copy of the system is gone', `${was} files; now ${MB(await usage(p))} of ${MB(all)}`);
+    s.forget(); await p.reload({ waitUntil: 'commit' }); await desktop(p); check(!s.count(/machine/), 'the visit after that loads nothing of the system'); await c.close(); s.close();
   },
 };
 (async () => { for (const [k, f] of Object.entries(parts)) if (!only.length || only.includes(k)) { console.log('== ' + k); try { await f(); } catch (e) { check(false, k, e.stack.slice(0, 600)); } } clearTimeout(limit); console.log(bad ? `${bad} failed` : 'all good'); process.exit(bad ? 1 : 0); })();

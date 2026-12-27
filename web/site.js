@@ -67,9 +67,10 @@ class SiteFiles {
   async look() {
     if (!this.store) return; const names = new Map(this.files.map(f => [f.name, f])), old = new Map(), l = await this.store.keys().catch(e => { this.keeps = false; this.why = e; return []; });
     this.kept.clear();
-    for (const k of l) { const [name, i] = Array.isArray(k) ? k : [k], f = names.get(name); if (f && i >= 0 && i < f.n) this.kept.add(f.at + i); else { if (!old.has(name)) old.set(name, []); old.get(name).push(k); } }
+    for (const k of l) { const [name, i] = Array.isArray(k) ? k : [k], f = names.get(name); if (f && i >= 0 && i < f.n) this.kept.add(f.at + i); else { const whole = i === undefined ? '' : name; if (!old.has(whole)) old.set(whole, []); old.get(whole).push(k); } }
     // Other versions go, but not under the hands of a tab that still runs them: each tab holds its files.
     const drop = keys => this.store.drop(keys).catch(() => {}), waits = [];
+    if (old.has('')) { await drop(old.get('')); old.delete(''); }      // whole files, as Vesper 3.0 kept them
     if (!this.locks) { for (const k of old.values()) await drop(k); }
     else {
       if (!this.holds) { this.holds = true; for (const f of this.files) this.locks.request('vesper-system ' + f.name, { mode: 'shared' }, () => new Promise(() => {})).catch(() => {}); }
