@@ -12,7 +12,7 @@ cd "$(dirname "$0")"; ld="lib/ld-linux.so.2 --library-path lib"
 t() { echo "<$*"; "$@" 2>&1; echo "= $?"; }
 t ./hello; t ./calls; t ./signals; t ./threads-static; t $ld ./threads libm.so.6; t $ld ./calls-dyn; t ./run32
 X
-(cd "$O/d" && bash ./all) > "$O/real"
+(cd "$O/d" && bash ./all) | grep -v '^ERROR: ld.so: object' > "$O/real"		# something that this computer loads into all programs
 tools/mksq.sh "$O/d" "$O/d.sqfs" 1 > /dev/null 2>&1 || exit 1
 T=${T:-120} ./run.sh -m ${M:-1024} -i build/initrd.cpio -d "${ROOT:-build/root.sqfs}" -d "$O/d.sqfs" -a 'vesper.ram quiet' --ps '❯' \
   --in 'mount -r /dev/vdb /mnt; bash /mnt/all > /tmp/o; echo; echo "<<<"; cat /tmp/o; echo ">>>"\npoweroff -f' 2> "$O/err" | tr -d '\r' > "$O/out"
