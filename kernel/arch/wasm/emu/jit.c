@@ -1208,32 +1208,6 @@ static void scratch(bool st)
 		O(st ? I64_STORE : I64_LOAD); O(0); ULEB(at + k * 8);
 	}
 }
-/*
- * For those who look at a profile: which guest code this is.  Off, because it is of no use to anybody else.
- */
-unsigned int x86_jit_names;
-static u64 name_rip;
-static void name_section(u32 func)
-{
-	static const char hex[] = "0123456789abcdef";
-	u8 name[40], num[5], *p = name;
-	int k;
-
-	for (k = 0; k < 4; k++)
-		*p++ = "x86_"[k];
-	for (k = 44; k >= 0; k -= 4)
-		*p++ = hex[name_rip >> k & 15];
-	*p++ = '_';
-	for (k = 12; k >= 0; k -= 4)
-		*p++ = hex[n_insns >> k & 15];
-	k = leb(num, func);
-	O(0); O(4 + 1 + 2 + 1 + k + 1 + (p - name) + 0);
-	O(4); O('n'); O('a'); O('m'); O('e');
-	O(1); O(1 + k + 1 + (p - name)); O(1);
-	ULEB(func); O(p - name);
-	for (k = 0; k < p - name; k++)
-		O(name[k]);
-}
 static u32 emit_module(void)
 {
 	/* types: 0 (i32); helpers follow */
@@ -1385,8 +1359,6 @@ static u32 emit_module(void)
 	put_len5(flen, J.p - fstart);
 	SECTION_END();
 	insert_hints(codesec, main);
-	if (x86_jit_names)
-		name_section(main);
 	return J.p - code;
 }
 
@@ -1614,7 +1586,7 @@ again:
 	J.insn0 = insns;
 	region_page = (u32)(unsigned long)r->page;
 	region = r;
-	r->root = name_rip = rip;
+	r->root = rip;
 	r->gen = next_gen;
 	r->chains = next_gen < 5 ? REOPT_AFTER << 2 * next_gen : 0;
 	J.used = J.written = J.xused = J.xwritten = 0;

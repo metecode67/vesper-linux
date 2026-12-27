@@ -3,8 +3,8 @@
 // Leaves in shots/ the profile of the worker (jitnames: with the addresses of the guest's code) and what the threads of Java were doing.
 const { chromium } = require('playwright'), path = require('path'), fs = require('fs'), os = require('os'), zlib = require('zlib'), E = process.env, { execSync } = require('child_process');
 const LIVE = 'https://metecode67.github.io/vesper-linux/', HERE = 'file://' + path.resolve(process.argv[2] || 'vesper.html');
-// page; vars: put in front of the command; edit: a sed script for the launcher; prof: with profiles
-const RUNS = JSON.parse(E.RUNS || 'null') || require('./mcspeed.json');
+// page; vars: put in front of the command; options: of the game, other than the launcher writes them; edit: a sed script for the launcher; prof: with profiles
+const RUNS = JSON.parse(E.RUNS || 'null') || [{ name: 'published', page: 'live' }, { name: 'this page' }];
 const t0 = Date.now(), s = () => ((Date.now() - t0) / 1000).toFixed(0).padStart(4), wait = ms => new Promise(r => setTimeout(r, ms)), say = (...a) => console.log(s(), ...a);
 setTimeout(() => { say('TIME LIMIT'); process.exit(3); }, (+E.LIMIT || 1100) * 1000);
 let p, c;
@@ -37,6 +37,7 @@ const click = async (x, y, then = 4000) => { const [X, Y] = await box(); await p
 const shown = async () => { const got = p.waitForEvent('console', m => /^machine: diag /.test(m.text())); await p.evaluate(() => vesper.post({ t: 'diag' })); return [JSON.parse((await got).text().slice(14)).shown, Date.now()]; };
 const threads = async () => { const o = {}; for (const l of (await sh('for t in /proc/$(pgrep -x java | head -1)/task/*; do cat $t/stat; done')).split('\n')) { const m = /^(\d+) \((.*)\) (.*)/.exec(l); if (m) { const f = m[3].split(' '); o[m[1] + ' ' + m[2]] = [+f[11], +f[12]]; } } return o; };
 const outside = () => { const o = {}; for (const l of execSync('ps -eLo cputimes,comm,args --no-headers').toString().split('\n')) { const m = /^\s*(\d+) (.{15}) (.*)/.exec(l); if (m && /chrom/.test(m[3])) { const k = (/--type=(\S+)/.exec(m[3]) || [, 'browser'])[1] + '/' + m[2].trim(); o[k] = (o[k] || 0) + +m[1]; } } return o; };
+const garbage = async () => (await sh("awk '/Pause/ { n++; t += $NF } END { print n + 0, t + 0 }' /tmp/gc.log")).split(' ').map(Number);
 const diff = (a, b, sec) => Object.keys(b).map(k => [k, [].concat(b[k]).map((v, i) => v - ([].concat(a[k] || 0)[i] || 0))]).filter(([, v]) => v.reduce((x, y) => x + y) > 0).sort((x, y) => y[1].reduce((q, w) => q + w) - x[1].reduce((q, w) => q + w)).slice(0, 12).map(([k, v]) => `${k} ${v.map(x => Math.round(x / sec * (v.length > 1 ? 1 : 100))).join('+')}%`).join(', ');
 const stop = async () => { await sh('pkill -9 -x java; sleep 1; rm -f /tmp/mc.log'); };
 const start = async r => { const t = Date.now(); await p.evaluate(c => { vesper.launch(c); }, `sh -c '${r.vars || ''} minecraft > /tmp/mc.log 2>&1'`); if (!await says(/Realms module missing/, 300000)) return false; await wait(3000); say('menu after', ((Date.now() - t) / 1000).toFixed(0), 's'); return true; };
@@ -49,9 +50,9 @@ const profile = async (name, sec) => {
   await q.send('Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: false, flatten: false }); await q.detach().catch(() => 0);
 };
 const measure = async (r, k) => {
-  await wait((r.settle || 45) * 1000); await shot(`run${k}`); const a = await threads(), o = outside(), t = Date.now(), n = await shown(), l = []; let v = n;
+  await wait((r.settle || 45) * 1000); await shot(`run${k}`); const g0 = await garbage(), a = await threads(), o = outside(), t = Date.now(), n = await shown(), l = []; let v = n;
   for (let i = 0; i < 4; i++) { await wait(10000); const w = await shown(); l.push(((w[0] - v[0]) / (w[1] - v[1]) * 1000).toFixed(1)); v = w; }
-  const b = await threads(), sec = (Date.now() - t) / 1000; say(`RUN ${k} ${r.name}: pictures per second ${((v[0] - n[0]) / (v[1] - n[1]) * 1000).toFixed(2)} (${l.join(' ')})`); say('  threads (user+system):', diff(a, b, sec)); say('  browser:', diff(o, outside(), sec)); say('  garbage:', (await sh("awk '/Pause/ { n++; t += $NF } END { print n, \"pauses,\", t, \"ms\" }' /tmp/gc.log; tail -4 /tmp/gc.log")));
+  const b = await threads(), sec = (Date.now() - t) / 1000; say(`RUN ${k} ${r.name}: pictures per second ${((v[0] - n[0]) / (v[1] - n[1]) * 1000).toFixed(2)} (${l.join(' ')})`); say('  threads (user+system):', diff(a, b, sec)); say('  browser:', diff(o, outside(), sec)); const g1 = await garbage(); say(`  garbage: ${g1[0] - g0[0]} pauses, ${(g1[1] - g0[1]).toFixed(0)} ms in ${sec.toFixed(0)} s; before that ${g0}`, await sh('tail -2 /tmp/gc.log'));
   if (r.prof) { await profile(`run${k}`, 20); const pid = await sh('pgrep -x java | head -1'); await sh(`echo ${Buffer.from(DUMP).toString('base64')} | base64 -d > /tmp/dump.py`); say(await sh(`cat /proc/${pid}/maps > /tmp/maps; python3 /tmp/dump.py ${pid} 120 0.1 2>&1; cat /proc/meminfo | head -4`)); for (const f of ['dumps.gz', 'perf.map', 'maps']) put(`run${k}-${f}.gz`, f === 'dumps.gz' ? await run('cat /tmp/dumps.gz') : zlib.gzipSync(await run('cat /tmp/' + f))); }
 };
 (async () => {
@@ -66,10 +67,10 @@ const measure = async (r, k) => {
       say(`== ${page}`, await sh('uname -v; cat /proc/cmdline')); await sh('cp /usr/bin/minecraft /tmp/minecraft.orig');
       if (!await start({})) process.exit(1); await click(427, 236); await click(584, 396); await click(427, 394, 2000); await click(427, 140, 1000); await p.keyboard.type('4711', { delay: 200 }); await wait(1000); await shot(`seed${k}`); await click(267, 444, 0); const t = Date.now(); if (!await says(/logged in with entity/, 300000)) { await shot('failed'); process.exit(1); } say('world after', ((Date.now() - t) / 1000).toFixed(0), 's');
       if (r.fresh) { await measure(r, k); continue; }
-      await wait(15000); await p.keyboard.press('Escape'); await wait(4000); await click(427, 308, 0); await says(/Stopping server/, 60000); await wait(12000); await stop(); await sh('rm -rf /tmp/saves; cp -a .minecraft/saves /tmp/saves');
+      await wait(15000); await p.keyboard.press('Escape'); await wait(4000); await click(427, 348, 0); await says(/Stopping server/, 25000); await wait(12000); await stop(); await sh('rm -rf /tmp/saves; cp -a .minecraft/saves /tmp/saves; cp .minecraft/options.txt /tmp/options');
     }
-    await stop(); await sh('rm -rf .minecraft/saves; cp -a /tmp/saves .minecraft/saves; cp /tmp/minecraft.orig /usr/bin/minecraft'); if (r.edit) await sh(`sed -i ${JSON.stringify(r.edit)} /usr/bin/minecraft`); if (r.before) say(await sh(r.before));
-    if (!await start(r)) { await shot(`run${k}-failed`); continue; } await click(427, 236); await click(427, 100, 1500); const t = Date.now(); await click(269, 396, 0); if (!await says(/logged in with entity/, 120000)) { await shot(`run${k}-failed`); continue; } say('in the world after', ((Date.now() - t) / 1000).toFixed(0), 's'); await measure(r, k);
+    await stop(); await sh('rm -rf /tmp/gc.log .minecraft/saves; cp -a /tmp/saves .minecraft/saves; cp /tmp/minecraft.orig /usr/bin/minecraft; cp /tmp/options .minecraft/options.txt'); for (const [k, v] of Object.entries(r.options || {})) await sh(`sed -i /^${k}:/d .minecraft/options.txt; echo ${k}:${v} >> .minecraft/options.txt`); if (r.edit) await sh(`sed -i ${JSON.stringify(r.edit)} /usr/bin/minecraft`);
+    if (r.java || !r.vars) r.vars = `${r.vars || ''} JDK_JAVA_OPTIONS="-Xlog:gc:file=/tmp/gc.log ${r.java || ''}"`; if (!await start(r)) { await shot(`run${k}-failed`); continue; } await click(427, 236); await click(427, 100, 1500); const t = Date.now(); await click(269, 396, 0); if (!await says(/logged in with entity/, 120000)) { await shot(`run${k}-failed`); continue; } say('in the world after', ((Date.now() - t) / 1000).toFixed(0), 's'); await measure(r, k);
   }
   process.exit(0);
 })().catch(async e => { say('FAILED', e.stack.slice(0, 1500)); await shot('failed'); process.exit(1); });
