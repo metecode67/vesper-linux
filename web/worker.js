@@ -32,7 +32,7 @@ function ctl(msg, ch = 0) {
   pumpCtl();
 }
 function pumpCtl() {
-  clearTimeout(ctlTimer);
+  if (ctlTimer) { clearTimeout(ctlTimer); ctlTimer = 0; }
   let rest = 0;
   for (let ch = 0; ch < 3; ch++) {
     const q = ctlq[ch];
@@ -149,25 +149,63 @@ async function saveState(img, why) {   // the machine waits for this
   try {
     if (m.gpu) await m.gpu.idle();
     const pictures = [...pics].map(([id, p]) => ({ id, w: p.w, h: p.h, res: p.res || null, rgba: p.x ? p.x.getImageData(0, 0, p.w, p.h).data : null }));
-    const { json, bytes } = flat({ mem: img.state, fb: fb && [fb.base, fb.w, fb.h, fb.stride], snd: [sndOn, sndRate, sndCh], gpu: m.gpu && m.gpu.save(), net: await net.save(), pics: pictures, conq: m.conq }), it = img.data();
+    const { json, bytes } = flat({ mem: img.state, fb: fb && [fb.base, fb.w, fb.h, fb.stride], snd: [sndOn, sndRate, sndCh], gpu: m.gpu && m.gpu.save(), net: await net.save(), pics: pictures, conq: m.pendingConsole() }), it = img.data();
     const mem = await new Response(squeeze(new ReadableStream({ pull(c) { const { done, value } = it.next(); if (done) c.close(); else c.enqueue(value); } }), asked.gz)).blob(), aux = await new Response(squeeze(new Blob(bytes).stream(), asked.gz)).blob();
     await disk.freeze(); const go = new Promise(r => { goOn = r; }); sendCopy({ t: 'state', json, mem, aux }); await go;
   } catch (e) { send({ t: 'state', why: e.message || String(e) }); }
 }
 async function loadState(st, mod) {    // up to the moment when it goes on
-  const dev = st.dev; await m.load(mod, dev.mem, unsqueeze(st.mem, st.gz)); for (const k in dev.conq) if (dev.conq[k]) m.conq[k] = dev.conq[k];
+  const dev = st.dev; await m.load(mod, dev.mem, unsqueeze(st.mem, st.gz));
   if (dev.fb) setupFb(...dev.fb); if (dev.gpu && m.gpu) m.gpu.load(dev.gpu);
   for (const p of dev.pics) { const x = { w: p.w, h: p.h, res: p.res }; pics.set(p.id, x); if (p.rgba) win.soft(x, p.id).putImageData(new ImageData(p.rgba, p.w, p.h), 0, 0); }
   const go = new Promise(r => { goOn = r; }); send({ t: 'loaded', nogpu: !!dev.gpu && !m.gpu }); await go; if (dev.snd[0]) sound.ctl(...dev.snd); m.resume(dev.mem); ctl(enc8('Y'));
+  for (const k in dev.conq) if (dev.conq[k]) m.consoleInput(+k, dev.conq[k]);
 }
 
 // ---- boot
 const gunzip = b => new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'));
-async function compileKernel(b) {
-  const response = new Response(gunzip(b), { headers: { 'Content-Type': 'application/wasm' } });
-  return WebAssembly.compileStreaming ? WebAssembly.compileStreaming(response) : WebAssembly.compile(await response.arrayBuffer());
+// The packer emits two small edits for this exact kernel, for SIMD hosts only.
+// Pass the rest of the decompressed stream through without collecting a second kernel.
+function pixelStream(stream, edits) {
+  let pos = 0, next = 0;
+  return stream.pipeThrough(new TransformStream({
+    transform(b, out) {
+      const end = pos + b.length;
+      let from = pos;
+      while (next < edits.length && edits[next][0] < end) {
+        const [start, stop, data, expected] = edits[next];
+        for (let i = Math.max(start, pos); i < Math.min(stop, end); i++)
+          if (b[i - pos] !== expected[i - start]) throw Error('Kernel layout changed');
+        if (from < start) out.enqueue(b.subarray(from - pos, start - pos));
+        if (start >= pos) out.enqueue(Uint8Array.from(data));
+        from = stop;
+        if (stop > end) break;
+        next++;
+      }
+      if (from < end) out.enqueue(from === pos ? b : b.subarray(from - pos));
+      pos = end;
+    },
+    flush() { if (next !== edits.length) throw Error('Incomplete kernel'); },
+  }));
 }
+async function compileKernel(b) {
+  const edits = /*@pixels*/null;
+  async function compile(stream) {
+    const response = new Response(stream, { headers: { 'Content-Type': 'application/wasm' } });
+    return WebAssembly.compileStreaming ? WebAssembly.compileStreaming(response) : WebAssembly.compile(await response.arrayBuffer());
+  }
+  if (SIMD && edits && typeof TransformStream !== 'undefined') {
+    try { return await compile(pixelStream(gunzip(b), edits)); }
+    catch (e) { send({ t: 'log', s: 'Using scalar kernel pixels. ' + e.message }); }
+  }
+  return compile(gunzip(b));
+}
+let compiling;
 const handlers = {
+  compile({ kernel }) {
+    compiling = compileKernel(kernel);
+    compiling.catch(() => {}); // boot awaits the result even if compilation finished first
+  },
   async boot(d) {
     const st = d.state; if (st) try { st.dev = unflat(st.json, new Uint8Array(await new Response(unsqueeze(st.aux, st.gz)).arrayBuffer())); d.memory = st.dev.mem.bytes / 1048576; } catch (e) { send({ t: 'unloadable', why: e.message }); return; }
     const disks = [new RomDisk({ size: d.root, read: async i => { const v = await romPiece(i); return typeof v === 'string' ? unpack(v, Math.min(RomDisk.STEP, d.root - i * RomDisk.STEP)) : v; } })];
@@ -178,7 +216,11 @@ const handlers = {
     for (;;) try {
       m = new Machine({
         unpack: UNPACK && !d.relay ? new Unpacker({ wasm: UNPACK, irq: () => { if (m && m.x && !m.halted) m.irq(IRQ.UNPACK); }, log: s => send({ t: 'log', s }) }) : null,
-        memoryMB: d.memory, startMB: d.start, disks, console: consoleOut, sound, fb: setupFb, pause: () => { if (outSize) flushOut(); },
+        memoryMB: d.memory, startMB: d.start, disks, console: consoleOut, sound, fb: setupFb, pause: () => {
+          if (outSize) flushOut();
+          // The guest may have drained its ring just before going idle.
+          if (ctlTimer) pumpCtl();
+        },
         halt: async why => { flushOut(); await disk.finish(); send({ t: 'halt', why }); },
         panic: s => { flushOut(); send({ t: 'panic', s }); },
         crash: e => { flushOut(); send({ t: 'crash', s: String(e && e.stack || e) }); },
@@ -192,10 +234,11 @@ const handlers = {
     net = m.o.net = new Network({ toGuest: (f, raw) => m.netInput(f, raw), relay: d.relay, wisp: d.wisp, corsProxy: d.corsProxy, online: on => send({ t: 'relay', on }), blocked: (host, port) => send({ t: 'blocked', host, port }), saved: st && st.dev.net, log: s => send({ t: 'netlog', s }) });
     // Compile as the kernel inflates, while opening the disk and unpacking initramfs.
     const [mod, initrd] = await Promise.all([
-      compileKernel(d.kernel),
+      compiling || compileKernel(d.kernel),
       !st && d.initrd ? new Response(gunzip(d.initrd)).arrayBuffer() : null,
       disk.open(),
     ]);
+    compiling = null;
     send({ t: 'compiled' });
     if (st) try { await loadState(st, mod); } catch (e) { send({ t: 'unloadable', why: e.message }); return; } else await m.boot(mod, d.cmdline, initrd && new Uint8Array(initrd));
     const pem = await net.caPem();
