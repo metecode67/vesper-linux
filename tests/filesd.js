@@ -1,16 +1,20 @@
 // node tests/filesd.js: the file service (distro/src/filesd.c) in a machine without a browser, asked by the page's own client (the top of web/files.js).
-// ROOT, KERNEL and T as in tests/state.js; SPEED=1 measures instead.  Prints ok or FAIL lines.
+// ROOT, KERNEL and T as in tests/state.js, or a page as an argument: then what is in it.  SPEED=1 measures instead.  Prints ok or FAIL lines.
 'use strict';
 const fs_ = require('fs'), path = require('path'), W = path.join(__dirname, '..'), { Machine } = require('../web/machine.js'), wait = ms => new Promise(r => setTimeout(r, ms));
 const t0 = performance.now(); let out = '', bad = 0; const check = (what, ok, more = '') => { console.log(ok ? 'ok  ' : 'FAIL', ((performance.now() - t0) / 1000).toFixed(1).padStart(5), what, ok ? '' : more); if (!ok) bad++; };
 setTimeout(() => { console.log('TIME LIMIT', out.slice(-600)); process.exit(3); }, (+process.env.T || 60) * 1000);
-const rom = f => { const d = fs_.readFileSync(f); return { size: d.length, readonly: true, rw(w, o, b) { if (w) return false; b.set(d.subarray(o, o + b.length)); return true; } }; };
+let page = null; const { unpack } = require('../web/text7.js'), part = (id, gz = true) => {
+  if (!page) page = fs_.readFileSync(process.argv[2]);
+  const a = page.indexOf(`<script type="text/plain" id="${id}"`), b = page.indexOf('>', a) + 1, h = page.toString('latin1', a, b), t = page.toString('utf8', b, page.indexOf('</script>', b)), d = Buffer.from(unpack(t, +(/data-n="(\d+)"/.exec(h) || [])[1] || Math.floor(t.length * 7 / 8))); return gz ? require('zlib').gunzipSync(d) : d; };
+const piecesOf = () => { part('p-kernel'); const n = +/id="p-root" data-n="(\d+)"/.exec(page.toString('latin1', 0, page.indexOf('id="p-worker"')))[1], l = []; for (let i = 0; i * 458752 < n; i++) l.push(part('r-' + i, false)); return Buffer.concat(l).subarray(0, n); };
+const rom = d => { return { size: d.length, readonly: true, rw(w, o, b) { if (w) return false; b.set(d.subarray(o, o + b.length)); return true; } }; };
 const small = { size: 64 << 20, d: new Uint8Array(64 << 20), rw(w, o, b) { if (w) this.d.set(b, o); else b.set(this.d.subarray(o, o + b.length)); return true; } };       // a small disk, to fill it up
 const q = [], pump = () => { while (q.length && m.ctlInput(q[0], 2)) q.shift(); if (q.length) setTimeout(pump, 1); }, src = fs_.readFileSync(W + '/web/files.js', 'utf8'), dec = new TextDecoder();
 const { fs, join } = new Function('enc', 'dec', 'cat', 'post', src.slice(0, src.indexOf('const extOf')) + '; return { fs, join };')(new TextEncoder(), dec, (...a) => Buffer.concat(a), d => { q.push(Buffer.from(d.b)); pump(); });
 const fail = e => { console.log('CRASH', e.stack || e, out.slice(-1500)); process.exit(1); };
-const m = new Machine({ memoryMB: +process.env.MB || 1024, disks: [rom(process.env.ROOT || W + '/build/root.sqfs'), small], console: (p, b) => { out += Buffer.from(b).toString('latin1'); if (process.env.V) process.stdout.write(b); }, halt() {}, panic: fail, crash: fail, log() {}, ctl: (b, ch) => { if (!b.length) pump(); else if (ch === 2) fs.message(new Uint8Array(b)); } });
-m.boot(new WebAssembly.Module(fs_.readFileSync(process.env.KERNEL || W + '/build/vmlinux.wasm')), 'console=hvc0 vesper.ram quiet', fs_.readFileSync(W + '/build/initrd.cpio'));
+const m = new Machine({ memoryMB: +process.env.MB || 1024, disks: [rom(process.argv[2] ? piecesOf() : fs_.readFileSync(process.env.ROOT || W + '/build/root.sqfs')), small], console: (p, b) => { out += Buffer.from(b).toString('latin1'); if (process.env.V) process.stdout.write(b); }, halt() {}, panic: fail, crash: fail, log() {}, ctl: (b, ch) => { if (!b.length) pump(); else if (ch === 2) fs.message(new Uint8Array(b)); } });
+m.boot(new WebAssembly.Module(process.argv[2] ? part('p-kernel') : fs_.readFileSync(process.env.KERNEL || W + '/build/vmlinux.wasm')), 'console=hvc0 vesper.ram quiet', process.argv[2] ? part('p-initrd') : fs_.readFileSync(W + '/build/initrd.cpio')); page = null;
 const time = async (n, f, k = 1) => { const l = []; let r; for (let i = 0; i < k; i++) { const t = performance.now(); r = await f(i); l.push(performance.now() - t); } console.log('    ' + n.padEnd(48), l.map(x => x.toFixed(0)).join(' '), 'ms'); return r; };
 const err = p => p.then(r => 'worked: ' + r.text, e => e.message), last = () => String(fs.n);
 // a tree as text: names, what is in the files, where links go
