@@ -1,0 +1,3 @@
+// node tests/glspeed.js PAGE.html: how long pictures of many small batches take here and on the website
+const { guest, open } = require('./gl/run.js'), path = require('path');
+(async () => { const f = guest('scenes'); for (let k = 0; k < 2; k++) for (const page of [process.argv[2], 'https://metecode67.github.io/vesper-linux/']) { const m = await open(page); await m.put(f); console.log(page); if (!k) { console.log(await m.p.evaluate(() => { const g = new OffscreenCanvas(1, 1).getContext('webgl2'); return g.getSupportedExtensions().join(' '); })); } console.log(await m.run('./scenes -n 20 2>&1')); await m.b.close(); } process.exit(0); })().catch(e => { console.log('FAILED', e.stack.slice(0, 600)); process.exit(1); });
