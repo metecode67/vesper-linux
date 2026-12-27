@@ -90,9 +90,10 @@ class Gpu {
   // ------------------------------------------------------------ what the machine has to wait for
   // The card does its work later than we ask for it.  Where that matters -- answers to questions, too many pictures on their way --
   // the machine does not hear that its commands are done until test() is true.
-  later(test) { this.waits.push({ test, until: performance.now() + 300 }); this.timer ||= setTimeout(() => this.poll(), 0); }
+  later(test) { this.waits.push({ test, until: performance.now() + 300 }); this.timer ||= this.soon(0); }
+  soon(ms) { const f = () => this.poll(), s = globalThis.scheduler; if (s && s.postTask) s.postTask(f, { delay: ms }); else setTimeout(f, ms); return 1; }       // setTimeout() waits 4 ms if it is used again and again
   poll() {
-    this.timer = 0; const now = performance.now(); this.waits = this.waits.filter(w => !w.test(this.lost || now > w.until)); if (this.waits.length) { this.timer = setTimeout(() => this.poll(), 1); return; }
+    this.timer = 0; const now = performance.now(); this.waits = this.waits.filter(w => !w.test(this.lost || now > w.until)); if (this.waits.length) { this.timer ||= this.soon(1); return; }
     const h = this.held; this.held = []; for (const x of h) this.done(...x); if (h.length) this.irq();
   }
   pace() {                             // a picture was made: go on only when the one of 40 ms ago is finished
