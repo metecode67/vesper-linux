@@ -35,7 +35,7 @@ module.exports = { Speaker, tone, strength, wav, sine, RATE };
 
 if (require.main === module) (async () => {
   let bad = 0, out = '', m, n = 0; const work = fs.mkdtempSync(path.join(os.tmpdir(), 'card-')), check = (what, ok, more = '') => { console.log(ok ? 'ok    ' : 'FAILED', secs(), what, more === '' ? '' : typeof more === 'string' ? more : JSON.stringify(more, (k, v) => typeof v === 'number' ? +v.toFixed(4) : v)); if (!ok) bad++; return ok; };
-  process.on('exit', () => fs.rmSync(work, { recursive: true, force: true })); setTimeout(() => { console.log('TIME LIMIT'); console.log(out.slice(-1500)); process.exit(3); }, (+process.env.T || 150) * 1000).unref();
+  process.on('exit', () => fs.rmSync(work, { recursive: true, force: true })); setTimeout(() => { console.log('TIME LIMIT'); console.log(out.slice(-1500)); process.exit(3); }, (+process.env.T || 240) * 1000).unref();
   // files for the programs: tones at several rates, a disk of them
   fs.mkdirSync(work + '/d'); for (const [f, hz, s, r] of [['a48', 440, 3, 48000], ['b48', 660, 3, 48000], ['a22', 440, 2, 22050], ['a44', 440, 2, 44100], ['a96', 440, 2, 96000], ['long', 440, 12, 48000]]) { const x = sine(hz, s, r); fs.writeFileSync(`${work}/d/${f}.wav`, wav(x, x, r)); }
   const mulaw = x => { const s = x < 0 ? 0 : 0x80, v = Math.min(32635, Math.abs(x) * 32768) + 132, e = Math.floor(Math.log2(v)) - 7; return ~(s ^ 0x80 | e << 4 | v >> e + 3 & 15) & 255; };
@@ -43,6 +43,8 @@ if (require.main === module) (async () => {
   for (const f in raws) { const x = sine(440, .5, 32000), b = Buffer.alloc(x.length * raws[f][0]); x.forEach((v, i) => raws[f][1](b, i * raws[f][0], v)); fs.writeFileSync(`${work}/d/${f}.raw`, b); }
   { const b = Buffer.alloc(48000 * 16); sine(440, 1, 48000, 2 / 3).forEach((v, i) => { b.writeInt16LE(v * 32767, i * 16); b.writeInt16LE(v * 32767, i * 16 + 2); }); fs.writeFileSync(work + '/d/c8.raw', b); }
   for (const f of (process.env.FILES || '').split(':').filter(f => f)) fs.copyFileSync(f, `${work}/d/${path.basename(f)}`);
+  // PulseAudio's own programs, with the libraries that they want, if this computer has them
+  const pulse = ['pactl', 'pacat'].every(f => fs.existsSync('/usr/bin/' + f)); if (pulse) for (const f of new Set(['pactl', 'pacat'].flatMap(f => ['/usr/bin/' + f, ...execFileSync('ldd', ['/usr/bin/' + f]).toString().match(/(?<==> )\/\S+/g).filter(l => !/\/lib(c|m|dl|rt|pthread|resolv)\.so/.test(l))]))) fs.copyFileSync(f, `${work}/d/${path.basename(f)}`);
   execFileSync(path.join(__dirname, '../tools/hostrun'), ['mksquashfs', work + '/d', work + '/d.sqfs', '-comp', 'zstd', '-noappend', '-quiet', '-no-progress'], { stdio: 'ignore' });
   const sp = process.env.OLD ? new (require(path.resolve(process.env.OLD)))(RATE) : new Speaker(RATE), card = sp.card || new SoundCard(); if (!sp.card) card.connect(sp.port);
   m = new Machine({ memoryMB: 1024, disks: [rom(process.env.ROOT || B + 'root.sqfs'), rom(work + '/d.sqfs')], sound: card, console: (p, b) => { if (process.env.V) process.stdout.write(b); out += Buffer.from(b).toString('latin1'); }, halt: () => {}, panic: s => { console.log('PANIC', s, out.slice(-3000)); process.exit(1); }, crash: e => { console.log('CRASH', e.stack.slice(0, 2500)); process.exit(1); }, log: s => console.log('log:', s) });
@@ -70,6 +72,17 @@ if (require.main === module) (async () => {
     card.volume = [70, 1]; m.irq(5); check('and hears when the page changes it', /70%.*\[on\]/.test(await sh('amixer sget Master | tail -1')), plain().slice(0, 300));
     await sh('kill -STOP %1; sleep 1.5; echo'); const quiet = now(); await sh('kill -CONT %1; sleep .8; echo'); const again = now(); await sh('kill %1; sleep .3; echo'); const off = now();
     check('a program that is stopped falls silent, goes on, and is cut off when it ends', loud > .45 && quiet < .01 && again > .45 && off < .01, { loud, quiet, again, off });
+  }
+  if (!pulse) console.log('-      programs for PulseAudio: this computer has no pactl and pacat (pulseaudio-utils)'); else {
+    const pa = c => `LD_LIBRARY_PATH=/mnt XDG_RUNTIME_DIR=/run/user/0 /mnt/${c}`, play = (c, f, more = '--file-format=wav') => pa(`pacat -p ${more} ${c} /mnt/${f} 2>&1`), pid = () => sh('pidof soundd'), before = await pid();
+    const info = await sh(pa('pactl info')); check('soundd starts with the first program for PulseAudio', !before && +await pid() > 1 && /Default Sink: vesper/.test(info) && /running/.test(await sh('svc | grep sound')), info.slice(0, 300));
+    for (const [name, c, f, len] of [['PulseAudio, 48000 Hz', '', 'a48.wav', 3], ['22050 Hz', '', 'a22.wav', 2], ['a buffer of 30 ms', '--latency-msec=30', 'a48.wav', 3]]) { const x = await heard(name.replace(/\W+/g, '-'), play(c, f)), t = tone(x.l, 440); check(name, whole(t, len) && !x.text, x.text || t); }
+    for (const [f, n] of [['U8', 'u8'], ['S16_BE', 's16be'], ['S24_3LE', 's24le'], ['S32_LE', 's32le'], ['FLOAT_LE', 'float32le'], ['MU_LAW', 'ulaw']]) { const x = await heard('pulse-' + f, play(`--raw --format=${n} --channels=1 --rate=32000`, f + '.raw', '')), t = tone(x.l, 440); check('format ' + n, whole(t, .5) && !x.text, x.text || t); }
+    { const x = await heard('pulse-two', `(${play('', 'a48.wav')} & sleep .3; aplay -q /mnt/b48.wav; wait)`), mid = x.l.subarray(RATE, 2.5 * RATE), l = [440, 660].map(hz => strength(mid, hz)); check('one for PulseAudio and one for ALSA', l[0] > .45 && l[1] > .45, l); }
+    { const x = await heard('pulse-busy', `(${play('', 'long.wav')} & sleep .5; for i in 1 2 3; do python3 -c "sum(range(9000000))"; done; wait)`, 60000), t = tone(x.l, 440); check('no gaps while the machine is busy', whole(t, 12), x.text || t); }
+    const a = sp.mark(); await sh(`${play('', 'long.wav')} > /dev/null & sleep 1; echo`); await sh(`N=$(${pa('pactl list sink-inputs short')} | cut -f1); ${pa('pactl set-sink-input-volume $N 50%')}`); await wait(400); const soft = strength(sp.since(sp.mark() - RATE / 5)[0], 440);
+    await sh(pa('pactl set-sink-volume 0 40%')); const set = card.volume.join(); card.volume = [70, 1]; m.irq(5); check('its volumes', Math.abs(soft - .0625) < .01 && set === '40,1' && /70%/.test(await sh(pa('pactl get-sink-volume 0'))), [soft, set]);
+    await sh('kill %1; sleep .3; svc stop sound; sleep .3; echo'); check('svc stop sound', !await pid() && /stopped/.test(await sh('svc | grep sound')) && /refused|No such/.test(await sh(pa('pactl info 2>&1')))); await sh('svc start sound'); check('and start: waits for the next program', !await pid() && /on demand/.test(await sh('svc | grep sound')) && /vesper/.test(await sh(pa('pactl info'))));
   }
   check('nothing in the log of the kernel', !(await sh('dmesg | grep -i "warn\\|bug\\|snd\\|sound\\|pcm" | grep -v "Advanced Linux Sound\\|ALSA device\\|Web Audio"')), plain().slice(0, 600));
   console.log(bad ? `${bad} FAILED` : 'all good'); process.exit(bad ? 1 : 0);

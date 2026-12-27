@@ -9,6 +9,7 @@ rm -rf $R; tools/hostrun unsquashfs -q -n -d $R build/old.sqfs > /dev/null
 CC="tools/mcc -std=gnu2x -Wall -Wno-unused-result"
 $CC -static distro/src/vesper.c -o build/vesper; cp build/vesper $R/usr/lib/vesper/vesper
 $CC -static distro/src/filesd.c -o $R/usr/lib/vesper/filesd
+$CC -static distro/src/soundd.c -o $R/usr/lib/vesper/soundd
 $CC distro/src/webd.c -lcurl -o $R/usr/lib/vesper/webd
 $CC distro/src/vpkg.c -lcurl -llzma -lcrypto -lzstd -o $R/usr/bin/vpkg
 [ ! -d build/dbus/usr ] || $CC -Ibuild/dbus/usr/include/dbus-1.0 -Ibuild/dbus/usr/lib/dbus-1.0/include distro/src/notify.c -Lbuild/dbus/usr/lib -ldbus-1 -o $R/usr/lib/vesper/notify
