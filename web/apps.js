@@ -50,7 +50,9 @@ function pcm(b) {
   src.start(sndAt); sndAt += buf.duration;
 }
 
-// ------------------------------------------------------------- text editor
+// ------------------------------------------------------------- 
+<<<<<<< HERE
+text editor
 function openEditor(path, draft) {   // draft: text that is not saved yet
   for (const w of Win.all) if (w.editing && w.editing() === path && path) return w.focus();
   const text = el('textarea', { spellcheck: false, 'aria-label': 'Text', wrap: 'off', autofocus: true }), nums = el('div', { class: 'nums', 'aria-hidden': 'true' }), stat = el('div', { class: 'fstatus' }), q = el('input', { type: 'text', placeholder: 'Find', spellcheck: false }), by = el('input', { type: 'text', placeholder: 'Replace with', spellcheck: false }), bar = el('div', { class: 'findbar', hidden: true }, q, el('button', { class: 'btn', onclick: () => find(1) }, 'Next'), el('button', { class: 'btn', onclick: () => find(-1) }, 'Before'), by, el('button', { class: 'btn', onclick: () => replace(false) }, 'Replace'), el('button', { class: 'btn', onclick: () => replace(true) }, 'All'), el('button', { class: 'fb', 'aria-label': 'Close', onclick: () => { bar.hidden = true; text.focus(); }, html: icon('x') }));
@@ -105,7 +107,51 @@ async function openViewer(path, view) {
   new ResizeObserver(fit).observe(stage); show(path); return w;
 }
 
-// ------------------------------------------------------------- a look at web servers inside the machine
+// ------------------------------------------------------------- 
+=======
+files from and to this computer
+let xferId = 0, feeding = false, more = null;
+const downloads = new Map(), uploads = new Map(), feed = [];
+async function pushFeed() {            // one file after the other, in pieces, waiting for room
+  if (feeding) return;
+  feeding = true; let done = 0, all = feed.reduce((n, f) => n + (f.file ? f.file.size : 0), 0), t = null, count = 0; const start = Date.now();
+  while (feed.length) {
+    const f = feed.shift();
+    if (f.dir) { await fs.call('mkdirs', f.dir).catch(() => {}); continue; }
+    const id = xferId = (xferId + 1) % 128, ok = new Promise(r => uploads.set(id, r)); count++;
+    ctl('U', id, f.path);
+    for (let o = 0; o < f.file.size; o += 60000) {
+      const b = new Uint8Array(await f.file.slice(o, o + 60000).arrayBuffer()), r = new Uint8Array(b.length + 2);
+      r[0] = 87; r[1] = id; r.set(b, 2);
+      const room = new Promise(x => { more = x; }); post({ t: 'ctl', b: r, ask: true }, [r.buffer]); await room;
+      done += b.length; if (!t && Date.now() - start > 700) { t = toast(''); t.classList.add('stay'); } if (t) t.textContent = `Uploading ${f.path.split('/').pop()}: ${mb(done)} of ${mb(all = Math.max(all, done))}`;
+    }
+    ctl('E', id); const err = await ok; uploads.delete(id); if (f.done) f.done(err); if (err) toast(`${f.path}: ${err}`, true);
+    f.last = f.path;
+    if (!feed.length && !f.quiet) toast(count === 1 ? `${f.path.split('/').pop()} is in ${dirOf(f.path)}` : `${count} files are in the machine`);
+  }
+  if (t) t.remove(); feeding = false;
+}
+const upload = async list => {
+  if (!guestReady) return toast('The system is still starting.', true);
+  const n = list.reduce((n, f) => n + (f.file ? f.file.size : 0), 0);
+  if (n > 5e7 && keeping) {            // rather now than in the middle of it
+    let q = await browserRoom().catch(() => null);
+    if (q && q.left < n * 1.02 && q.more && await ask({ title: 'More room is needed', text: `This is ${mb(n)}, but the browser lets this page store only ${mb(Math.max(0, q.left))} more. Allow more? The browser may ask you, too.`, buttons: ['Cancel', 'Allow more'], parent: null })) { await askRoom(); q = await browserRoom(); }
+    if (q && q.left < n * 1.02) { toast(`Not enough room: this is ${mb(n)}, and the browser lets this page store only ${mb(Math.max(0, q.left))} more.`, true); for (const f of list) if (f.done) f.done('no room'); return; }
+  }
+  feed.push(...list); pushFeed();
+};
+const writeFile = (path, data) => new Promise((ok, no) => upload([{ file: new Blob([data]), path, quiet: true, done: e => e ? no(new Error(e)) : ok() }]));
+let dragDepth = 0; const dropped = () => { dragDepth = 0; $('#drop').hidden = true; };
+addEventListener('dragenter', e => { if (e.dataTransfer.types.includes('Files')) { dragDepth++; if (!(e.target.closest && e.target.closest('.fileview, .places, .pathbar'))) $('#drop').hidden = false; e.preventDefault(); } });
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('dragleave', () => { if (--dragDepth <= 0) dropped(); });
+addEventListener('drop', e => { e.preventDefault(); dropped(); if (e.dataTransfer.files.length) takeDrop(e.dataTransfer, DESKTOP); });
+
+// ------------------------------------------------------------- 
+>>>>>>> THERE
+a look at web servers inside the machine
 // ------------------------------------------------------------- settings
 let settingsWin = null, gpuName = '', gpuWhy = '';
 const RELAYPY = /*@wisp*/'';
@@ -143,7 +189,7 @@ function openSettings(page = 'look') {
       field('Text size in terminals', el('input', { type: 'number', min: 8, max: 32, value: cfg.font, onchange: e => setFont(+e.target.value) })), field('Colours of terminals', sel('scheme', schemeNames(), undefined, paintTerms)),
       check('sharp', 'Sharp windows on high-density screens', () => dusk.screen()), note('Wayland programs then draw four times as many pixels, which takes them longer. X11 programs stay as they are.')]],
     keys: ['Keyboard', 'keyboard', () => [field('Layout, for programs with windows', sel('keys', [['auto', 'Automatic'], ...LAYOUTS], undefined, () => dusk.screen()), 'Terminals and the rest of the desktop follow your browser.'), ...(coarse.matches ? [...finger(), ...shortcuts()] : navigator.maxTouchPoints ? [...shortcuts(), ...finger()] : shortcuts())]],
-    machine: ['Machine', 'chip', () => [el('div', { class: 'btns' }, el('button', { class: 'btn main', onclick: () => ctl('B') }, 'Restart'), el('button', { class: 'btn', onclick: () => ctl('Q') }, 'Shut down'), el('button', { class: 'btn warn', onclick: () => hardReset() }, 'Reset')),
+    machine: ['Machine', 'chip', () => [el('div', { class: 'btns' }, el('button', { class: 'btn main', onclick: () => turnOff('B') }, 'Restart'), el('button', { class: 'btn', onclick: () => turnOff('Q') }, 'Shut down'), el('button', { class: 'btn warn', onclick: () => hardReset() }, 'Reset')),
       ...sizes(), changed, el('h3', {}, 'More'), note('What is changed here counts from the next start on.'), field('Screen, for programs without windows', sel('fb', [['640x480', '640 × 480'], ['800x600', '800 × 600'], ['1024x768', '1024 × 768'], ['1280x720', '1280 × 720'], ['1280x800', '1280 × 800'], ['1600x900', '1600 × 900'], ['1920x1080', '1920 × 1080']])), field('Extra kernel command line', text('cmdline', 'quiet')), el('h3', {}, '3D graphics'), check('gpu', 'Let programs use the graphics card of this computer'), note(gpuName ? `Now in use: ${gpuName}${/swiftshader|llvmpipe|software|basic render/i.test(gpuName) ? '. This is a program that draws without a graphics card, so 3D is slow. Hardware acceleration may be off in the browser.' : '.'}` : cfg.gpu ? `Not in use: this browser does not offer WebGL 2 at the moment${gpuWhy ? ` (${gpuWhy})` : ''}. The emulated processor draws 3D instead, which is very slow. Mostly it helps to turn on “Use graphics acceleration when available” in the settings of the browser and to start it again.` : 'Off: the emulated processor draws 3D, which is very slow.')]],
     disk: ['Save and load', 'db', () => { const s = note(''); if (navigator.storage && navigator.storage.estimate) navigator.storage.estimate().then(e => { s.textContent = keeping ? `This browser stores ${mb(e.usage || 0)} for Vesper.` : 'Changes are not being kept at the moment.'; });
       const b = (n, f, c = '') => el('button', { class: 'btn ' + c, onclick: f }, n), files = [
