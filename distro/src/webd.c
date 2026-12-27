@@ -5,10 +5,12 @@
  * HEADERS are lines; KIND says whether BODY is the body (b) or the name of a file with it (f).  HOW is some letters:
  *   1  the site's cookies go along and are kept       m  a redirect is an answer, and not followed
  *   s  only cookies that the page's own site has too: "s PAGE" at the end
+ *   p  the same for a form that a page sends to another site ("p PAGE"), but all that come back are kept
  *   o  not to this machine or a private network, whatever the name says        a  store it in DIR in any case
  * It answers by itself, as filesd would: first a part "STATUS URL\nHEADERS\n\n", then the body.  "vesper-inside: 1" is added
  * if the server is in this machine or in a private network.  What a page cannot show is stored in DIR, if there is one: then
- * the answer has a line "vesper-file: PATH", and progress is reported.  Sound and video for DIR end after "vesper-media: 1".
+ * the answer has a line "vesper-file: PATH", and progress is reported.  Vesper's own lines
+ * come before those of the site, whose names are only letters, digits, - and _.  Sound and video for DIR end after "vesper-media: 1".
  * "websock" URL HEADERS HOW opens a WebSocket.  Each part after the first is a piece of a message: t or b (text, bytes), in
  * capitals if more of it follows, or c with the code and reason of the end, and then the data; "websend" ID KIND DATA sends the same.
  * The other words are "webstop" ID; "cookies" URL, which gives those that scripts may see; "cookie" LINE URL, which sets one.
@@ -17,6 +19,7 @@
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <curl/curl.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -43,7 +46,7 @@ struct job {
 	size_t n_heads;
 	FILE *up;
 	int file;
-	bool begun, outside, refused, whole, media, socket;
+	bool begun, outside, refused, whole, media, socket, keep;
 	long long done;
 	struct timespec said;
 };
@@ -109,6 +112,18 @@ static bool covers(const char *domain, size_t n, const char *host)	/* is it the 
 		domain++, n--;
 	return n && h >= n && !strncasecmp(host + h - n, domain, n) && (h == n || (host[h - n - 1] == '.' && memchr(domain, '.', n)));
 }
+/* co.uk, github.io: a cookie for all below it would reach other people's sites.  libcurl brings libpsl along, which has the list. */
+static bool shared_by_all(const char *domain)
+{
+	static const void *(*list)(void);
+	static int (*is)(const void *, const char *);
+
+	if (!is) {
+		*(void **)&list = dlsym(RTLD_DEFAULT, "psl_builtin");
+		*(void **)&is = dlsym(RTLD_DEFAULT, "psl_is_public_suffix");
+	}
+	return !strchr(domain, '.') || (is && list && list() && is(list(), domain));
+}
 /* Those that go to URL.  scripts: without the hidden ones.  page: only those that are for its host as well, because both share a domain. */
 static size_t cookies_for(const char *url, const char *page, bool scripts, char *s, size_t size)
 {
@@ -157,28 +172,42 @@ static size_t cookies_for(const char *url, const char *page, bool scripts, char 
 /* A Set-Cookie line for the site of url.  With page, it came from another host of its site: only what is for both counts. */
 static void keep_cookie(const char *line, const char *url, const char *page)
 {
-	char host[256], mine[256] = "", *l;
-	const char *d = strcasestr(line, "domain=");
-	bool fits = !d && !page;
+	char host[256], mine[256] = "", domain[256] = "", out[8300] = "Set-Cookie: ", copy[8192], *l = copy, *piece;
+	const char *c;
+	size_t n = strlen(out);
+	bool first = true;
+	CURL *k;
 
-	if (!host_of(url, host, sizeof(host)) || (page && !host_of(page, mine, sizeof(mine))) || strpbrk(line, "\r\n"))
+	if (!host_of(url, host, sizeof(host)) || (page && !host_of(page, mine, sizeof(mine))) || strlen(line) >= sizeof(copy) - 300)
 		return;
-	if (d) {
-		size_t k = strcspn(d += 7, "; ");
-
-		fits = covers(d, k, host) && (!page || covers(d, k, mine));
+	for (c = line; *c; c++)
+		if ((unsigned char)*c < 32 || *c == 127)
+			return;
+	strcpy(copy, line);
+	while ((piece = strsep(&l, ";"))) {	/* the domain is looked at here, and libcurl gets no other */
+		piece += strspn(piece, " ");
+		if (!first && !strncasecmp(piece, "domain", 6) && strchr("= ", piece[6])) {
+			piece += 6 + strspn(piece + 6, " ");
+			if (*piece != '=')
+				continue;
+			piece += 1 + strspn(piece + 1, " .");
+			snprintf(domain, sizeof(domain), "%.*s", (int)strcspn(piece, " "), piece);
+			continue;
+		}
+		n += snprintf(out + n, sizeof(out) - n, "%s%s", first ? "" : "; ", piece);
+		first = false;
 	}
-	if (fits) {	/* libcurl takes a Set-Cookie line only for its domain when it has one: give it that of the page */
-		CURL *c = handle_for(url);
-
-		asprintf(&l, "Set-Cookie: %s%s%s", line, d ? "" : "; domain=", d ? "" : host);
-		curl_easy_setopt(c, CURLOPT_COOKIEFILE, "");
-		curl_easy_setopt(c, CURLOPT_COOKIEJAR, JAR);
-		curl_easy_setopt(c, CURLOPT_COOKIELIST, l);
-		curl_easy_setopt(c, CURLOPT_COOKIELIST, "FLUSH");
-		curl_easy_cleanup(c);
-		free(l);
-	}
+	if (!strcasecmp(domain, host))
+		*domain = 0;
+	if (*domain ? shared_by_all(domain) || !covers(domain, strlen(domain), host) || (page && !covers(domain, strlen(domain), mine)) : page != NULL)
+		return;
+	snprintf(out + n, sizeof(out) - n, "; domain=%s", *domain ? domain : host);
+	k = handle_for(url);
+	curl_easy_setopt(k, CURLOPT_COOKIEFILE, "");
+	curl_easy_setopt(k, CURLOPT_COOKIEJAR, JAR);
+	curl_easy_setopt(k, CURLOPT_COOKIELIST, out);
+	curl_easy_setopt(k, CURLOPT_COOKIELIST, "FLUSH");
+	curl_easy_cleanup(k);
 }
 
 /* ---- where it goes: a page from elsewhere gets nothing from this machine or from the network it is in, by no name */
@@ -199,6 +228,10 @@ static bool private(const char *ip)
 		return true;
 	if (IN6_IS_ADDR_V4MAPPED(&a) || IN6_IS_ADDR_V4COMPAT(&a))	/* also :: and ::1 */
 		return private4((uint32_t)a.s6_addr[12] << 24 | a.s6_addr[13] << 16 | a.s6_addr[14] << 8 | a.s6_addr[15]);
+	if (!memcmp(&a, "\0\x64\xff\x9b\0\0\0\0\0\0\0", 12))	/* a translator to IPv4, 6to4 */
+		return private4((uint32_t)a.s6_addr[12] << 24 | a.s6_addr[13] << 16 | a.s6_addr[14] << 8 | a.s6_addr[15]);
+	if (a.s6_addr[0] == 0x20 && a.s6_addr[1] == 2)
+		return private4((uint32_t)a.s6_addr[2] << 24 | a.s6_addr[3] << 16 | a.s6_addr[4] << 8 | a.s6_addr[5]);
 	return IN6_IS_ADDR_UNSPECIFIED(&a) || IN6_IS_ADDR_LOOPBACK(&a) || IN6_IS_ADDR_LINKLOCAL(&a) || (a.s6_addr[0] & 0xfe) == 0xfc;
 }
 static curl_socket_t on_socket(void *u, curlsocktype purpose, struct curl_sockaddr *a)
@@ -223,6 +256,14 @@ static int on_connected(void *u, char *ip, char *mine, int port, int my_port)	/*
 
 /* ---- the answer */
 static void begin(struct job *j);
+static bool ours_not(const char *b, size_t n)		/* a header as it should be, and none of those that only Vesper may say */
+{
+	size_t k = 0;
+
+	while (k < n && (isalnum((unsigned char)b[k]) || b[k] == '-' || b[k] == '_'))
+		k++;
+	return k && k < n && b[k] == ':' && b[n - 1] == '\n' && !memchr(b, 0, n) && strncasecmp(b, "vesper-", 7);
+}
 static size_t on_header(char *b, size_t s, size_t n, void *u)
 {
 	struct job *j = u;
@@ -238,7 +279,7 @@ static size_t on_header(char *b, size_t s, size_t n, void *u)
 			k--;
 		curl_easy_getinfo(j->c, CURLINFO_EFFECTIVE_URL, &url);
 		l = strndup(b, k);
-		keep_cookie(l, url, j->page);
+		keep_cookie(l, url, j->keep ? NULL : j->page);
 		free(l);
 		return n;
 	}
@@ -250,7 +291,7 @@ static size_t on_header(char *b, size_t s, size_t n, void *u)
 		curl_easy_getinfo(j->c, CURLINFO_RESPONSE_CODE, &status);
 		if (status == 101)			/* open: nothing else may come for a long time */
 			begin(j);
-	} else if (n > 2 && j->n_heads + n < 60000 && strncasecmp(b, "vesper-", 7)) {	/* those lines are ours */
+	} else if (j->n_heads + n < 50000 && ours_not(b, n)) {
 		j->heads = realloc(j->heads, j->n_heads + n + 1);
 		memcpy(j->heads + j->n_heads, b, n);
 		j->n_heads += n;
@@ -319,8 +360,8 @@ static void begin(struct job *j)
 		mkdir(j->dir, 0755);
 		j->file = open(j->path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0644);
 	}
-	n = asprintf(&line, "%ld %s\n%.*s%s%s%s%s%s\n", status, url, (int)j->n_heads, j->heads ? j->heads : "", j->file >= 0 ? "vesper-file: " : "", j->file >= 0 ? j->path : "", j->file >= 0 ? "\n" : "",
-		     j->media ? "vesper-media: 1\n" : "", ip && *ip && private(ip) ? "vesper-inside: 1\n" : "");
+	n = asprintf(&line, "%ld %s\n%s%s%s%s%s%.*s\n", status, url, j->file >= 0 ? "vesper-file: " : "", j->file >= 0 ? j->path : "", j->file >= 0 ? "\n" : "",
+		     j->media ? "vesper-media: 1\n" : "", ip && *ip && private(ip) ? "vesper-inside: 1\n" : "", (int)j->n_heads, j->heads ? j->heads : "");
 	if (n > PART)
 		n = PART;
 	put(j->id, 'd', line, n);
@@ -457,8 +498,9 @@ static void get(char **a, char *body, size_t n)		/* id, -, method, url, headers,
 		curl_easy_setopt(j->c, CURLOPT_COOKIEJAR, JAR);
 	} else {					/* the jar is shared: this one must not see it */
 		curl_easy_setopt(j->c, CURLOPT_SHARE, NULL);
-		if (HOW('s') && page) {
+		if ((HOW('s') || HOW('p')) && page) {
 			snprintf(j->page, sizeof(j->page), "%s", page + 1);
+			j->keep = HOW('p');
 			if (cookies_for(a[3], j->page, false, cookies, sizeof(cookies)))
 				curl_easy_setopt(j->c, CURLOPT_COOKIE, cookies);
 		}

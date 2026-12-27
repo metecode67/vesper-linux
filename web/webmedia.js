@@ -3,7 +3,7 @@
 // decoders (MediaSource), so a long film starts at once and can be moved.  Both functions run in the frame of a page, too, as text: they
 // use nothing from outside.
 //
-// mediaParts(): what is in the files, without a browser (tests/webmedia.js).
+// mediaParts(): what is in the files, without a browser (tests/runtime.js).
 const mediaParts = function () {
   const str = (b, i, n = 4) => String.fromCharCode(...b.subarray(i, i + n)), view = b => new DataView(b.buffer, b.byteOffset, b.length), hex = (n, w = 2) => n.toString(16).padStart(w, '0');
   const cat = l => { const r = new Uint8Array(l.reduce((n, x) => n + x.length, 0)); let i = 0; for (const x of l) { r.set(x, i); i += x.length; } return r; };
@@ -87,6 +87,19 @@ const mediaParts = function () {
     }
   }
   const cues = (c, r) => { const l = []; for (const p of elems(c)) if (p.id === 0xbb) { const f = elems(p.in), t = f.find(x => x.id === 0xb3), w = f.find(x => x.id === 0xb7), a = w && elems(w.in).find(x => x.id === 0xf1); if (t && a) { const at = r.base + uint(a.in); if (!l.length || l[l.length - 1].at !== at) l.push({ t: uint(t.in) * r.tick / 1e9, at }); } } return l; };
+  // The whole clusters at the beginning of b, each with its blocks in the order of their times: ffmpeg writes sound a millisecond before a picture that
+  // comes earlier, or before the cluster's own time, and Chrome takes no such piece.  last: nothing comes after b -> { data, used: how much of b that was }
+  const clusters = (b, last) => {
+    const out = [], top = x => x.id >= 0x10000000, block = (x, k) => { if (x.id === 0xa0) { for (let i = k; i < x.at + x.size;) { const y = elem(b, i); if (!y || y.size < 0) return 0; if (y.id === 0xa1) return y.at + vint(b, y.at).n; i = y.at + y.size; } return 0; } return x.id === 0xa3 ? k + vint(b, k).n : 0; }; let i = 0;      // where its time is
+    while (i < b.length) {
+      const e = elem(b, i); if (!e) break; const known = e.size >= 0, end = known ? e.at + e.size : b.length; if (end > b.length) break; if (e.id !== 0x1f43b675) { i = end; continue; }
+      const l = []; let k = e.at, x = null, early = 0; for (; k < end && (x = elem(b, k)) && x.size >= 0 && x.at + x.size <= end && (known || !top(x)); k = x.at + x.size) { const p = block(x, x.at), t = p ? (b[p] << 8 | b[p + 1]) << 16 >> 16 : -1e9; if (p) early = Math.max(early, -t); l.push({ t, p: p - k, id: x.id, at: x.at - k, all: b.subarray(k, x.at + x.size) }); }
+      const next = !known && k < end && x && top(x); if (!known && !last && !next) break; l.sort((a, b) => a.t - b.t); const time = l.find(x => x.id === 0xe7), was = time ? uint(time.all.subarray(time.at)) : 0;
+      if (early && time && was >= early) for (const x of l) { if (x === time) { x.all = x.all.slice(); for (let i = x.all.length - 1, n = was - early; i >= x.at; i--, n = Math.floor(n / 256)) x.all[i] = n & 255; } else if (x.t > -1e9) { x.all = x.all.slice(); x.all[x.p] = x.t + early >> 8; x.all[x.p + 1] = x.t + early & 255; } }
+      const n = l.reduce((n, x) => n + x.all.length, 0); out.push(Uint8Array.from([0x1f, 0x43, 0xb6, 0x75, 1, 0, 0, 0, ...u32(n)]), ...l.map(x => x.all)); i = next ? k : end;
+    }
+    return { data: cat(out), used: i };
+  };
   const clusterTime = (b, i, tick) => { const e = elem(b, i); if (!e || e.id !== 0x1f43b675) return null; for (let k = e.at, n = 0; n < 4; n++) { const x = elem(b, k); if (!x || x.size < 0 || x.size > 100) return null; if (x.id === 0xe7) return uint(b.subarray(x.at, x.at + x.size)) * tick / 1e9; k = x.at + x.size; } return null; };
   // ---- MP3: frames, each with a head of four bytes
   const frame = (b, i) => {
@@ -99,7 +112,7 @@ const mediaParts = function () {
     if (/^(Xing|Info)$/.test(str(b, x)) && b[x + 7] & 1) end = v.getUint32(x + 8) * f.time; else if (str(b, i + 36) === 'VBRI') end = v.getUint32(i + 50) * f.time; return { from: i, end };
   }
   const kindOf = b => str(b, 4) === 'ftyp' || /^(moov|mdat|free|wide|skip|pnot)$/.test(str(b, 4)) ? 'mp4' : b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3 ? 'webm' : str(b, 0, 3) === 'ID3' || frame(b, 0) ? 'mp3' : str(b, 0) === 'OggS' ? 'ogg' : str(b, 0) === 'RIFF' ? 'wav' : str(b, 0) === 'fLaC' ? 'flac' : b[0] === 255 && (b[1] & 0xf6) === 0xf0 ? 'aac' : '';
-  return { cat, head, boxes, find, tracks, initOf, fragment, sidx, mfra, moofTime, webm, cues, elem, clusterTime, mp3, sync, frame, kindOf };
+  return { cat, head, boxes, find, tracks, initOf, fragment, sidx, mfra, moofTime, webm, cues, elem, clusterTime, clusters, mp3, sync, frame, kindOf };
 };
 
 // file: { size, read: async (from, to) => Uint8Array }.  The promise is fulfilled when it plays, and refused when the browser cannot play it in
@@ -114,7 +127,8 @@ const feedMedia = async function (el, file) {
   const listed = (type, init, list, piece, end) => { let k = 0; return { type, init, end, next: () => k < list.length ? list[k] : end, seek(t) { k = 0; while (k + 1 < list.length && list[k + 1] <= t + 0.01) k++; }, async more() { return k < list.length ? piece(k++) : null; } }; };
   const spans = (type, init, list, end) => listed(type, init, list.map(x => x.t), k => bytes(list[k].at, k + 1 < list.length ? list[k + 1].at : size), end);
   // without a list: one piece after the other, and for another time a search for the place.  look(at) -> { t, at }: the first beginning of something from there on
-  const searched = (type, init, from, end, look, exact) => { let p = from; return { type, init, end, async seek(t) { let a = from, b = size, hit = { t: 0, at: from }; if (t > 0.5) for (let n = 0; n < 12 && b - a > 65536; n++) { const x = await look(n || !end ? (a + b) / 2 : from + (size - from) * Math.min(0.98, Math.max(0, t - 2) / end)); if (!x || x.t > t) b = x ? Math.min(b, x.at, (a + b) / 2) : (a + b) / 2; else { a = Math.max(a + 1, x.at); hit = x; if (t - x.t < 4) break; } } p = hit.at; if (exact) this.shift = hit.t; }, async more() { if (p >= size) return null; const b = await bytes(p, p + B); p += b.length; return b; } }; };
+  const searched = (type, init, from, end, look, exact, whole) => { let p = from; return { type, init, end, async seek(t) { let a = from, b = size, hit = { t: 0, at: from }; if (t > 0.5) for (let n = 0; n < 12 && b - a > 65536; n++) { const x = await look(n || !end ? (a + b) / 2 : from + (size - from) * Math.min(0.98, Math.max(0, t - 2) / end)); if (!x || x.t > t) b = x ? Math.min(b, x.at, (a + b) / 2) : (a + b) / 2; else { a = Math.max(a + 1, x.at); hit = x; if (t - x.t < 4) break; } } p = hit.at; if (exact) this.shift = hit.t; }, async more() {
+    for (let n = B; p < size && n < 128 * B; n *= 2) { const b = await bytes(p, p + n), last = p + b.length >= size, x = whole ? whole(b, last) : { data: b, used: b.length }; p = last && !x.used ? size : p + x.used; if (x.data.length) return x.data; } return null; } }; };
   const mp4 = async () => {
     let i = 0, moov = null, list = null, frag = -1; const heads = [];
     for (let n = 0; i + 8 <= size && n < 200; n++) {
@@ -136,8 +150,8 @@ const feedMedia = async function (el, file) {
   };
   const webm = async () => {
     let w = null; for (let n = B / 4; !w && n <= 32 * B; n *= 4) { w = M.webm(await bytes(0, n)); if (n >= size) break; } if (!w) no('not a WebM file'); const type = `${w.video ? 'video' : 'audio'}/webm; codecs="${w.codecs.join(',')}"`, init = (await bytes(0, w.init)).slice();
-    if (!w.list && w.cues) { const e = M.elem(await bytes(w.cues, w.cues + 16), 0); if (e && e.id === 0x1c53bb6b && e.size > 0) w.list = M.cues((await bytes(w.cues + e.at, w.cues + e.at + e.size)).slice(), w); } if (w.list && w.list.length > 1) { if (w.list[0].at > w.init) w.list.unshift({ t: 0, at: w.init }); return [spans(type, init, w.list, w.end)]; }
-    return [searched(type, init, w.init, w.end, p => near(p, 32, (b, p) => { for (let i = 0; i + 16 < b.length; i++) if (b[i] === 0x1f && b[i + 1] === 0x43 && b[i + 2] === 0xb6 && b[i + 3] === 0x75) { const t = M.clusterTime(b, i, w.tick); if (t !== null) return { t, at: p + i }; } return null; }))];
+    if (!w.list && w.cues) { const e = M.elem(await bytes(w.cues, w.cues + 16), 0); if (e && e.id === 0x1c53bb6b && e.size > 0) w.list = M.cues((await bytes(w.cues + e.at, w.cues + e.at + e.size)).slice(), w); } if (w.list && w.list.length > 1) { if (w.list[0].at > w.init) w.list.unshift({ t: 0, at: w.init }); const l = spans(type, init, w.list, w.end), raw = l.more; l.more = async () => { const b = await raw(); return b && M.clusters(b, true).data; }; return [l]; }
+    return [searched(type, init, w.init, w.end, p => near(p, 32, (b, p) => { for (let i = 0; i + 16 < b.length; i++) if (b[i] === 0x1f && b[i + 1] === 0x43 && b[i + 2] === 0xb6 && b[i + 3] === 0x75) { const t = M.clusterTime(b, i, w.tick); if (t !== null) return { t, at: p + i }; } return null; }), false, M.clusters)];
   };
   const mp3 = async () => {
     let m = M.mp3(await bytes(0, B / 4), size); if (m && !m.end) { const i = m.from; m = M.mp3(await bytes(i, i + B / 4), size - i); if (m) m.from += i; } if (!m || !m.end) no('not an MP3 file');

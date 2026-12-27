@@ -2,11 +2,13 @@
 // browser around us draws them: quick, but not everything works in here.  For the rest there is a real Chromium to install.
 //
 // Each page gets a frame of its own, sandboxed, so it belongs to no site and can touch neither Vesper nor another page.
-// Pictures, styles and scripts are loaded by the frame from where they are; webShim, which runs in it first, brings links,
-// forms and everything that would need the site's own origin to us.  What that may read is decided here, not there.
+// Pictures, styles and scripts of https sites are loaded by the frame from where they are, and from nowhere else: the rest, and so
+// all that could be on this computer or in its network, only comes through the machine.  webShim, which runs in the frame first, brings
+// links, forms and everything that would need the site's own origin to us.  What that may read is decided here, not there.
 const WEBUA = navigator.userAgent.replace('Headless', ''), SEARCH = 'https://html.duckduckgo.com/html/?q=', DOWNLOADS = HOME + '/Downloads';
 const LOCAL = /^(localhost|127(\.\d+){3}|0\.0\.0\.0|\[::1?\]|vesper)$/, PRIVATE = /^(10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|\[f[cd]|\[fe80)/;
-const inside = u => LOCAL.test(u.hostname) || PRIVATE.test(u.hostname);
+const near = u => LOCAL.test(u.hostname) || /(^|\.)(localhost|vesper)\.?$|^10\.0\.2\./.test(u.hostname) ? 2 : PRIVATE.test(u.hostname) ? 1 : 0, inside = u => near(u) > 0;      // 2: this machine, 1: a private network
+const direct = u => u.protocol === 'https:' && !u.port && !inside(u);                // what a frame loads by itself
 // Servers in the machine: their pages must not get what this computer has on the same port, so the frame sees a name that does not exist
 const away = u => { u = new URL(u); if (LOCAL.test(u.hostname)) u.hostname = 'localhost.vesper.invalid'; return u.href; }, real = u => { u = new URL(u); if (u.hostname === 'localhost.vesper.invalid') u.hostname = 'localhost'; return u.href; };
 const addressOf = s => {
@@ -20,6 +22,7 @@ let webTmp = 0;
 // -> { status, url, headers: [[name, value]], type, body, file, media, inside }.  how: letters for webd, see there; page: whose cookies must fit, too;
 // onhead(answer) hears of it before the body comes, and onbody(bytes) gets that in pieces
 async function webGet(url, { method = 'GET', headers = [], how = '1', page = '', dir = '', body = null, onhead, onbody, ...more } = {}) {
+  if (!/^[A-Z][A-Z-]{0,19}$/.test(method) || /^(CONNECT|TRACE|TRACK)$/.test(method)) throw new Error('not allowed'); url = new URL(url).href;      // it comes from a page: only one word, nothing after it
   const h = new Map([['user-agent', WEBUA], ['accept-language', navigator.languages.join(',') || 'en'], ['accept', '*/*'], ...headers.map(([k, v]) => [k.toLowerCase(), v])]); let kind = '', data = '';
   if (body !== null) if (typeof body === 'string' && body.length < 15000) { kind = 'b'; data = body; } else { kind = 'f'; data = `/tmp/.web${++webTmp}`; await new Promise((ok, no) => { feed.push({ file: new Blob([body]), path: data, quiet: true, done: e => e ? no(new Error(e)) : ok() }); pushFeed(); }); }
   let r; const parts = []; await fs.call('web', method, url, webHeads(h), how + (page && ' ' + page), dir, kind, data, { ...more, onpart: d => { if (!r) { r = webHead(d); if (onhead) onhead(r); } else if (onbody) onbody(d.slice()); else parts.push(d); } });
@@ -27,9 +30,12 @@ async function webGet(url, { method = 'GET', headers = [], how = '1', page = '',
 }
 const webHeads = h => [...h].filter(x => /^[\w-]+$/.test(x[0])).map(x => `${x[0]}: ${String(x[1]).replace(/[\r\n\0]+/g, ' ')}`).join('\n');
 const webHead = d => {
-  const [first, ...l] = dec.decode(d).trimEnd().split(/\r?\n/), r = { status: parseInt(first), url: first.slice(first.indexOf(' ') + 1), headers: l.map(x => [x.slice(0, x.indexOf(':')).trim().toLowerCase(), x.slice(x.indexOf(':') + 1).trim()]).filter(x => x[0]) };
+  const [first, ...l] = dec.decode(d).trimEnd().split(/\r?\n/), r = { status: parseInt(first), url: first.slice(first.indexOf(' ') + 1), headers: l.map(x => /^([\w-]+):\s*([^]*?)\s*$/.exec(x)).filter(Boolean).map(x => [x[1].toLowerCase(), x[2]]) };
   r.get = k => { const x = r.headers.find(x => x[0] === k); return x ? x[1] : ''; }; r.type = r.get('content-type').toLowerCase(); r.file = r.get('vesper-file'); r.media = !!r.get('vesper-media'); r.inside = !!r.get('vesper-inside'); return r;
 };
+function webSend(id, kind, b) {                                                     // a message to a WebSocket, in pieces: capitals say that more follows
+  for (let i = 0; i === 0 || i < b.length; i += 50000) { const d = cat(enc.encode(`0\0websend\0${id}\0${i + 50000 < b.length ? kind.toUpperCase() : kind}\0`), b.subarray(i, i + 50000), new Uint8Array(1)); if (fs.up) post({ t: 'ctl', ch: 2, b: d }, [d.buffer]); }
+}
 const webText = r => {
   let c = (/charset=["']?([\w-]+)/.exec(r.type) || [])[1]; if (!c) { const m = /<meta[^>]+charset\s*=\s*["']?([\w-]+)/i.exec(new TextDecoder('latin1').decode(r.body.subarray(0, 4096))); c = m && m[1]; }
   try { return new TextDecoder(c || 'utf-8', { fatal: !c }).decode(r.body); } catch { return new TextDecoder(c ? 'utf-8' : 'windows-1252').decode(r.body); }
@@ -37,17 +43,17 @@ const webText = r => {
 
 // ---- what runs in the frame, before anything of the page
 const webShim = function (D) {
-  const P = parent, W = window, doc = document, waiting = new Map(), flows = new Map(), native = W.fetch.bind(W); let n = 0; doc.currentScript.remove();
-  const tell = (m, t) => P.postMessage({ vesper: D.key, ...m }, '*', t || []), abs = u => new URL(u, doc.baseURI).href, def = (o, k, d) => { try { Object.defineProperty(o, k, { configurable: true, ...d }); } catch {} };
+  const P = parent, W = window, doc = document, waiting = new Map(), flows = new Map(), native = W.fetch.bind(W), line = new MessageChannel(), L = line.port1; let n = 0; doc.currentScript.remove();
+  const tell = (m, t) => L.postMessage(m, t || []), abs = u => new URL(u, doc.baseURI).href, def = (o, k, d) => { try { Object.defineProperty(o, k, { configurable: true, ...d }); } catch {} };
   const ask = (m, t) => new Promise((ok, no) => { waiting.set(++n, [ok, no]); tell({ ...m, id: n }, t); });
   const jump = h => { let id = h.slice(1); try { id = decodeURIComponent(id); } catch {} const t = !id || id === 'top' ? doc.documentElement : doc.getElementById(id) || doc.getElementsByName(id)[0]; if (t) t.scrollIntoView(); };
-  W.addEventListener('message', e => {
-    const m = e.data; if (e.source !== P || !m || m.vesper !== D.key) return; e.stopImmediatePropagation();
-    if (m.id) {
+  // The line belongs to this document: whatever comes into the frame after it does not get it
+  L.onmessage = e => {
+    const m = e.data; if (m.ping) tell({ alive: true }); else if (m.id) {
       const w = waiting.get(m.id), c = flows.get(m.id); waiting.delete(m.id); if (w && m.err) w[1](new TypeError(m.err)); else if (w) { m.flow = new ReadableStream({ start: c => { flows.set(m.id, c); }, cancel: () => { flows.delete(m.id); tell({ stop: m.id }); } }); w[0](m); }
       else if (c && m.part) c.enqueue(new Uint8Array(m.part)); else if (c) { flows.delete(m.id); if (m.err) c.error(new TypeError(m.err)); else c.close(); }
-    } else if (m.hash !== undefined) jump(m.hash); else if (m.y) scrollTo(0, m.y);
-  }, true);
+    } else if (m.hash !== undefined) jump(m.hash);
+  }; P.postMessage({ vesper: D.key }, '*', [line.port2]);
   const go = (u, more) => { const x = abs(u); if (/^javascript:/i.test(x)) return; tell({ go: x, ...more }); };
   const here = new URL(D.url), place = W.__place = { toString: () => here.href, assign: u => go(u), replace: u => go(u, { replace: true }), reload: () => go(D.url, { replace: true }), get href() { return here.href; }, set href(u) { go(u); }, get hash() { return here.hash; }, set hash(h) { here.hash = h; jump(here.hash || '#'); tell({ url: here.href }); } };
   for (const k of ['pathname', 'search', 'hostname', 'host', 'origin', 'protocol', 'port']) def(place, k, { get: () => here[k] });
@@ -65,6 +71,7 @@ const webShim = function (D) {
     else tell({ go: to, tab, post: String(plain), type: 'application/x-www-form-urlencoded' });
   };
   W.addEventListener('submit', e => { if (e.defaultPrevented) return; e.preventDefault(); submit(e.target, e.submitter); });
+  W.addEventListener('submit', e => { const f = e.target, b = e.submitter; setTimeout(() => { if (!e.defaultPrevented) submit(f, b); }); }, true);        // the page kept it from us
   HTMLFormElement.prototype.submit = function () { submit(this); };
   W.open = u => { if (u) go(u, { tab: true }); return null; };
   for (const k of ['pushState', 'replaceState']) { const o = history[k].bind(history); history[k] = (s, t, u) => { try { o(s, ''); } catch {} if (u !== undefined && u !== null) { here.href = abs(u); tell({ url: here.href, push: k === 'pushState' }); } }; }
@@ -104,17 +111,74 @@ const webShim = function (D) {
     }
   };
   ['UNSENT', 'OPENED', 'HEADERS_RECEIVED', 'LOADING', 'DONE'].forEach((k, i) => { W.XMLHttpRequest[k] = W.XMLHttpRequest.prototype[k] = i; });
+  // connections that stay: to the page's own site through the machine, which has its cookies
+  const say = (o, e) => { o.dispatchEvent(e); const f = o['on' + e.type]; if (typeof f === 'function') f.call(o, e); }, Sock = W.WebSocket, Events = W.EventSource;
+  W.WebSocket = class WebSocket extends EventTarget {
+    constructor(u, p = []) {
+      let x; try { x = new URL(u, doc.baseURI); if (/^http/.test(x.protocol)) x.protocol = x.protocol.replace('http', 'ws'); } catch {} if (!x || !/^wss?:$/.test(x.protocol)) throw new DOMException(`The URL '${u}' is invalid.`, 'SyntaxError');
+      if (x.protocol === 'wss:' && !x.port && x.host !== here.host) return new Sock(x.href, p);
+      super(); Object.assign(this, { url: x.href, readyState: 0, protocol: '', extensions: '', binaryType: 'blob', bufferedAmount: 0, onopen: null, onmessage: null, onerror: null, onclose: null, _n: n + 1, _last: Promise.resolve() });
+      ask({ sock: x.href, protocols: [].concat(p).map(String) }).then(m => this._run(m)).catch(() => this._over(1006, '', true));
+    }
+    async _run(m) {
+      this.protocol = m.protocol; this.readyState = 1; say(this, new Event('open')); let got = [];
+      for (const r = m.flow.getReader(); ;) {
+        const { value: v, done } = await r.read(); if (done) return this._over(1006, ''); if (v[0] === 99) { if (this.readyState < 2) this._put('c', v.slice(1)); setTimeout(() => tell({ stop: this._n }), 1000); return this._over(v.length > 2 ? v[1] << 8 | v[2] : 1005, new TextDecoder().decode(v.subarray(3))); }
+        got.push(v.subarray(1)); if (v[0] < 97) continue; const b = new Blob(got), t = v[0] === 116; got = []; say(this, new MessageEvent('message', { origin: new URL(this.url).origin, data: t ? await b.text() : this.binaryType === 'arraybuffer' ? await b.arrayBuffer() : b }));
+      }
+    }
+    _put(kind, b) { this._last = this._last.then(async () => { b = b instanceof Blob ? await b.arrayBuffer() : b.slice(0); if (ArrayBuffer.isView(b)) b = b.buffer; tell({ to: this._n, kind, data: b }, [b]); }); }
+    _over(code, reason, bad) { if (this.readyState === 3) return; this.readyState = 3; if (bad) say(this, new Event('error')); say(this, new CloseEvent('close', { code, reason, wasClean: code !== 1006 })); }
+    send(d) { if (!this.readyState) throw new DOMException('Still in CONNECTING state.', 'InvalidStateError'); if (this.readyState > 1) return; if (d instanceof Blob || d instanceof ArrayBuffer) this._put('b', d); else if (ArrayBuffer.isView(d)) this._put('b', d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength)); else this._put('t', new TextEncoder().encode(String(d))); }
+    close(code, why = '') { if (this.readyState > 1) return; if (!this.readyState) { tell({ stop: this._n }); this._over(1006, '', true); return; } this.readyState = 2; this._put('c', code ? new Uint8Array([code >> 8, code & 255, ...new TextEncoder().encode(why)]) : new Uint8Array(0)); setTimeout(() => { if (this.readyState < 3) { tell({ stop: this._n }); this._over(1006, ''); } }, 3000); }
+  };
+  W.EventSource = class EventSource extends EventTarget {
+    constructor(u, o) { const x = abs(u); if (new URL(x).origin !== D.origin) return new Events(x, o); super(); Object.assign(this, { url: x, readyState: 0, withCredentials: false, onopen: null, onmessage: null, onerror: null, _stop: new AbortController() }); this._go(); }
+    close() { this.readyState = 2; this._stop.abort(); }
+    async _go() {
+      for (let pause = 3000, last = ''; this.readyState < 2; await new Promise(r => setTimeout(r, pause))) {
+        try {
+          const r = await W.fetch(this.url, { headers: { accept: 'text/event-stream', ...(last ? { 'last-event-id': last } : {}) }, signal: this._stop.signal }); if (r.status !== 200 || !/event-stream/.test(r.headers.get('content-type'))) { this.readyState = 2; say(this, new Event('error')); return; }
+          this.readyState = 1; say(this, new Event('open')); let s = '', data = [], type = ''; const d = new TextDecoder();
+          for (const rd = r.body.getReader(); ;) {
+            const { value, done } = await rd.read(); if (done) break; s += d.decode(value, { stream: true }); const l = s.split(/\r\n|\n|\r(?!$)/); s = l.pop();
+            for (const x of l) if (!x) { if (data.length) say(this, new MessageEvent(type || 'message', { data: data.join('\n'), lastEventId: last, origin: D.origin })); data = []; type = ''; } else { const m = /^([^:]*):? ?([^]*)$/.exec(x); if (m[1] === 'data') data.push(m[2]); else if (m[1] === 'event') type = m[2]; else if (m[1] === 'id') last = m[2]; else if (m[1] === 'retry' && +m[2]) pause = +m[2]; }
+          }
+        } catch {} if (this.readyState < 2) { this.readyState = 0; say(this, new Event('error')); }
+      }
+    }
+  }; ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED'].forEach((k, i) => { W.WebSocket[k] = W.WebSocket.prototype[k] = i; if (i !== 2) W.EventSource[k] = W.EventSource.prototype[k] = Math.min(i, 2); });
+  navigator.sendBeacon = (u, body) => { W.fetch(u, { method: 'POST', body, mode: 'no-cors' }).catch(() => {}); return true; };
+  // What only pages with a site have.  A page that looks before it uses it finds nothing; the rest gets what it can do without a site
+  try { delete Navigator.prototype.serviceWorker; } catch {} for (const k of ['caches', 'SharedWorker', 'cookieStore']) try { delete W[k]; } catch {}
+  const no = () => { const r = Object.assign(new EventTarget(), { readyState: 'pending', result: undefined, error: null, source: null, transaction: null, onsuccess: null, onerror: null, onupgradeneeded: null, onblocked: null }); setTimeout(() => { r.readyState = 'done'; r.error = new DOMException('This window stores no databases.', 'InvalidStateError'); say(r, new Event('error', { bubbles: true, cancelable: true })); }); return r; };
+  def(W, 'indexedDB', { value: { open: no, deleteDatabase: no, databases: async () => [], cmp: (a, b) => a < b ? -1 : +(a > b) } }); def(doc, 'domain', { get: () => here.hostname, set() {} });
+  try { new BroadcastChannel('vesper').close(); } catch { W.BroadcastChannel = class BroadcastChannel extends EventTarget { constructor(k) { super(); this.name = String(k); } postMessage() {} close() {} }; }
+  const turns = new Map(); def(navigator, 'locks', { value: { query: async () => ({ held: [], pending: [] }), request(k, o, f) { f ||= o; const r = (turns.get(k) || Promise.resolve()).then(() => f({ name: k, mode: o.mode || 'exclusive' })); turns.set(k, r.catch(() => {})); return r; } } });
+  const post = W.postMessage.bind(W), from = Object.getOwnPropertyDescriptor(MessageEvent.prototype, 'origin'); W.postMessage = (m, o, t) => o && typeof o === 'object' && !Array.isArray(o) ? post(m, { ...o, targetOrigin: '*' }) : post(m, '*', t || []); def(MessageEvent.prototype, 'origin', { get() { const o = from.get.call(this); return this.source === W && o === 'null' ? D.origin : o; } });
+  // a worker of the page's site: it starts at once, waits for its script, and gets what was said to it until then
+  const workerShim = function (at) {
+    const S = self, early = [], load = S.importScripts.bind(S), get = S.fetch.bind(S), abs = u => new URL(u, at).href; S.__place = new URL(at); S.__vesper = { import: (base, name) => import(new URL(name, base).href), meta: url => ({ url }) }; S.importScripts = (...l) => load(...l.map(abs)); S.fetch = (i, o) => get(typeof i === 'string' || i instanceof URL ? abs(i) : i, o);
+    const wait = async e => { e.stopImmediatePropagation(); if (!e.data || !e.data.vesperScript) { early.push(e); return; } S.removeEventListener('message', wait); if (e.data.module) await import(e.data.vesperScript); else load(e.data.vesperScript); for (const m of early) S.dispatchEvent(new MessageEvent('message', { data: m.data, ports: [...m.ports] })); }; S.addEventListener('message', wait);
+  };
+  if (W.Worker) W.Worker = class Worker extends W.Worker {
+    constructor(u, o = {}) {
+      const x = abs(u); if (!/^http/.test(x)) { super(x, o); return; } if (new URL(x).origin !== D.origin) throw new DOMException(`Script at '${x}' cannot be accessed from origin '${D.origin}'.`, 'SecurityError');
+      super(blob(`(${workerShim})(${quote(x)})`, 'text/javascript'), { name: o.name || '' }); const module = o.type === 'module';
+      (module ? mods.ready(mods.source(x)) : text(x).then(r => blob(placed(r.text, quote(x)), 'text/javascript'))).then(vesperScript => super.postMessage({ vesperScript, module }), () => failed(this));
+    }
+  };
   // what could not be loaded from here: through the machine.  The page hears of an error only if that fails, too
-  const css = (text, u) => text.replace(/url\(\s*(["']?)(?!data:|#)([^"')]+)\1\s*\)/g, (_, q, x) => `url("${new URL(x, u)}")`).replace(/@import\s+(["'])([^"']+)\1/g, (_, q, x) => `@import "${new URL(x, u)}"`), blob = (b, type) => URL.createObjectURL(new Blob([b], { type })), failed = t => { t.dispatchEvent(new Event('error')); };
+  const quote = JSON.stringify, { placed } = scriptParts(), blob = (b, type) => URL.createObjectURL(new Blob([b], { type })), failed = t => { t.dispatchEvent(new Event('error')); };
   W.addEventListener('error', async e => {
     let t = e.target, tag = t && t.tagName; if (!e.isTrusted) return;
     if (tag === 'SOURCE' && /^(VIDEO|AUDIO)$/.test((t.parentNode || t).tagName)) { t = t.parentNode; if (t.vesperTried) return; e.stopImmediatePropagation(); clearTimeout(t.vesperLate); t.vesperLate = setTimeout(() => { if (t.networkState === 3) film(t, [...t.querySelectorAll('source')].filter(s => !s.type || t.canPlayType(s.type)).map(s => s.src)); }, 50); return; }
     if (!/^(IMG|SCRIPT|LINK|INPUT|VIDEO|AUDIO)$/.test(tag || '') || tag === 'LINK' && !/stylesheet/i.test(t.rel)) return; const u = tag === 'LINK' ? t.href : t.currentSrc || t.src; if (!/^http/.test(u || '') || t.vesperTried === u) return; t.vesperTried = u; e.stopImmediatePropagation();
     if (/^(VIDEO|AUDIO)$/.test(tag)) { film(t, [u]); return; }
     try {
-      const a = await load(u), type = (a.headers.get('content-type') || '').split(';')[0]; if (!a.ok) throw new TypeError();
-      if (tag === 'SCRIPT') { const s = doc.createElement('script'); s.src = blob(await a.arrayBuffer(), 'text/javascript'); if (t.integrity) s.integrity = t.integrity; s.onload = () => t.dispatchEvent(new Event('load')); s.onerror = () => failed(t); t.after(s); }
-      else if (tag === 'LINK') { t.vesperTried = t.href = blob(css(await a.text(), u), 'text/css'); }
+      const a = answer(await ask({ load: u, css: tag === 'LINK' })), type = (a.headers.get('content-type') || '').split(';')[0]; if (!a.ok) throw new TypeError();
+      if (tag === 'SCRIPT') { const s = doc.createElement('script'); s.src = blob(t.integrity ? await a.arrayBuffer() : placed(await a.text(), quote(u)), 'text/javascript'); s.dataset.vesperSrc = u; if (t.integrity) s.integrity = t.integrity; s.onload = () => t.dispatchEvent(new Event('load')); s.onerror = () => failed(t); t.after(s); }
+      else if (tag === 'LINK') { t.vesperTried = t.href = blob(await a.arrayBuffer(), 'text/css'); }
       else { const at = blob(await a.arrayBuffer(), type); t.removeAttribute('srcset'); if (t.parentNode && t.parentNode.tagName === 'PICTURE') for (const s of t.parentNode.querySelectorAll('source')) s.remove(); t.src = at; }
     } catch { failed(t); }
   }, true);
@@ -131,7 +195,7 @@ const webShim = function (D) {
       (async () => { for (; ;) { const { value, done } = await rd.read(); if (done) break; got.push([n, value]); n += value.length; now(); } })().catch(() => {}).finally(() => { end = true; now(); });
       const upTo = async b => { while (n < b && !end) await new Promise(f => more.push(f)); if (n < b) throw new Error('it ended early'); }; file = { size: given, whole: async () => { await upTo(given); return got.map(x => x[1]); }, read: async (a, b) => { await upTo(b); const o = new Uint8Array(b - a); let lo = 0, hi = got.length - 1; while (lo < hi) { const m = lo + hi + 1 >> 1; if (got[m][0] <= a) lo = m; else hi = m - 1; } for (; lo < got.length && got[lo][0] < b; lo++) { const [p, x] = got[lo], s = Math.max(0, a - p); o.set(x.subarray(s, Math.min(x.length, b - p)), Math.max(0, p - a)); } return o; } };
     }
-    if (file) try { await feedMedia(el, file); return; } catch {}
+    if (file) try { await feedMedia(el, file); return; } catch (e) { console.debug('Not in pieces: ' + e.message); }
     const all = file && file.whole ? await file.whole() : [await (r || await load(u)).arrayBuffer()]; await new Promise((ok, no) => { el.addEventListener('loadedmetadata', ok, { once: true }); el.addEventListener('error', () => no(new Error('unknown format')), { once: true }); el.src = URL.createObjectURL(new Blob(all, { type })); });
   };
   // ---- modules: "vesper-module" is what webPage() makes of them, and here of those that scripts make.  They run in their order when the page is
@@ -143,6 +207,7 @@ const webShim = function (D) {
   const mods = webModules(text); W.__vesper = { import: mods.import, meta: mods.meta }; const MOD = 'vesper-module', known = new Map(), type = Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype, 'type');
   def(HTMLScriptElement.prototype, 'type', { get() { const t = type.get.call(this); return t === MOD ? 'module' : t; }, set(v) { type.set.call(this, /^module$/i.test(v) ? MOD : v); } });
   HTMLScriptElement.prototype.setAttribute = function (k, v) { return Element.prototype.setAttribute.call(this, k, /^type$/i.test(k) && /^module$/i.test(v) ? MOD : v); };
+  const src = Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype, 'src'); def(HTMLScriptElement.prototype, 'src', { get() { return this.dataset.vesperSrc || src.get.call(this); }, set(v) { delete this.dataset.vesperSrc; src.set.call(this, v); } });
   const begin = e => { let p = known.get(e); if (!p) { const src = e.getAttribute('src'); known.set(e, p = mods.ready(src !== null ? mods.source(abs(src)) : mods.inline(e.textContent, doc.baseURI))); p.catch(() => {}); } return p; };
   const run = async e => { if (e.vesperRan) return; e.vesperRan = true; let at; try { at = await begin(e); } catch (x) { console.error(x); failed(e); return; } try { await import(at); } catch (x) { reportError(x); } if (e.hasAttribute('src')) e.dispatchEvent(new Event('load')); };
   let here_ = false, wait = D.modules, loaded = false; const state = Object.getOwnPropertyDescriptor(Document.prototype, 'readyState'), PARTS = `script[type=${MOD}],link[rel=vesper-preload][href]`; if (wait) def(doc, 'readyState', { get: () => wait ? here_ ? 'interactive' : 'loading' : state.get.call(doc) });
@@ -168,35 +233,50 @@ const webPage = (text, D, scripts) => {
     .replace(/<(script|link|img)\b[^>]*>/gi, t => /\bintegrity\s*=|type\s*=\s*["']?module|preload/i.test(t) ? t : t.replace(/\scrossorigin(\s*=\s*("[^"]*"|'[^']*'|[^\s>]+))?/i, ''))
     .replace(/(<script\b[^>]*>)([^]*?)(?=<\/script)/gi, (_, tag, code) => /(?<![\w-])type\s*=\s*["']?module\b/i.test(tag) ? (D.modules = D.scripts, tag.replace(/(?<![\w-])type\s*=\s*["']?module["']?/i, 'type="vesper-module"') + code) : tag + (data.test(tag) || /\bsrc\s*=/i.test(tag) ? code : placed(code, 'document.baseURI')))
     .replace(/(<link\b[^>]*\brel\s*=\s*["']?)modulepreload\b/gi, '$1vesper-preload');
-  const head = `<base href="${html(base)}"><script nonce="${D.key}">{const mediaParts=${mediaParts},feedMedia=${feedMedia},scriptParts=${scriptParts},webModules=${webModules};(${webShim})(${JSON.stringify(D).replace(/</g, '\\u003c')})}</script>` + (scripts ? '' : `<meta http-equiv="Content-Security-Policy" content="script-src 'nonce-${D.key}'">`);
-  const at = /<head\b[^>]*>/i.exec(text) || /<html\b[^>]*>/i.exec(text) || /^\s*<!doctype[^>]*>/i.exec(text), i = at ? at.index + at[0].length : 0; return text.slice(0, i) + head + text.slice(i);
+  // Before everything of the page, whose own beginning may be meant to deceive.  Only https of the usual port is loaded by the frame itself: nothing of this computer, its network, the relay
+  const policy = `default-src https://* data: blob: 'unsafe-inline' 'unsafe-eval'; connect-src https://* wss://* data: blob:; form-action 'none'; webrtc 'block'${scripts ? '' : `; script-src 'nonce-${D.key}'`}`, kind = /<!doctype[^>]*>/i.exec(text.slice(0, 4000));
+  return (kind ? kind[0] : '') + `<meta http-equiv="Content-Security-Policy" content="${policy}"><base href="${html(base)}"><script nonce="${D.key}">{const mediaParts=${mediaParts},feedMedia=${feedMedia},scriptParts=${scriptParts},webModules=${webModules};(${webShim})(${JSON.stringify(D).replace(/</g, '\\u003c')})}</script>` + text;
 };
 const webRefresh = text => { const m = /<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/i.exec(text), c = m && /content\s*=\s*("([^"]*)"|'([^']*)')/i.exec(m[0]), x = c && /^\s*([\d.]+)\s*[;,]\s*(?:url\s*=\s*)?['"]?([^'"]+)/i.exec(c[2] || c[3] || ''); return x ? [+x[1], x[2].replace(/&amp;/g, '&').trim()] : null; };
-// A page of a server in the machine: the frame could not load its parts, so they go along
-async function webWhole(text, url) {
-  const doc = new DOMParser().parseFromString(text, 'text/html'), o = new URL(url).origin, part = async (e, k) => {
-    try { const u = new URL(e.getAttribute(k), url); if (u.origin !== o) return; const r = await webGet(u.href); if (r.status >= 400) return;
-      if (e.tagName === 'LINK') e.replaceWith(Object.assign(doc.createElement('style'), { textContent: webText(r) })); else if (e.tagName === 'SCRIPT') { e.removeAttribute('src'); e.textContent = webText(r).replace(/<\/script/gi, '<\\/script'); } else { e.removeAttribute('srcset'); e.setAttribute(k, `data:${r.type};base64,${base64(r.body)}`); } } catch {}
-  };
-  await Promise.all([...[...doc.querySelectorAll('img[src]')].map(e => part(e, 'src')), ...[...doc.querySelectorAll('script[src]:not([type=module])')].map(e => part(e, 'src')), ...[...doc.querySelectorAll('link[rel=stylesheet]')].map(e => part(e, 'href'))]);
-  return (doc.doctype ? '<!DOCTYPE html>' : '') + doc.documentElement.outerHTML;
+// The text of a style, with its addresses written out.  load(url) -> { type, body, url }: what the frame does not load by itself goes along
+async function webCss(text, at, load, depth = 0) {
+  const RE = /(@import\s+)?url\(\s*(["']?)([^"')]+)\2\s*\)|(@import\s+)(["'])([^"']+)\5/gi, full = x => { try { return /^(data|blob):|^#/i.test(x.trim()) ? null : new URL(x.trim(), at); } catch { return null; } }, got = new Map();
+  await Promise.all([...text.matchAll(RE)].map(m => [full(m[3] || m[6]), m[1] || m[4]]).filter(([u]) => u && /^http/.test(u.protocol) && !direct(u)).map(async ([u, style]) => {
+    const k = u.href; if (got.has(k) || got.size > 80) return; got.set(k, k); try { const r = await load(k); if (style || /^text\/css/.test(r.type)) { if (depth < 4) got.set(k, 'data:text/css;charset=utf-8;base64,' + base64(enc.encode(await webCss(webText(r), r.url, load, depth + 1)))); } else if (r.body.length < 3e6) got.set(k, `data:${/^[\w/+.-]+/.exec(r.type) || ''};base64,${base64(r.body)}${u.hash}`); } catch {}
+  }));
+  return text.replace(RE, (all, i1, q, x, i2, q2, y) => { const u = full(x || y); return u ? `${i1 || i2 || ''}url("${got.get(u.href) || u.href}")` : all; });
+}
+// A page whose scripts and styles the frame does not load by itself: they go along, so that they come in their order
+async function webWhole(text, at, load) {
+  const doc = new DOMParser().parseFromString(text, 'text/html'), { placed } = scriptParts(), l = [], own = doc.querySelector('base[href]'); let base = at; if (own) try { base = new URL(own.getAttribute('href'), at).href; } catch {}
+  const late = p => Promise.race([p, wait(12000)]).catch(() => {}), as = (type, t) => `data:text/${type};charset=utf-8;base64,${base64(enc.encode(t))}`, of = (e, k) => { try { const u = new URL(e.getAttribute(k), base); return /^http/.test(u.protocol) && !direct(u) ? u.href : ''; } catch { return ''; } };
+  for (const e of doc.querySelectorAll('script[src]:not([nomodule], [integrity])')) { const u = of(e, 'src'); if (u && /^$|javascript|ecmascript/i.test(e.type)) l.push(late(load(u).then(r => { e.dataset.vesperSrc = away(u); e.setAttribute('src', as('javascript', placed(webText(r), JSON.stringify(away(r.url))))); }))); }
+  for (const e of doc.querySelectorAll('link[rel~=stylesheet i][href]:not([integrity])')) { const u = of(e, 'href'); if (u) l.push(late(load(u).then(async r => { e.setAttribute('href', as('css', await webCss(webText(r), r.url, load))); }))); }
+  for (const e of doc.querySelectorAll('style')) if (/url\(|@import/i.test(e.textContent)) l.push(late(webCss(e.textContent, base, load).then(t => { e.textContent = t; }))); for (const e of doc.querySelectorAll('[style*="url("]')) l.push(late(webCss(e.getAttribute('style'), base, load).then(t => e.setAttribute('style', t))));
+  await Promise.all(l); return (doc.doctype ? new XMLSerializer().serializeToString(doc.doctype) : '') + doc.documentElement.outerHTML;
 }
 
 // ---- the window
 const webStores = new Map(), webWins = new Set(); let webMarks;
 try { webMarks = JSON.parse(localStorage.getItem('vesper-marks')); } catch {} webMarks ||= [['Wikipedia', 'https://www.wikipedia.org/'], ['DuckDuckGo', 'https://html.duckduckgo.com/html/'], ['Hacker News', 'https://news.ycombinator.com/'], ['OpenStreetMap wiki', 'https://wiki.openstreetmap.org/']];
 class WebTab {
-  constructor(win) { this.win = win; this.asked = new Map(); this.hist = []; this.h = -1; this.title = 'New tab'; this.view = el('div', { class: 'webview' }); this.tab = el('div', { class: 'webtab', role: 'tab', onclick: () => win.show(this), onauxclick: e => { if (e.button === 1) win.drop(this); } }, this.name = el('span', {}, this.title), el('button', { class: 'fb', title: 'Close tab', 'aria-label': 'Close tab', html: icon('x'), onclick: e => { e.stopPropagation(); win.drop(this); } })); this.start(); }
+  constructor(win) { this.win = win; this.page = this.next = null; this.hist = []; this.h = -1; this.title = 'New tab'; this.view = el('div', { class: 'webview' }); this.tab = el('div', { class: 'webtab', role: 'tab', onclick: () => win.show(this), onauxclick: e => { if (e.button === 1) win.drop(this); } }, this.name = el('span', {}, this.title), el('button', { class: 'fb', title: 'Close tab', 'aria-label': 'Close tab', html: icon('x'), onclick: e => { e.stopPropagation(); win.drop(this); } })); this.start(); }
   get url() { return this.hist[this.h] ? this.hist[this.h].url : ''; }
   setTitle(t) { this.title = t || (this.url && new URL(this.url).host) || 'New tab'; this.name.textContent = this.title; if (this.hist[this.h]) this.hist[this.h].title = this.title; this.win.tell(); }
   busy(on, what = '') { this.loading = on; this.what = what; this.tab.classList.toggle('busy', on); this.win.tell(); }
-  stop() { if (this.id) this.end(this.id); this.id = null; this.run = null; clearTimeout(this.timer); this.busy(false); }
+  stop() { if (this.id) this.end(this.id); this.id = null; this.forget(this.next); this.next = null; this.run = null; clearTimeout(this.timer); this.busy(false); }
   end(id) { fs.send('0', 'webstop', id); }
-  leave() { for (const id of this.asked.values()) if (id) this.end(id); this.asked = new Map(); }           // the page is gone, and what it asked for with it
-  frame(text, url, y, scripts = cfg.webjs) {
-    this.leave(); const o = new URL(url).origin, s = webStores.get(o) || webStores.set(o, { localStorage: {}, sessionStorage: {} }).get(o); this.origin = o; this.key = crypto.getRandomValues(new Uint32Array(4)).join('');
-    const D = { key: this.key, url: away(url), origin: new URL(away(url)).origin, cookies: this.cookies || '', local: s.localStorage, session: s.sessionStorage, y: y || 0 };
-    const f = el('iframe', { title: 'Page', sandbox: 'allow-scripts allow-forms', allow: 'fullscreen; autoplay; picture-in-picture', referrerPolicy: 'no-referrer' }), at = URL.createObjectURL(new Blob([webPage(text, D, scripts)], { type: 'text/html;charset=utf-8' })); f.src = at; f.addEventListener('load', () => { setTimeout(() => URL.revokeObjectURL(at), 1000); if (this.f === f) this.busy(false, this.what); }); this.f = f; this.view.replaceChildren(f);
+  forget(P) { if (P) { for (const id of P.asked.values()) if (id) this.end(id); P.asked.clear(); } }
+  leave() { const P = this.page; this.page = null; this.forget(P); if (P && P.port) P.port.close(); }          // the page is gone, and what it asked for with it
+  // P: what holds for this page as long as it is there, whatever the tab does next: { url, origin, inner: does it come from this machine or a private network?, entry, asked }
+  static page(url, inner, entry) { return { url, origin: new URL(url).origin, inner, entry, asked: new Map(), key: crypto.getRandomValues(new Uint32Array(4)).join('') }; }
+  frame(text, P, y, scripts = cfg.webjs) {
+    this.leave(); this.page = P; this.next = null; const s = webStores.get(P.origin) || webStores.set(P.origin, { localStorage: {}, sessionStorage: {} }).get(P.origin), D = { key: P.key, url: away(P.url), origin: new URL(away(P.url)).origin, cookies: this.cookies || '', local: s.localStorage, session: s.sessionStorage, y: y || 0 };
+    const f = el('iframe', { title: 'Page', sandbox: 'allow-scripts allow-forms', allow: 'fullscreen; autoplay; picture-in-picture', referrerPolicy: 'no-referrer' }), at = URL.createObjectURL(new Blob([webPage(text, D, scripts)], { type: 'text/html;charset=utf-8' })); let n = 0; f.src = at;
+    f.addEventListener('load', () => {
+      setTimeout(() => URL.revokeObjectURL(at), 1000); if (this.f !== f) return; this.busy(false, this.what); if (++n < 2 || this.page !== P || !P.port) return;
+      P.alive = false; P.port.postMessage({ ping: 1 }); setTimeout(() => { if (this.page !== P || P.alive) return; this.leave(); this.win.typed(this, ''); this.busy(false, 'The page went on by itself, past the machine. What is here now comes from your own browser, and Vesper does not know its address.'); }, 1200);
+    }); this.f = f; this.view.replaceChildren(f);
   }
   message(title, text, buttons = []) { this.leave(); this.f = null; this.view.replaceChildren(el('div', { class: 'webmsg' }, el('h2', {}, title), [].concat(text).map(t => el('p', {}, t)), el('div', { class: 'btns' }, buttons.map(([n, f], i) => el('button', { class: 'btn' + (i ? '' : ' main'), onclick: f }, n))))); }
   start() {
@@ -204,27 +284,27 @@ class WebTab {
     this.view.replaceChildren(el('div', { class: 'webstart' }, cfg.wisp || cfg.relay ? null : el('p', { class: 'relay' }, 'Without a relay, only sites that let every page read them can be reached. ', el('button', { class: 'btn', onclick: () => openSettings('net') }, 'Set up a relay')), el('h3', {}, 'Bookmarks'), el('div', { class: 'webtiles' }, webMarks.map(([n, u]) => t(n, u))), ports));
     fs.sh("ss -Hltn | awk '{print $4}' | grep -o '[0-9]*$' | sort -nu").then(l => { l = l.trim().split('\n').filter(p => p && p !== '0'); if (l.length) ports.before(el('h3', {}, 'Servers in this machine')); ports.append(...l.map(p => t(`Port ${p}`, `http://localhost:${p}/`))); }).catch(() => {});
   }
-  async go(where, { old, post, type, replace, patient, outside } = {}) {
+  async go(where, { old, post, type, replace, patient, outside, by } = {}) {
     const url = addressOf(where), from = this.url; if (!/^https?:/i.test(url)) { toast(['This takes a program of your computer: ', el('a', { href: url, target: '_blank', rel: 'noopener' }, url)]); return; }
-    if (!old && !post && this.f && url.includes('#') && url.split('#')[0] === from.split('#')[0]) { this.hist.splice(++this.h, 1e9, { ...this.hist[this.h - 1], url }); this.f.contentWindow.postMessage({ vesper: this.key, hash: new URL(url).hash }, '*'); this.win.tell(); return; }
-    this.stop(); const run = this.run = {}; this.busy(true, 'Waiting for ' + new URL(url).host); this.win.typed(this, url);
+    if (!old && !post && this.page && this.page.port && this.page.entry === this.hist[this.h] && url.includes('#') && url.split('#')[0] === from.split('#')[0]) { this.hist.splice(++this.h, 1e9, { ...this.hist[this.h - 1], url }); this.page.entry = this.hist[this.h]; this.page.url = url; this.page.port.postMessage({ hash: new URL(url).hash }); this.win.tell(); return; }
+    if (old && this.hist[this.h]) outside ||= this.hist[this.h].outside; this.stop(); const run = this.run = {}; this.busy(true, 'Waiting for ' + new URL(url).host); this.win.typed(this, url);
     if (!old && this.hist[this.h]) this.hist[this.h].text = this.hist[this.h].text && this.hist.length < 30 ? this.hist[this.h].text : null;
     try {
       let r, text; const e = old && this.hist[this.h];
       if (e && e.text) { text = e.text; r = { status: 200, url: e.url, type: 'text/html', get: () => '' }; this.cookies = dec.decode((await fs.call('cookies', url)).data); }
-      else for (const end = Date.now() + (patient ? 9000 : 3000); !r;) try { r = await webGet(url, { method: post !== undefined ? 'POST' : 'GET', body: post ?? null, dir: DOWNLOADS, how: outside ? '1o' : '1', headers: [['accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8'], ['upgrade-insecure-requests', '1'], ...(type ? [['content-type', type]] : []), ...(/^http/.test(from) && new URL(from).origin === new URL(url).origin ? [['referer', from.split('#')[0]], ...(post !== undefined ? [['origin', new URL(from).origin]] : [])] : [])], id: id => { this.id = id; }, onprogress: (n, all, name) => { if (this.run === run) this.busy(true, `${name}: ${mb(n)}${all > 0 ? ' of ' + mb(all) : ''}`); } }); } catch (x) { if (this.run !== run) return; if (!LOCAL.test(new URL(url).hostname) || !/connect/i.test(x.message) || Date.now() > end) throw x; await wait(400); }
+      else for (const end = Date.now() + (patient ? 9000 : 3000); !r;) try { r = await this.fetch(url, { by, post, dir: DOWNLOADS, outside, headers: [['accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8'], ['upgrade-insecure-requests', '1'], ...(type ? [['content-type', type]] : []), ...(by && new URL(by).origin === new URL(url).origin ? [['referer', by.split('#')[0]]] : []), ...(by && post !== undefined ? [['origin', new URL(by).origin]] : [])], id: id => { this.id = id; }, onprogress: (n, all, name) => { if (this.run === run) this.busy(true, `${name}: ${mb(n)}${all > 0 ? ' of ' + mb(all) : ''}`); } }); } catch (x) { if (this.run !== run) return; if (!LOCAL.test(new URL(url).hostname) || !/connect/i.test(x.message) || Date.now() > end) throw x; await wait(400); }
       if (this.run !== run) return; this.id = null;
       if (r.file) { this.busy(false, ''); const f = r.file; toast([`${baseOf(f)} is in Downloads. `, el('button', { class: 'btn', onclick: () => openFiles(dirOf(f)) }, 'Show')]); this.win.typed(this, from); if (!from) this.start(); return; }
-      const at = r.url + (url.includes('#') && !r.url.includes('#') ? '#' + url.split('#')[1] : ''); if (r.status === 502 && r.get('via') === 'Vesper') throw new Error('no relay');
-      if (!old) { if (replace && this.h >= 0) this.h--; this.hist.splice(++this.h, 1e9, { url: at, title: '' }); } else this.hist[this.h].url = at;
-      const entry = this.hist[this.h], t = r.type || 'text/html'; if (!(e && e.text)) entry.inner = r.inside || inside(new URL(at)); this.inner = entry.inner;
+      const at = r.url + (url.includes('#') && !r.url.includes('#') ? '#' + url.split('#')[1] : ''); if (r.status === 502 && r.get('via') === 'Vesper') throw new Error('no relay'); this.leave();
+      if (!old) { if (replace && this.h >= 0) this.h--; this.hist.splice(++this.h, 1e9, { url: at, title: '', outside }); } else this.hist[this.h].url = at;
+      const entry = this.hist[this.h], t = r.type || 'text/html'; if (!(e && e.text)) entry.inner = r.inside || inside(new URL(at)); const P = this.next = WebTab.page(at, !!entry.inner, entry);
       if (!text) this.cookies = dec.decode((await fs.call('cookies', at)).data);
       if (/^(text\/html|application\/xhtml)/.test(t)) {
-        text ||= webText(r); const again = webRefresh(text); if (LOCAL.test(new URL(at).hostname) && !entry.text) { text = await webWhole(text, at); if (this.run !== run) return; }
-        if (r.status < 300 && text.length < 3e6 && !post) entry.text = text; this.frame(text, at, entry.y); if (again && again[0] < 60) this.timer = setTimeout(() => this.go(new URL(again[1], at).href, { replace: true }), again[0] * 1000);
-      } else if (r.media) this.frame(`<title>${html(baseOf(new URL(at).pathname))}</title><body style="margin:0;background:#222;display:grid;place-items:center;min-height:100vh"><${/^audio/.test(t) ? 'audio' : 'video'} controls autoplay style="max-width:100%;max-height:100vh" src="${html(away(at))}"></${/^audio/.test(t) ? 'audio' : 'video'}>`, at);
-      else if (/^image\//.test(t)) this.frame(`<title>${html(baseOf(new URL(at).pathname))}</title><body style="margin:0;background:#222;display:grid;place-items:center;min-height:100vh"><img style="max-width:100%" src="data:${t};base64,${base64(r.body)}">`, at);
-      else this.frame(`<title>${html(baseOf(new URL(at).pathname) || new URL(at).host)}</title><pre style="white-space:pre-wrap;font:13px/1.5 monospace">${html(webText(r))}</pre>`, at);
+        text ||= webText(r); const again = webRefresh(text); if (!direct(new URL(at)) && !entry.text) { entry.source = text; text = await webWhole(text, at, u => this.whole(u, P)); if (this.run !== run) return; }
+        if (r.status < 300 && text.length < 3e6 && !post) entry.text = text; this.frame(text, P, entry.y); if (again && again[0] < 60) this.timer = setTimeout(() => { const u = new URL(again[1], at); if (near(u) <= near(new URL(at))) this.go(u.href, { replace: true, by: at, outside: !P.inner }); }, again[0] * 1000);
+      } else if (r.media) this.frame(`<title>${html(baseOf(new URL(at).pathname))}</title><body style="margin:0;background:#222;display:grid;place-items:center;min-height:100vh"><${/^audio/.test(t) ? 'audio' : 'video'} controls autoplay style="max-width:100%;max-height:100vh" src="${html(away(at))}"></${/^audio/.test(t) ? 'audio' : 'video'}>`, P);
+      else if (/^image\//.test(t)) this.frame(`<title>${html(baseOf(new URL(at).pathname))}</title><body style="margin:0;background:#222;display:grid;place-items:center;min-height:100vh"><img style="max-width:100%" src="data:${t};base64,${base64(r.body)}">`, P);
+      else this.frame(`<title>${html(baseOf(new URL(at).pathname) || new URL(at).host)}</title><pre style="white-space:pre-wrap;font:13px/1.5 monospace">${html(webText(r))}</pre>`, P);
       this.what = r.status >= 400 ? `The site answered with error ${r.status}` : ''; this.setTitle(''); this.win.typed(this, at);
     } catch (x) {
       if (this.run !== run || x.message === 'Stopped') return; this.busy(false, ''); if (!old) this.hist.splice(++this.h, 1e9, { url, title: '' }); this.win.typed(this, url); this.setTitle('');
@@ -238,27 +318,54 @@ class WebTab {
     try { const r = await webGet(u, { how: '1a', dir: DOWNLOADS, headers: [['referer', new URL(u).origin + '/']], onprogress: (n, all, name) => { t.textContent = `${name}: ${mb(n)}${all > 0 ? ' of ' + mb(all) : ''}`; } }); if (!r.file) throw new Error(`The site answered with error ${r.status}`); toast([`${baseOf(r.file)} is in Downloads. `, el('button', { class: 'btn', onclick: () => openFiles(dirOf(r.file)) }, 'Show')]); } catch (e) { toast('Not saved: ' + e.message); } finally { t.remove(); }
   }
   back(n) { if (this.hist[this.h + n]) { this.h += n; this.go(this.url, { old: true }); } }
-  // from the page.  It may say anything, so everything here is only what it could do as a page of its site
-  async heard(m) {
-    const e = this.hist[this.h];
-    if (m.focus) this.win.w.focus(); if (typeof m.title === 'string') this.setTitle(m.title.slice(0, 200)); if (typeof m.y === 'number' && e) e.y = m.y; if (m.done) this.busy(false, this.what); 
-    if (typeof m.url === 'string') { const u = real(m.url); if (new URL(u).origin !== this.origin) return; if (m.push) this.hist.splice(++this.h, 1e9, { url: u, title: this.title }); else e.url = u; this.win.typed(this, u); this.win.tell(); }
-    if (typeof m.go === 'string') { const u = real(m.go), o = { post: m.post, type: m.type && String(m.type), replace: !!m.replace, outside: !this.inner }; if (inside(new URL(u)) && !inside(new URL(this.url))) return; if (m.tab) { if (this.win.tabs.length < 20 && Date.now() - (this.opened || 0) > 500) { this.opened = Date.now(); this.win.add().go(u, o); } } else this.go(u, o); }
-    if (typeof m.cookie === 'string') fs.call('cookie', m.cookie.replace(/\0/g, ''), this.url).catch(() => {});
-    if (m.store === 'localStorage' || m.store === 'sessionStorage') { const s = webStores.get(this.origin)[m.store]; if (m.v === undefined) delete s[m.k]; else if (Object.keys(s).length < 2000 && String(m.v).length < 2e6) s[String(m.k)] = String(m.v); }
-    if (m.stop) { const id = this.asked.get(m.stop); this.asked.delete(m.stop); if (id) this.end(id); }
-    if (m.get || m.load) { const mine = this.asked, f = this.f, say = (a, t) => { if (this.f === f) f.contentWindow.postMessage({ vesper: m.vesper, id: m.id, ...a }, '*', t || []); }; this.request(m, mine, say).then(() => say({}), () => say({ err: 'Failed to fetch' })).finally(() => mine.delete(m.id)); }
+  // A page by itself.  A form that a page sends to another site brings none of the cookies that are there, or any page could act there as this person
+  async fetch(url, { by, post, outside, headers, ...more }) {
+    let method = post !== undefined ? 'POST' : 'GET', body = post ?? null;
+    for (let n = 0; n < 20; n++) {
+      const other = method === 'POST' && by && new URL(by).hostname !== new URL(url).hostname, r = await webGet(url, { ...more, method, body, headers, how: (outside ? 'o' : '') + (other ? 'mp' : '1'), page: other ? by : '' }), to = r.get('location'); if (!other || !/^30[12378]$/.test(r.status) || !to) return r;
+      url = new URL(to, url).href; if (r.status < 304) { method = 'GET'; body = null; headers = headers.filter(x => !/^(content-type|origin)$/i.test(x[0])); }
+    }
+    throw new Error('Too many redirects');
+  }
+  // from the page P.  It may say anything, so everything here is only what it could do as a page of its site
+  async heard(m, P) {
+    const e = P.entry, here = e && this.hist[this.h] === e;                                                                                        // not so when the tab is on its way to another one
+    if (m.alive) P.alive = true; if (m.focus) this.win.w.focus(); if (typeof m.title === 'string' && here) this.setTitle(m.title.slice(0, 200)); if (typeof m.y === 'number' && e) e.y = m.y; if (m.done && here) this.busy(false, this.what);
+    if (typeof m.url === 'string' && here) { const u = real(m.url); if (new URL(u).origin !== P.origin) return; P.url = u; if (m.push) { this.hist.splice(++this.h, 1e9, { url: u, title: this.title, inner: P.inner, outside: !P.inner }); P.entry = this.hist[this.h]; } else e.url = u; this.win.typed(this, u); this.win.tell(); }
+    if (typeof m.go === 'string') {
+      const u = real(m.go), o = { post: typeof m.post === 'string' || m.post instanceof ArrayBuffer ? m.post : undefined, type: m.type && String(m.type), replace: !!m.replace, outside: !P.inner, by: P.url }; if (!/^(https?|mailto|tel):/i.test(u) || near(new URL(u)) > near(new URL(P.url))) return;
+      if (m.tab) { if (this.win.tabs.length < 20 && Date.now() - (this.opened || 0) > 500) { this.opened = Date.now(); this.win.add().go(u, o); } } else this.go(u, o);
+    }
+    if (typeof m.cookie === 'string') fs.call('cookie', m.cookie.replace(/\0/g, ''), P.url).catch(() => {});
+    if (m.store === 'localStorage' || m.store === 'sessionStorage') { const s = webStores.get(P.origin)[m.store]; if (m.v === undefined) delete s[m.k]; else if (Object.keys(s).length < 2000 && String(m.v).length < 2e6) s[String(m.k)] = String(m.v); }
+    if (m.stop) { const id = P.asked.get(m.stop); P.asked.delete(m.stop); if (id) this.end(id); }
+    if (m.to && /^[tbc]$/.test(m.kind) && m.data instanceof ArrayBuffer) { const id = P.asked.get(m.to); if (id) webSend(id, m.kind, new Uint8Array(m.data)); }
+    if (m.get || m.load || m.sock) {
+      const say = (a, t) => { if (this.page === P) P.port.postMessage({ id: m.id, ...a }, t || []); };
+      (m.sock ? this.socket(m, P, say) : m.css ? this.whole(m.load, P).then(async r => { const b = enc.encode(await webCss(webText(r), r.url, u => this.whole(u, P))); say({ status: 200, url: away(r.url), headers: [['content-type', 'text/css']] }); say({ part: b.buffer }, [b.buffer]); }) : this.request(m, P, say)).then(() => say({}), () => say({ err: 'Failed to fetch' })).finally(() => P.asked.delete(m.id));
+    }
+  }
+  // a part of the page P -> { type, body, url }
+  async whole(u, P) {
+    const id = Symbol(), l = []; let r = null; try { await this.request({ id, load: u }, P, a => { if (a.part) l.push(new Uint8Array(a.part)); else r = a; }); } finally { P.asked.delete(id); }
+    if (!r || r.status >= 400) throw new Error('not found'); return { type: r.type, body: cat(...l), url: real(r.url) };
+  }
+  // Of its own site a page gets WebSockets with the cookies.  Others see where they come from (Origin), and decide
+  async socket(m, P, say) {
+    const u = new URL(real(m.sock)), own = new URL(P.url), same = u.host === own.host && u.protocol === own.protocol.replace('http', 'ws'); let r; if (!/^wss?:$/.test(u.protocol) || inside(u) && !same || P.asked.size > 200) throw new Error('not allowed');
+    const l = (Array.isArray(m.protocols) ? m.protocols : []).filter(x => /^[\w.+~|!#$%&'*^`-]+$/.test(x)); await fs.call('websock', u.href, webHeads(new Map([['user-agent', WEBUA], ['origin', P.origin], ...(l.length ? [['sec-websocket-protocol', l.join(', ')]] : [])])), same ? P.inner ? '1' : '1o' : 'o',
+      { id: id => P.asked.set(m.id, id), onpart: d => { if (r) { d = d.slice(); say({ part: d.buffer }, [d.buffer]); } else { r = webHead(d); if (r.status === 101) say({ status: 101, protocol: r.get('sec-websocket-protocol') }); else say({ err: 'refused' }); } } });
   }
   // Every address on the way is looked at as if the page had asked for it itself.  Its own site gets the cookies and is open to it.  Of others it
   // may read what they allow, and show (load) what a page can show; servers in the machine and in private networks are open to nobody else
-  async request(m, mine, say) {
-    const no = () => { throw new Error('not allowed'); }, drop = /^(cookie|host|origin|referer|connection|content-length|user-agent|accept-encoding|sec-.*|proxy-.*)$/i, at = this.url, own = this.origin;
-    let u = new URL(real(m.get || m.load)), method = String(m.method || 'GET').toUpperCase(), body = m.body ?? null, headers = (m.headers || []).filter(x => !drop.test(x[0])), who = own, away_ = false;
+  async request(m, P, say) {
+    const mine = P.asked, no = () => { throw new Error('not allowed'); }, drop = /^(cookie|host|origin|referer|connection|content-length|user-agent|accept-encoding|sec-.*|proxy-.*)$/i, at = P.url, own = P.origin;
+    let u = new URL(real(m.get || m.load)), method = String(m.method || 'GET').toUpperCase(), body = m.body ?? null, headers = (m.headers || []).map(x => [String(x[0]), String(x[1])]).filter(x => !drop.test(x[0])), who = own, away_ = false;
     for (let n = 0; n < 20; n++) {
       const same = !away_ && u.origin === own; if (!/^https?:$/.test(u.protocol) || inside(u) && !same) no();
       if (!same && (!/^(GET|HEAD|POST)$/.test(method) || headers.some(([k, v]) => !/^(accept|accept-language|content-language|content-type|range)$/i.test(k) || /^range$/i.test(k) && !/^bytes=\d+-\d*$/.test(v) || /content-type/i.test(k) && !/^(text\/plain|multipart\/form-data|application\/x-www-form-urlencoded)/i.test(v)))) no();
       let next = null, bad = false, told = false; const stop = () => { bad = true; const id = mine.get(m.id); if (id) this.end(id); };
-      const r = await webGet(u.href, { method, body, how: 'm' + (this.inner ? '' : 'o') + (same && !m.omit ? '1' : ''), headers: [...headers, ['referer', same ? at.split('#')[0] : own + '/'], ...(same && /^(GET|HEAD)$/.test(method) ? [] : [['origin', who]])], id: id => { mine.set(m.id, id); },
+      const r = await webGet(u.href, { method, body, how: 'm' + (P.inner && same ? '' : 'o') + (same && !m.omit ? '1' : ''), headers: [...headers, ['referer', same ? at.split('#')[0] : own + '/'], ...(same && /^(GET|HEAD)$/.test(method) ? [] : [['origin', who]])], id: id => { mine.set(m.id, id); },
         onhead: r => {
           const may = r.get('access-control-allow-origin'); if (m.get && !same && may !== '*' && may !== who) return stop();                 // the site's own word about who may read it
           if (/^30[12378]$/.test(r.status) && r.get('location')) { next = r.get('location'); return; }
@@ -278,7 +385,7 @@ class WebWin {
     const b = (label, ic, f) => el('button', { class: 'fb', type: 'button', title: label, 'aria-label': label, onclick: f, html: icon(ic) });
     this.tabs = []; this.address = el('input', { type: 'text', spellcheck: false, autocomplete: 'off', placeholder: 'Address, or words to search for', 'aria-label': 'Address', onfocus: () => setTimeout(() => this.address.select()) });
     this.strip = el('div', { class: 'webtabs', role: 'tablist' }); this.views = el('div', { class: 'webviews' }); this.stat = el('div', { class: 'fstatus' });
-    this.box = el('div', { class: 'web' }, this.strip, el('form', { class: 'ftools', onsubmit: e => { e.preventDefault(); this.cur.go(this.address.value); this.views.focus(); } }, this.bBack = b('Back', 'left', () => this.cur.back(-1)), this.bFwd = b('Forward', 'right', () => this.cur.back(1)), this.bLoad = b('Reload', 'reload', () => { const t = this.cur; if (t.loading) t.stop(); else if (t.url) { t.hist[t.h].text = null; t.go(t.url, { old: true }); } }), this.address, this.bMark = b('Bookmark', 'star', () => this.mark()), b('New tab', 'plus', () => { this.add(); this.address.focus(); }), b('Menu', 'list', e => { const r = e.currentTarget.getBoundingClientRect(); popup(this.menu(), r.right - 230, r.bottom + 4); })), this.views, this.stat);
+    this.box = el('div', { class: 'web' }, this.strip, el('form', { class: 'ftools', onsubmit: e => { e.preventDefault(); this.cur.go(this.address.value); this.views.focus(); } }, this.bBack = b('Back', 'left', () => this.cur.back(-1)), this.bFwd = b('Forward', 'right', () => this.cur.back(1)), this.bLoad = b('Reload', 'reload', () => { const t = this.cur; if (t.loading) t.stop(); else if (t.url) { t.hist[t.h].text = null; t.go(t.url, { old: true }); } }), this.address, this.bMark = b('Bookmark', 'star', () => this.mark()), this.bNew = b('New tab', 'plus', () => { this.add(); this.address.focus(); }), b('Menu', 'list', e => { const r = e.currentTarget.getBoundingClientRect(); popup(this.menu(), r.right - 230, r.bottom + 4); })), this.views, this.stat);
     this.w = new Win({ title: 'Web', icon: tile('globe', 'sea'), w: 940, h: 620, min: [320, 220], content: this.box, ondestroy: () => { webWins.delete(this); for (const t of this.tabs) t.stop(); } }); webWins.add(this); this.add();
   }
   add() { const t = new WebTab(this); this.tabs.push(t); this.strip.append(t.tab); this.views.append(t.view); this.show(t); return t; }
@@ -289,13 +396,14 @@ class WebWin {
   mark() { const t = this.cur, i = webMarks.findIndex(m => m[1] === t.url); if (!t.url) return; if (i < 0) webMarks.push([t.title, t.url]); else webMarks.splice(i, 1); try { localStorage.setItem('vesper-marks', JSON.stringify(webMarks)); } catch {} this.tell(); }
   menu() {
     const t = this.cur, u = t.url, off = !u;
-    return [{ label: 'New window', icon: 'window', run: () => new WebWin().address.focus() }, '-', { label: 'Open in Chromium', icon: 'globe', off, run: () => openChromium(u) }, { label: 'Open in your own browser', off: off || inside(new URL(u)), run: () => window.open(u, '_blank', 'noopener') }, '-',
-      { label: 'Run scripts of pages', check: cfg.webjs, run: () => { cfg.webjs = !cfg.webjs; saveCfg(); if (u) t.go(u, { old: true }); } }, { label: 'Page source', icon: 'page', off: off || !(t.hist[t.h] || {}).text, run: () => { const s = t.hist[t.h].text, n = this.add(); n.frame(`<title>Source</title><pre style="white-space:pre-wrap;font:13px/1.5 monospace">${html(s)}</pre>`, u); } }, { label: 'Copy the address', icon: 'copy', off, run: () => copied(u) }, { label: 'Save to Downloads', icon: 'download', off, run: () => t.save() },
+    return [...(this.bNew.offsetParent ? [] : [{ label: 'Forward', icon: 'right', off: this.bFwd.disabled, run: () => t.back(1) }, { label: 'Bookmark', check: webMarks.some(m => m[1] === u), off, run: () => this.mark() }, '-', { label: 'New tab', icon: 'plus', run: () => this.bNew.click() }]), { label: 'New window', icon: 'window', run: () => new WebWin().address.focus() }, '-', { label: 'Open in Chromium', icon: 'globe', off, run: () => openChromium(u) }, { label: 'Open in your own browser', off: off || inside(new URL(u)), run: () => window.open(u, '_blank', 'noopener') }, '-',
+      { label: 'Run scripts of pages', check: cfg.webjs, run: () => { cfg.webjs = !cfg.webjs; saveCfg(); if (u) t.go(u, { old: true }); } }, { label: 'Page source', icon: 'page', off: off || !(t.hist[t.h] || {}).text, run: () => { const s = t.hist[t.h].source || t.hist[t.h].text, n = this.add(); n.frame(`<title>Source</title><pre style="white-space:pre-wrap;font:13px/1.5 monospace">${html(s)}</pre>`, WebTab.page(u, false), 0, false); } }, { label: 'Copy the address', icon: 'copy', off, run: () => copied(u) }, { label: 'Save to Downloads', icon: 'download', off, run: () => t.save() },
       { label: 'Downloads', icon: 'folder', run: () => fs.call('mkdirs', DOWNLOADS).then(() => openFiles(DOWNLOADS)) }, '-', { label: 'Forget cookies and stored data', icon: 'trash', run: async () => { webStores.clear(); await fs.sh('rm -f /root/.config/vesper/cookies.txt; pkill -x webd; true').catch(() => {}); toast('The browser has forgotten all sites.'); } }];
   }
 }
 const decodeURI_ = u => { try { return decodeURI(u).replace(/[\s\u200b-\u200f\u202a-\u202e]/g, encodeURIComponent); } catch { return u; } };
-addEventListener('message', e => { const m = e.data; if (!m || typeof m.vesper !== 'string') return; for (const w of webWins) for (const t of w.tabs) if (t.f && e.source === t.f.contentWindow && m.vesper === t.key) { try { t.heard(m); } catch {} return; } });
+// The first word of a frame, from before anything of the page has run, brings its line to us.  Nothing else that comes from there counts
+addEventListener('message', e => { const m = e.data; if (!m || typeof m.vesper !== 'string') return; for (const w of webWins) for (const t of w.tabs) { const P = t.page; if (t.f && P && !P.port && e.source === t.f.contentWindow && m.vesper === P.key && e.ports[0]) { P.port = e.ports[0]; P.port.onmessage = e => { if (t.page === P && e.data) t.heard(e.data, P).catch(() => {}); }; } } });
 function openWeb(at, more) { let w = [...webWins].pop(); if (!w) w = new WebWin(); else { w.w.focus(); if (at && w.cur.url) w.add(); } if (at) w.cur.go(at, more); else w.address.focus(); return w; }
 const openPreview = at => openWeb(at && addressOf(String(at)), { patient: true });
 async function openChromium(u) {
