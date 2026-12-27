@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
-/* x86 instruction decoder: 64-bit and 32-bit code, no VEX. */
+/* x86 instruction decoder: 64-bit and 32-bit code. */
 #include "insn.h"
 
 /* immediates */
@@ -91,7 +91,7 @@ int x86_decode(const u8 *p, int avail, struct x86_insn *i, bool m32)
 {
 	const u8 *s = p, *e = p + (avail > 15 ? 15 : avail);
 	int short_ret = avail < 15 ? -1 : 0;
-	u8 rex = 0, pfx = 0, seg = 0, b, info;
+	u8 rex = 0, pfx = 0, seg = 0, vex = 0, b, info;
 	u16 op;
 
 #define NEED(n) do { if (p + (n) > e) return short_ret; } while (0)
@@ -131,6 +131,27 @@ int x86_decode(const u8 *p, int avail, struct x86_insn *i, bool m32)
 			op = 0x100 | b;
 			info = map1[b];
 		}
+	} else if ((b & 0xfe) == 0xc4 && (!m32 || (p < e && *p >= 0xc0))) {
+		static const u8 of_pp[4] = { 0, P_66, P_F3, P_F2 };
+		u32 map = 1;
+
+		if (rex || pfx & (P_66 | P_F3 | P_F2 | P_LOCK))
+			return 0;
+		NEED(b == 0xc4 ? 3 : 2);
+		b == 0xc4 ? (map = *p & 31, rex = (u8)~*p++ >> 5, rex |= *p >> 4 & 8) : (rex = (u8)~*p >> 5 & 4);
+		vex = *p++;
+		pfx |= of_pp[vex & 3];
+		vex = (~vex >> 3 & 15) | (vex << 2 & 16);
+		if (m32)
+			rex &= 8;
+		if (map < 1 || map > 3)
+			return 0;
+		b = *p++;
+		op = VEX_LEGACY + map * 0x100 + b;
+		info = map == 1 ? map1[b] : map == 2 ? 0x80 : 0x80 | I_B;
+		/* 32-bit code has no use for the wide forms of what general registers take part in */
+		if (m32 && (map == 1 ? b == 0x2a || b == 0x2c || b == 0x2d || b == 0x6e || b == 0x7e : map == 2 ? b >= 0xf0 : b == 0x16 || b == 0x22 || b == 0x60 || b == 0x61 || b == 0xf0))
+			rex = 0;
 	} else {
 		info = m32 ? map0_32[b] : map0[b];
 	}
@@ -159,7 +180,13 @@ int x86_decode(const u8 *p, int avail, struct x86_insn *i, bool m32)
 	i->reg = 0;
 	i->rm = (op & 7) | ((rex & 1) << 3);	/* opcode-embedded register */
 	i->aux = 0;
-	i->fb = i->fx = i->fsub = i->pad = 0;
+	i->fb = i->fx = i->pad = 0;
+	i->fsub = vex;
+	if (op >= V1(0)) {
+		if ((info & 0x7f) == I_J)
+			return 0;
+		i->lsz = rex & 8 ? 3 : 2;
+	}
 
 	if (info & 0x80) {
 		u8 modrm, mod, rm;
@@ -344,8 +371,13 @@ int x86_decode(const u8 *p, int avail, struct x86_insn *i, bool m32)
 			i->modrm = 5;
 			i->disp = i->imm;
 		}
-	} else if (i->mod3 && (op == M4(0xc4) || op == M4(0xc5) || op == M4(0x62))) {
-		return 0;				/* VEX and EVEX */
+	} else if (i->mod3 && op == M4(0x62)) {
+		return 0;				/* EVEX */
+	} else if (op >= V1(0)) {
+		if (!x86_vex_ok(i))
+			return 0;
+		if (m32)
+			i->fsub &= ~8;		/* there are only eight registers, but none has to be written as such */
 	}
 	return i->len;
 }

@@ -15,8 +15,10 @@ enum {
 	L_BUD, L_FO,			/* x86.budget; where to leave: an offset */
 	L_SADD, L_RN,			/* host address - guest address there; dispatch index of L_RA */
 	L_SC,
+	L_YF,				/* may any upper half of a 256-bit register be other than zero? */
 	/* v128; without SIMD each is two i64 */
 	L_X0, L_V = L_X0 + 16, L_W,
+	L_Y0, L_U0 = L_Y0 + 16, L_U1, L_U2,	/* upper halves of the 256-bit registers; for AVX what L_V is for SSE */
 	/* f64 */
 	L_FX, L_FY, L_FR,
 	/* f32 */
@@ -26,7 +28,8 @@ enum {
 
 /* imported helpers; function index = value */
 enum {
-	H_LD, H_ST, H_WPTR, H_LDV, H_STV, H_EXEC, H_COND, H_FLAGS, H_NAN64, H_NAN32, H_REP, H_NR,
+	H_LD, H_ST, H_WPTR, H_LDV, H_STV, H_EXEC, H_COND, H_FLAGS, H_NAN64, H_NAN32, H_REP,
+	H_FMA64, H_FMA32, H_BITS, H_NR,
 	/* functions of the module itself: the helpers for when the TLB does not know, with exc behind the result */
 	W_LD = H_NR, W_ST, W_LDV, W_STV,
 	W_LDS, W_STS, W_STACK,		/* and the page of the stack looked up again */
@@ -67,6 +70,9 @@ struct jctx {
 	u32 live;			/* flags needed after it */
 	s32 kind, lsz;			/* what the cc locals hold, if known */
 	u32 used, written, xused, xwritten;
+	u32 yused, ywritten;
+	u32 yzero;			/* upper halves that are zero here in any case */
+	u8 vget[2], vset[2];		/* the locals behind registers 16 and 17, see jit_avx.h */
 	bool uses_fp, fail, ended;
 	bool novec;			/* without SIMD there is no translation for this instruction */
 	bool stack;			/* L_VA is most likely on the stack */
@@ -113,11 +119,12 @@ static inline void local(u32 op, u32 l)
 {
 	j_local_used[l] = 1;
 	O(op);
-	O(j_local[l]);
+	ULEB(j_local[l]);
 }
 extern u32 x86_simd;			/* can the browser do it on this processor? */
-static inline bool halves(u32 l) { return l >= L_X0 && l <= L_W && !x86_simd; }
-static inline void half(u32 op, u32 l, u32 h) { j_local_used[l] = 1; O(op); O(j_local[l] + h); }
+extern u32 x86_fused;			/* and multiply and add at once? */
+static inline bool halves(u32 l) { return l >= L_X0 && l < L_FX && !x86_simd; }
+static inline void half(u32 op, u32 l, u32 h) { j_local_used[l] = 1; O(op); ULEB(j_local[l] + h); }
 static inline void lget(u32 l)
 {
 	if (halves(l))

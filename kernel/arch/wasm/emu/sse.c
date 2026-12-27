@@ -1521,12 +1521,12 @@ static int sse_0f(struct x86_cpu *c, const struct x86_insn *i, u32 op, u32 pp)
 			SRC(16);
 			r = *d;
 		}
+		for (k = 0; k < (pp ? 16 : 8); k++)	/* all or nothing */
+			if (s.b[k] & 0x80 && !x86_probe_w(c, ea + k, 1))
+				return 1;
 		for (k = 0; k < (pp ? 16 : 8); k++)
-			if (s.b[k] & 0x80) {
+			if (s.b[k] & 0x80)
 				st8(c, ea + k, r.b[k]);
-				if (c->exc)
-					return 1;
-			}
 		if (pp == 0)
 			mmx_enter(c);
 		return 0;

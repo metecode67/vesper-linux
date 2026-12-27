@@ -74,7 +74,7 @@ static struct fp80 rf80(void)
 }
 
 /* --------------------------------------------------------- generation */
-enum { G_INT, G_SSE, G_X87 };
+enum { G_INT, G_SSE, G_X87, G_AVX };
 static bool m32;		/* 32-bit code: no REX, some other opcodes */
 static bool seg_ok;		/* fs and gs prefixes, too */
 static bool rex(u32 n) { return !m32 && rn(n); }
@@ -202,6 +202,58 @@ static int gen_sse(u8 *p)
 		p[n] |= 0xc0;
 	return n;
 }
+/* VEX: mostly those that exist; what does not has to be undefined for the processor as well */
+static int gen_avx(u8 *p)
+{
+	static const u8 m1[] = { 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f, 0x50, 0x51, 0x52, 0x53, 0x5a, 0x5b,
+		0x6e, 0x6f, 0x70, 0x71, 0x72, 0x73, 0x77, 0x7c, 0x7d, 0x7e, 0x7f, 0xc2, 0xc2, 0xc4, 0xc5, 0xc6, 0xd0, 0xd6, 0xd7, 0xe6, 0xe7, 0xf0 };
+	static const u8 m2[] = { 0x0c, 0x0d, 0x0e, 0x0f, 0x13, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1c, 0x1d, 0x1e, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x28, 0x29, 0x2a, 0x2b,
+		0x2c, 0x2d, 0x2e, 0x2f, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x45, 0x46, 0x47, 0x58, 0x59, 0x5a, 0x78, 0x79, 0x8c, 0x8e, 0x90, 0x91, 0x92, 0x93 };
+	static const u8 m3[] = { 0x00, 0x01, 0x02, 0x04, 0x05, 0x06, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1d,
+		0x20, 0x21, 0x22, 0x38, 0x39, 0x40, 0x41, 0x42, 0x44, 0x46, 0x4a, 0x4b, 0x4c, 0x60, 0x61, 0x62, 0x63, 0xf0, 0xf0 };
+	struct x86_insn i;
+	int n, k, tries;
+
+	for (tries = 0; tries < 60; tries++) {
+		u32 map, op, l = rn(2), pp = rn(3) ? 1 : rn(4), w = rn(2), v = rn(2) ? 15 : rn(16), rxb = m32 ? 7 : rn(3) ? 7 : rn(8);
+
+		switch (rn(8)) {
+		case 0: map = 1; op = 0x50 + rn(16); pp = rn(4); break;
+		case 1: map = 1; op = rn(3) ? 0xd1 + rn(46) : 0x60 + rn(16); break;
+		case 2: map = 1; op = m1[rn(sizeof(m1))]; pp = rn(4); break;
+		case 3: map = 2; op = rn(2) ? rn(0x0c) : 0x37 + rn(11); break;
+		case 4: map = 2; op = m2[rn(sizeof(m2))]; break;
+		case 5: map = 2; op = 0x96 + rn(3) * 16 + rn(10); break;
+		case 6: map = 2; op = 0xf2 + rn(6); pp = rn(4); l = !rn(8); v = rn(16); break;
+		default: map = 3; op = m3[rn(sizeof(m3))]; if (op == 0xf0) pp = 3, l = 0; break;
+		}
+		if ((map == 2 && op == 0xf4) || (map == 3 && op == 0x44 && l) || (map == 1 && op == 0xff))
+			continue;		/* those are of extensions that are not here */
+		if (map == 1 && rn(2) && (rxb & 3) == 3) {
+			p[0] = 0xc5;
+			p[1] = (rxb >> 2) << 7 | v << 3 | l << 2 | pp;
+			n = 3;
+		} else {
+			p[0] = 0xc4;
+			p[1] = rxb << 5 | map;
+			p[2] = w << 7 | v << 3 | l << 2 | pp;
+			n = 4;
+		}
+		p[n - 1] = op;
+		for (k = n; k < 24; k++)
+			p[k] = rnd();
+		if (rn(2))
+			p[n] |= 0xc0;
+		if (map == 2 && op >= 0x90 && op <= 0x93 && rn(8))
+			p[n] = (p[n] & 0x38) | 4 | rn(3) << 6;
+		if (!rn(40))
+			return n;
+		if (x86_decode(p, 15, &i, m32) > 0)
+			return n;
+	}
+	return n;
+}
+static bool is_gather(const struct x86_insn *i) { return i->op >= V2(0x90) && i->op <= V2(0x93); }
 static int gen_x87(u8 *p)
 {
 	int k;
@@ -247,6 +299,10 @@ static u32 undef_flags(const struct x86_insn *i, u64 rcx)
 		return !cnt ? 0 : cnt > (8u << i->lsz) ? FL_ARITH : FL_AF | (cnt == 1 ? 0 : FL_OF);
 	case M1(0xbc): case M1(0xbd):
 		return i->pfx & P_F3 ? FL_OF | FL_SF | FL_PF | FL_AF : FL_OF | FL_SF | FL_AF | FL_PF | FL_CF;
+	case V2(0xf2): case V2(0xf3): case V2(0xf5):
+		return FL_AF | FL_PF;
+	case V2(0xf7):
+		return i->pfx & (P_66 | P_F3 | P_F2) ? 0 : FL_AF | FL_SF | FL_PF;
 	case M4(0x27): case M4(0x2f):
 		return FL_OF;
 	case M4(0x37): case M4(0x3f):
@@ -285,7 +341,7 @@ static bool skip(const struct x86_insn *i)
 		return true;
 	case 0xc6: case 0xc7:
 		return n == 7;		/* xabort, xbegin */
-	case M1(0xae):
+	case M1(0xae): case V1(0xae):
 		return true;
 	case 0xd9:
 		return i->mod3 && n == 3;

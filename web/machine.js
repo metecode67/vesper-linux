@@ -14,6 +14,20 @@ const IRQ = { TIMER: 1, CONSOLE: 2, NET: 3, INPUT: 4, SOUND: 5, CTL: 6, DISK: 7,
 
 // WebAssembly has no SIMD on processors without SSSE3 and SSE 4.1, from before 2008 or so, and in some virtual machines
 const SIMD = WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]));
+// Does its "relaxed" multiply-add round only once, as FMA does? That is up to the processor and the browser: 2 if so.
+let fused;
+function simd() {
+  if (!SIMD) return 0;
+  if (fused === undefined) {
+    const t = (ty, splat, madd, get) => { const l = n => [32, n, 253, splat]; return new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 8, 1, 96, 3, ty, ty, ty, 1, ty,
+      3, 2, 1, 0, 7, 5, 1, 1, 102, 0, 0, 10, 22, 1, 20, 0, ...l(0), ...l(1), ...l(2), 253, madd, 2, 253, get, 0, 11]))).exports.f; };
+    try {
+      const a = 1 + 2 ** -27, b = 1 + 2 ** -12;
+      fused = t(124, 20, 135, 33)(a, a, -1 - 2 ** -26) !== 0 && t(125, 19, 133, 31)(b, b, -1 - 2 ** -11) !== 0 ? 2 : 0;
+    } catch (e) { fused = 0; }
+  }
+  return 1 | fused;
+}
 class Machine {
   constructor(opts) {
     this.o = opts;
@@ -175,7 +189,7 @@ class Machine {
       host_unpack_packed: id => m.o.unpack ? m.o.unpack.packed(id) : 0,
       host_unpack_sha256: (id, p) => { const h = m.o.unpack && m.o.unpack.sha(id); if (h) m.u8.set(h, p >>> 0); return h ? 1 : 0; },
       host_unpack_close: id => { if (m.o.unpack) m.o.unpack.close(id); },
-      host_simd: () => m.o.simd === false || !SIMD ? 0 : 1,
+      host_simd: () => m.o.simd === false ? 0 : simd(),
       host_gpu_capsets: () => m.gpu ? m.gpu.capsets() : 0,
       host_gpu_queue: (q, size, desc, avail, used) => { m.gpu && m.gpu.queue(q >>> 0, size, desc >>> 0, avail >>> 0, used >>> 0); },
       host_gpu_notify: q => { m.gpu && m.gpu.notify(q); },
@@ -259,4 +273,4 @@ class Machine {
   }
 }
 
-if (typeof module !== 'undefined') module.exports = { Machine, IRQ };
+if (typeof module !== 'undefined') module.exports = { Machine, simd, IRQ };

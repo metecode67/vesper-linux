@@ -2,7 +2,7 @@ EMU = ../../kernel/arch/wasm/emu
 OUT ?= ../../build/emutest
 CC = clang-18
 CFLAGS = -DX86_TEST -O2 -g -fno-math-errno -msse4.2 -Wno-everything -I$(EMU)
-OBJS = $(addprefix $(OUT)/,interp.o decode.o sse.o fpu.o)
+OBJS = $(addprefix $(OUT)/,interp.o decode.o sse.o fpu.o avx.o)
 all: $(OUT)/diff
 $(OUT)/%.o: $(EMU)/%.c $(wildcard $(EMU)/*.h)
 	@mkdir -p $(OUT)
@@ -13,7 +13,7 @@ $(OUT)/diff: diff.c $(OBJS)
 # translator vs interpreter, inside WebAssembly
 WCFLAGS = --target=wasm32-unknown-unknown -ffreestanding -mbulk-memory -msign-ext -mnontrapping-fptoint -O2 -fno-math-errno -Wno-everything \
 	-DJIT_THRESHOLD=2 -DJIT_CHECK -I$(EMU) -Ishim
-WOBJS = $(addprefix $(OUT)/w-,interp.o decode.o sse.o fpu.o jit.o jit_insn.o int128.o)
+WOBJS = $(addprefix $(OUT)/w-,interp.o decode.o sse.o fpu.o avx.o jit.o jit_insn.o int128.o)
 $(OUT)/w-%.o: $(EMU)/%.c $(wildcard $(EMU)/*.h)
 	$(CC) $(WCFLAGS) -c $< -o $@
 $(OUT)/w-int128.o: $(EMU)/../lib/int128.c

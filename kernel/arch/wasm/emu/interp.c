@@ -1793,6 +1793,11 @@ far:
 				return 1;
 			break;
 		}
+		if (op >= V1(0)) {
+			if (x86_exec_vex(c, i))
+				return 1;
+			break;
+		}
 		EXC(EXIT_UD);
 	}
 	c->rip += i->len;

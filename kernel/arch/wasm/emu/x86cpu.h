@@ -130,7 +130,7 @@ struct x86_fpu {
 	union {
 		u8 b[16]; u16 w[8]; u32 d[4]; u64 q[2];
 		float ps[4]; double pd[2];
-	} xmm[16] __attribute__((aligned(16)));	/* 256 */
+	} xmm[16 + 3] __attribute__((aligned(16)));	/* the last ones only exist during an instruction: see avx.c */
 	struct fp80 st[8];			/* 128: physical registers */
 	u32 mxcsr;
 	u16 fcw;
@@ -139,8 +139,18 @@ struct x86_fpu {
 	u8  tags;				/* bit set: register in use */
 	u16 fop;
 	u64 fip, fdp;
-	u32 pad[4];
+	u32 pad[3];
+	u32 upper;				/* 0: the rest is zero, and need not be copied */
+	u64 ymmh[16][2] __attribute__((aligned(16)));	/* upper halves of the 256-bit registers */
 };
+
+static inline void x86_upper_zero(struct x86_fpu *f)
+{
+	if (f->upper) {
+		f->upper = 0;
+		__builtin_memset(f->ymmh, 0, sizeof(f->ymmh));
+	}
+}
 
 /* gen has JC_TB set if fn is the address of a block to interpret */
 struct x86_jc { u64 rip; u32 fn; u16 entry, gen; };

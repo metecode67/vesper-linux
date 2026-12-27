@@ -65,9 +65,9 @@ struct jblk {
 };
 
 struct jctx J;
-u32 x86_simd = 1;
+u32 x86_simd = 1, x86_fused;
 #ifndef __KERNEL__
-__attribute__((export_name("x86_set_simd"))) void x86_set_simd(u32 v) { x86_simd = v; }
+__attribute__((export_name("x86_set_simd"))) void x86_set_simd(u32 v) { x86_simd = v & 1; x86_fused = v & 2; }
 #endif
 #if defined(JIT_STATS) && defined(__KERNEL__)
 int _printk(const char *f, ...);
@@ -157,6 +157,15 @@ static void insn_flags(const struct x86_insn *i, u32 *use, u32 *def)
 		return;
 	case 0xf5:
 		*use = B_ALL;
+		return;
+	case V1(0x2e): case V1(0x2f): case V2(0x0e): case V2(0x0f): case V2(0x17):
+	case V2(0xf2): case V2(0xf3):
+	case V3(0x61): case V3(0x63):
+		*def = B_ALL;
+		return;
+	case V2(0xf5): case V2(0xf7):		/* the others with these numbers do not touch them */
+		if (!(i->pfx & (P_66 | P_F3 | P_F2)))
+			*def = B_ALL;
 		return;
 	case M4(0x06) ... M4(0xff):
 	case 0x9c: case 0x9f: case 0xe0: case 0xe1: case 0xcd: case 0xcc: case M1(0x05):
@@ -927,6 +936,7 @@ static void emit_block(u32 b)
 	u32 k;
 
 	J.ended = false;
+	J.yzero = 0;
 	cur_blk = b;
 	if (B->pred >= 0 && B->pred < (s16)b) {
 		J.kind = blk[B->pred].kind_out;
@@ -1224,6 +1234,9 @@ static u32 emit_module(void)
 		[H_NAN64] = { "nan64", 2, { 0x7e, 0x7e }, 0x7e },
 		[H_NAN32] = { "nan32", 2, { 0x7f, 0x7f }, 0x7f },
 		[H_REP]   = { "rep", 4, { 0x7e, 0x7e, 0x7e, 0x7f }, 0x7e },
+		[H_FMA64] = { "fma64", 4, { 0x7e, 0x7e, 0x7e, 0x7f }, 0x7e },
+		[H_FMA32] = { "fma32", 4, { 0x7f, 0x7f, 0x7f, 0x7f }, 0x7f },
+		[H_BITS]  = { "bits", 3, { 0x7e, 0x7e, 0x7f }, 0x7e },
 	};
 	/* own functions: parameters and results */
 	static const struct { u8 np, p[3], nr, r[4]; } own[] = {
@@ -1589,7 +1602,7 @@ again:
 	r->root = rip;
 	r->gen = next_gen;
 	r->chains = next_gen < 5 ? REOPT_AFTER << 2 * next_gen : 0;
-	J.used = J.written = J.xused = J.xwritten = 0;
+	J.used = J.written = J.xused = J.xwritten = J.yused = J.ywritten = 0;
 	for (k = 0; k < N_LOCALS; k++) {
 		j_local[k] = k;
 		j_local_used[k] = 0;
