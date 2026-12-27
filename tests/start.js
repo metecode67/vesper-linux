@@ -1,5 +1,5 @@
 // node tests/start.js PAGE.html: the website form of the page with a server that counts: little room, tabs that are closed too early, two tabs,
-// a storage that is cleared, a new version on the server, what Vesper 3.0 has left in the browser
+// a storage that is cleared, a new version on the server, what Vesper 3.0 has left in the browser, no connection at all
 'use strict';
 const { chromium } = require('playwright'), { execFileSync, spawnSync } = require('child_process'), fs = require('fs'), path = require('path'), { makeSite, Site, watch, temp } = require('./startlib.js');
 const only = process.argv.slice(3), limit = setTimeout(() => { console.log('LIMIT'); process.exit(3); }, (+process.env.T || 600) * 1000); let bad = 0;
@@ -41,6 +41,16 @@ const parts = {
     const next = temp('next'); fs.cpSync(dir, next, { recursive: true }); let h = fs.readFileSync(path.join(next, 'index.html'), 'utf8'); for (const f of fs.readdirSync(path.join(next, 'machine'))) { const to = f.replace(/-[0-9a-f]{16}/, '-0123456789abcdef'); fs.renameSync(path.join(next, 'machine', f), path.join(next, 'machine', to)); h = h.split(`machine/${f}:`).join(`machine/${to}:`); } fs.writeFileSync(path.join(next, 'index.html'), h); s.dir = next; s.rate = 0; s.forget();
     await b.reload({ waitUntil: 'commit' }); await desktop(b); await loaded(b); check(s.count(/0123456789abcdef/) > 3, 'the next visit has the new version', `${s.count(/machine/)} requests`); check(/Python 3/.test(await run(a, 'python3 --version; ls -R /usr/lib | md5sum; vim --version | head -1')), 'and the open tab goes on with its own'); const both = await kept(b); await a.close(); await b.waitForTimeout(2500); const one = await kept(b); check(one < both * 0.6, 'whose files go when it is closed', `${both} -> ${one} pieces`);
     await c.close(); s.close();
+  },
+  async offline() {    // web/sw.js: a start without a connection, and a new version on the server that comes first all the same
+    const s = await new Site(dir).listen(), c = await open(), p = await visit(c, s); await desktop(p); await loaded(p); await p.evaluate(() => navigator.serviceWorker.ready.then(() => 1)); await p.waitForTimeout(1000);
+    s.cut(); await p.reload({ waitUntil: 'commit' }); await desktop(p); check(/Python 3/.test(await run(p, 'python3 --version')), 'a start without a connection'); s.down = false;
+    const next = temp('next'); fs.cpSync(dir, next, { recursive: true }); const f = path.join(next, 'index.html'); fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('<title>Vesper Linux', '<title>Newer Vesper Linux')); s.dir = next;
+    await p.reload({ waitUntil: 'commit' }); await desktop(p); check(await p.evaluate(() => /Newer/.test(document.head.innerHTML)), 'a new version is there at the next visit'); await p.waitForTimeout(1500);
+    s.cut(); await p.reload({ waitUntil: 'commit' }); await desktop(p); check(await p.evaluate(() => /Newer/.test(document.head.innerHTML)), 'and without a connection after that'); s.down = false;
+    const q = await visit(c, s); await desktop(q); const t = await q.evaluate(() => { const n = performance.getEntriesByType('navigation')[0]; return [n.workerStart, n.responseStart].map(Math.round); }); console.log('  ', 'worker, first byte:', t.join(', '), 'ms');
+    await q.close(); await p.evaluate(() => { vesper.openSettings('disk'); }); await p.getByRole('button', { name: /^Wipe/ }).first().click(); await p.getByRole('button', { name: 'Wipe everything', exact: true }).click(); await p.waitForTimeout(4000);
+    check(await p.evaluate(async () => !(await caches.keys()).length && !(await navigator.serviceWorker.getRegistrations()).length), 'wiping takes that away as well', JSON.stringify(await p.evaluate(() => caches.keys()))); await c.close(); s.close();
   },
   async old() {       // from Vesper 3.0, as it is on the web, to this one
     const live = temp('live'), git = (...a) => execFileSync('git', a, { stdio: ['ignore', 'ignore', 'inherit'] }); git('fetch', '-q', '--depth', '1', 'origin', 'gh-pages'); execFileSync('sh', ['-c', 'git archive FETCH_HEAD | tar x -C "$1"', 'sh', live]);

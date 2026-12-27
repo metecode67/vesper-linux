@@ -203,7 +203,7 @@ async function start() {
     cover('This browser is missing a piece', 'Vesper runs every Linux process on its own WebAssembly stack, which needs JavaScript Promise Integration (JSPI). Chrome, Edge and other Chromium browsers have it from version 137 on; other browsers may have it, or a setting for it, by now.', [['Try again', () => location.reload(), true]]);
     return;
   }
-  if (REMOTE) { await haveSystem(); remote.fill(); }
+  if (REMOTE) { await haveSystem(); remote.fill().then(remote.offline); }
   const blob = URL.createObjectURL(new Blob([(await arrived('p-worker')).textContent], { type: 'text/javascript' }));
   worker = new Worker(blob); URL.revokeObjectURL(blob); pushFirst(worker).catch(broken);
   worker.onmessage = e => { const f = onworker[e.data.t]; if (f) f(e.data); };

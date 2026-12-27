@@ -31,7 +31,9 @@ const remote = REMOTE && (() => {
   } });
   r.lazy = !!(navigator.connection && navigator.connection.saveData);
   r.payload = k => r.file(at[k]); r.image = (i, patient) => r.piece(r.files[at.root + Math.floor(i / PER)].at + i % PER, patient);
-  r.wipe = () => { r.keeps = false; r.gone = true; for (const s of r.streams) s.stop.abort(); r.store && r.store.close(); memory.forget(); };
+  // Once the system is here, a start needs no connection any more: web/sw.js keeps the page for that
+  const sw = navigator.serviceWorker; r.offline = () => { if (sw && r.ready && r.stored) sw.register('sw.js').catch(() => {}); };
+  r.wipe = () => { r.keeps = false; r.gone = true; for (const s of r.streams) s.stop.abort(); r.store && r.store.close(); memory.forget(); if (sw) sw.getRegistration().then(g => g && g.unregister()).catch(() => {}); if (self.caches) caches.delete('vesper-page').catch(() => {}); };
   addEventListener('online', () => r.retry()); return r;
 })();
 
