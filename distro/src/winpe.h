@@ -727,6 +727,8 @@ static void win_quote(char *to, size_t max, const char *s)
 	for (; *s && n + 6 < max; s++)
 		if (*s == '\'')
 			n += sprintf(to + n, "'\\''");
+		else if (*s == '%')		/* in an entry of the menu %f and the like mean something else; so they get apart */
+			n += sprintf(to + n, "%%''");
 		else
 			to[n++] = *s;
 	to[n++] = '\'';
