@@ -37,6 +37,8 @@
 #define STORE "/nix/store"
 #define DB "/nix/var/vpkg"
 #define PROFILE "/nix/profile"
+#define NEW "/nix/.profile-new"		/* where it is made */
+#define OLD "/nix/.profile-old"
 #define HASH 32
 #define AMBER "\033[38;5;215m"
 #define DIM "\033[38;5;245m"
@@ -121,6 +123,16 @@ static void remove_tree(const char *path)
 	} else {
 		unlink(path);
 	}
+}
+/* A part that is only half gone would pass for one that is there, so it loses its name first */
+static void remove_part(const char *name)
+{
+	char a[512], b[512];
+
+	snprintf(a, sizeof(a), STORE "/%s", name);
+	snprintf(b, sizeof(b), STORE "/.old-%.32s", name);
+	remove_tree(b);
+	remove_tree(rename(a, b) ? a : b);
 }
 static const char *mb(double n)
 {
@@ -387,9 +399,12 @@ static bool verify(const char *sig, const char *text, size_t n)
 	EVP_MD_CTX_free(c);
 	return ok;
 }
-static bool plain(const char *name)		/* nothing that leaves the store */
+static bool plain(const char *name)		/* a name as Nix allows them: nothing that leaves the store, and nothing that a shell or a terminal would take for more */
 {
-	return strlen(name) > HASH + 1 && name[HASH] == '-' && !strchr(name, '/') && name[0] != '.' && strspn(name, "0123456789abcdfghijklmnpqrsvwxyz") >= HASH;
+	size_t n = strlen(name);
+
+	return n > HASH + 1 && n < 256 && name[HASH] == '-' && strspn(name, "0123456789abcdfghijklmnpqrsvwxyz") >= HASH &&
+		strspn(name, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ+-._?=") == n;
 }
 static bool parse(struct path *p, const char *text)	/* a description; false: it makes no sense */
 {
@@ -427,7 +442,7 @@ static bool parse(struct path *p, const char *text)	/* a description; false: it 
 }
 static bool signed_well(struct path *p)
 {
-	size_t n, cap = 512 + strlen(p->name);
+	size_t n, cap = 512 + strlen(p->name) + strlen(p->narhash);	/* 512: a number may have 309 digits */
 	char *text;
 	bool ok;
 
@@ -1029,7 +1044,8 @@ static void cannot_write(const char *path)
 }
 static void node(struct in *in, char *path, size_t at)
 {
-	char t[4096];
+	static char t[4096];		/* one for all levels */
+	static int deep;
 
 	expect(in, "(");
 	expect(in, "type");
@@ -1096,7 +1112,10 @@ static void node(struct in *in, char *path, size_t at)
 			path[at] = '/';
 			strcpy(path + at + 1, t);
 			expect(in, "node");
+			if (++deep > 400)	/* what is deeper could not be taken away again: remove_tree() needs a file and 4 KB for each */
+				die("%s: too many folders in each other", in->what);
 			node(in, path, at + 1 + n);
+			deep--;
 			path[at] = 0;
 			expect(in, ")");
 		}
@@ -1508,7 +1527,7 @@ static void link_dressed(struct path *p, const char *how, const char *kind)
 		FILE *f;
 
 		snprintf(a, sizeof(a), STORE "/%s/%s/%s", p->name, kind, e->d_name);
-		snprintf(b, sizeof(b), PROFILE "/%s/%s", kind, e->d_name);
+		snprintf(b, sizeof(b), NEW "/%s/%s", kind, e->d_name);
 		if (e->d_name[0] == '.' || (!bin && !(t = slurp(a, NULL))))
 			continue;
 		unlink(b);
@@ -1538,8 +1557,8 @@ static void profile(void)			/* links to everything installed */
 	int n;
 	struct root *r = roots(&n);
 
-	remove_tree(PROFILE);
-	mkdirs(PROFILE "/bin");
+	remove_tree(NEW);
+	mkdirs(NEW "/bin");
 	for (int i = 0; i < n; i++) {
 		struct path *p = path_of(r[i].hash);
 
@@ -1548,13 +1567,20 @@ static void profile(void)			/* links to everything installed */
 		how = dress(p);
 		for (unsigned k = 0; k < sizeof(what) / sizeof(*what); k++) {
 			snprintf(a, sizeof(a), STORE "/%s/%s", p->name, what[k]);
-			snprintf(b, sizeof(b), PROFILE "/%s", k == 1 ? "bin" : what[k]);
+			snprintf(b, sizeof(b), NEW "/%s", k == 1 ? "bin" : what[k]);
 			link_dir(a, b);
 			if (how && (k == 0 || k == 2))
 				link_dressed(p, how, what[k]);
 		}
 	}
 	free(r);
+	/* the programs that are there do not vanish, whenever this ends */
+	remove_tree(OLD);
+	if (rename(PROFILE, OLD))
+		remove_tree(PROFILE);
+	if (rename(NEW, PROFILE))
+		die("%s: %s", PROFILE, strerror(errno));
+	remove_tree(OLD);
 }
 
 /*
@@ -1601,7 +1627,7 @@ static void after_a_crash(void)
 			if (!pass && st.st_ctime > last)
 				last = st.st_ctime;
 			if (pass && st.st_ctime >= last - 10)
-				remove_tree(b);
+				remove_part(b + sizeof(STORE));
 		}
 	if (t)
 		sure();
@@ -1821,12 +1847,13 @@ again:
 	}
 	free(l);
 	if (root) {
+		char tmp[512];
+
 		snprintf(b, sizeof(b), DB "/roots/%s", k->attr);
-		f = fopen(b, "w");
-		if (!f)
-			die("%s: %s", b, strerror(errno));
-		fprintf(f, "%s\n%s\n%s", p->hash, k->version, everything ? "all\n" : "");
-		fclose(f);
+		snprintf(tmp, sizeof(tmp), DB "/roots/.new");
+		f = fopen(tmp, "w");
+		if (!f || fprintf(f, "%s\n%s\n%s", p->hash, k->version, everything ? "all\n" : "") < 0 || fflush(f) || fsync(fileno(f)) || fclose(f) || rename(tmp, b))
+			cannot_write(b);
 	}
 	return p;
 }
@@ -2039,8 +2066,7 @@ static void sweep(void)				/* what nobody needs any more */
 			continue;
 		if (plain(e->d_name) && path_of(e->d_name)->keep)
 			continue;
-		snprintf(b, sizeof(b), STORE "/%s", e->d_name);
-		remove_tree(b);
+		remove_part(e->d_name);
 		gone++;
 	}
 	if (d)

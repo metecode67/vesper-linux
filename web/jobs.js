@@ -58,7 +58,7 @@ const past = {
   clear() { this.done = []; this.undone = []; },
   async undo() {
     const o = this.done.pop(); if (!o) return toast('There is nothing to undo.');
-    if (o.back) await o.back(); else { const [left, lost] = (await jobs.run(`Undoing: ${o.label}`, 'undo', o.id)).text.split(' ').map(Number); if (left) toast(`${left === 1 ? 'One item was' : `${left} items were`} changed or replaced since, and stayed as it is.`); if (lost) toast(`${lost === 1 ? 'One file' : `${lost} files`} that had been replaced could not be brought back.`, true); }
+    if (o.back) await o.back(); else { const { text } = await jobs.run(`Undoing: ${o.label}`, 'undo', o.id).catch(e => { if (e.message === 'Stopped') this.done.push(o); throw e; }), [left, lost, beside] = text.split(' ').map(Number); if (left) toast(`${left === 1 ? 'One item was' : `${left} items were`} changed or replaced since, and stayed as it is.`); if (lost) toast(`${lost === 1 ? 'One file' : `${lost} files`} that had been replaced could not be brought back.`, true); if (beside) toast(`${beside === 1 ? 'One file' : `${beside} files`} that had been replaced ${beside === 1 ? 'is' : 'are'} back under another name, because what replaced ${beside === 1 ? 'it' : 'them'} was changed since.`); }
     if (o.again) this.undone.push(o); if (this.said) this.said.remove(); this.said = toast(`Undone: ${o.label}`);
   },
   async redo() { const o = this.undone.pop(); if (!o) return toast('There is nothing to do again.'); const rest = this.undone; this.undone = []; try { await o.again(); } finally { this.undone = rest; } },
@@ -104,15 +104,15 @@ async function extract(path, password) {
   const n = baseOf(path), dir = dirOf(path), x = extOf(n), stem = n.replace(/\.(tar\.\w+|\w+)$/i, ''), size = ((await fs.stat(path))[0] || {}).size || 0; let cmd, input = [], out = '';
   if (TAR.test(n)) { cmd = unpacker[x] ? `set -o pipefail; ${unpacker[x]} | tar xf -` : x === 'tar' ? 'tar xf -' : `set -o pipefail; 7zz x -so ${sh(path)} | tar xf -`; if (unpacker[x] || x === 'tar') input = [path]; }
   else if (unpacker[x]) { cmd = `${unpacker[x]} > ${sh(stem)}`; input = [path]; } else if (ZIP.test(n) || x === 'zst') cmd = `7zz x -y -bsp1 -bso0 ${sh('-p' + (password || ''))} ${sh(path)}`; else return toast(`${n}: this kind of archive cannot be opened`, true);
-  // into a folder of its own, unless there is only one thing in it; beside something of the same name it gets a number.  The last line says what came out of it
-  const all = `t=$(mktemp -d ./.extract-XXXXXX) && cd "$t" && { ${cmd}; } || { r=$?; cd ..; rm -rf "$t"; exit $r; }; if [ $(ls -A | head -2 | wc -l) = 1 ]; then f=$(ls -A) s=$t/$f d=$f; else s=$t d=${sh(stem)}; chmod 755 .; fi; cd ..; x= b=$d; [ -d "$s" ] || case $d in ?*.*) x=.\${d##*.} b=\${d%.*};; esac; k=2; while [ -e "./$d" ] || [ -L "./$d" ]; do d="$b ($k)$x"; k=$((k+1)); done; mv -T "$s" "./$d" || { rm -rf "$t"; exit 1; }; [ -d "$t" ] && rmdir "$t"; printf '\\n%s' "$d"`;
+  // into a folder of its own, unless there is only one thing in it; beside something of the same name it gets a number.  After a NUL it says what came out of it
+  const all = `p=$PWD; t=$(mktemp -d ./.extract-XXXXXX) && trap 'rm -rf "$p/$t"; exit 143' TERM && cd "$t" && { ${cmd}; } || { r=$?; cd ..; rm -rf "$t"; exit $r; }; if [ $(ls -A | head -2 | wc -l) = 1 ]; then f=$(ls -A) s=$t/$f d=$f; else s=$t d=${sh(stem)}; chmod 755 .; fi; cd ..; x= b=$d; [ -d "$s" ] || case $d in ?*.*) x=.\${d##*.} b=\${d%.*};; esac; k=2; while [ -e "./$d" ] || [ -L "./$d" ]; do d="$b ($k)$x"; k=$((k+1)); done; mv -T "$s" "./$d" || { rm -rf "$t"; exit 1; }; [ -d "$t" ] && rmdir "$t"; printf '\\0%s' "$d"`;
   await guard((async () => {
     let j = null; const see = percent((p, f) => j.tell(size * p / 100, size, f)), r = await jobs.run(`Extracting ${n}`, 'exec', dir, all, ...input, { ...(input.length ? {} : { job: x => { j = x; } }), onpart: d => { out = (out + dec.decode(d)).slice(-4000); if (j) see(d); } });
     if (+r.text) {
       if (/password|encrypted/i.test(out)) { const a = await ask({ title: 'A password is needed', text: password ? 'That was not the right one.' : `“${n}” can only be opened with a password.`, fields: [{ name: 'p', type: 'password', label: 'Password' }], buttons: ['Cancel', 'Extract'], icon: tile('lock', 'amber') }); if (a) return extract(path, a.values.p); return; }
       throw new Error(out.trim().split('\n').filter(l => l.trim() && !/%/.test(l)).slice(-3).join('\n') || `${n} could not be extracted`);
     }
-    const made = join(dir, out.split('\n').pop()); past.add({ label: `Extracting “${n}”`, back: () => fs.call('trash', made), again: () => extract(path, password) });
+    const made = join(dir, out.split('\0').pop()); past.add({ label: `Extracting “${n}”`, back: () => fs.call('trash', made), again: () => extract(path, password) });
   })());
 }
 // their names for a command that runs in their folder.  Too many for one command go into a file, which T (tar) or @ (7zz) reads
@@ -126,7 +126,7 @@ async function compress(paths) {
     const taken = new Set((await fs.list(dir)).entries.map(e => e.name)), k = r.values.k; let out = r.values.n + k, i = 2; while (taken.has(out)) out = `${r.values.n} (${i++})${k}`;
     const zip = k === '.zip' || k === '.7z', o = sh('./' + out), part = `.compress-${Date.now()}`, [all, files] = (await fs.call('size', ...paths)).text.split(' ').map(Number); let j = null, n = 0, says = '';
     // the name is there when all of it is: 7zz sees to that itself
-    const cmd = zip ? `7zz a -t${k.slice(1)} -snl -bsp1 -bso0 ${o} ${await named(paths, '@')}` : `set -o pipefail; tar cvf - ${await named(paths)} ${{ '.tar': '', '.tar.gz': '| gzip', '.tar.xz': '| 7zz a -txz -si -so -an -bso0 -bsp0' }[k]} > ${part} && mv -T ${part} ${o}`, see = percent((p, f) => j.tell(all * p / 100, all, f));
+    const cmd = zip ? `7zz a -t${k.slice(1)} -spd -snl -bsp1 -bso0 ${o} ${await named(paths, '@')}` : `set -o pipefail; tar cvf - ${await named(paths)} ${{ '.tar': '', '.tar.gz': '| gzip', '.tar.xz': '| 7zz a -txz -si -so -an -bso0 -bsp0' }[k]} > ${part} && mv -T ${part} ${o}`, see = percent((p, f) => j.tell(all * p / 100, all, f));
     try {
       const x = await jobs.run(`Compressing ${some(paths)}`, 'exec', dir, cmd, { job: x => { j = x; }, onpart: d => { const t = dec.decode(d); says = (says + t).slice(-2000); if (zip) see(d); else { n += t.split('\n').length - 1; j.tell(all * Math.min(1, n / files), all, t.trim().split('\n').pop(), n); } } });
       if (+x.text) throw new Error(says.trim().split('\n').slice(-3).join('\n') || 'It could not be compressed');

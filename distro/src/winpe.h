@@ -20,8 +20,9 @@ static u32 le32(const u8 *p) { return p[0] | p[1] << 8 | p[2] << 16 | (u32)p[3] 
 struct win_file { const u8 *m; size_t n; bool copy; };
 static bool win_map(struct win_file *f, const char *path)
 {
-	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 	struct stat s;
+	ssize_t n;
 
 	f->m = NULL;
 	f->n = 0;
@@ -32,8 +33,9 @@ static bool win_map(struct win_file *f, const char *path)
 		f->m = f->copy ? malloc(s.st_size) : mmap(NULL, s.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
 		if (f->m == MAP_FAILED)
 			f->m = NULL;
+		n = f->m && f->copy ? pread(fd, (void *)f->m, s.st_size, 0) : s.st_size;
 		if (f->m)
-			f->n = f->copy ? pread(fd, (void *)f->m, s.st_size, 0) : s.st_size;
+			f->n = n > 0 ? n : 0;
 	} else {
 		errno = EINVAL;
 	}
@@ -72,7 +74,7 @@ static size_t put_char(char *to, size_t at, size_t max, u32 c)
 	}
 	return at;
 }
-/* at most n characters, up to a zero.  Lines and tabs become spaces: the lists are made of lines */
+/* at most n characters, up to a zero.  Lines and tabs become spaces: the lists are made of lines.  So do 0x7f to 0x9f, with which a terminal can be given orders */
 static void win_text(char *to, size_t max, const u8 *p, size_t n, bool wide)
 {
 	size_t i, o = 0;
@@ -82,7 +84,7 @@ static void win_text(char *to, size_t max, const u8 *p, size_t n, bool wide)
 
 		if (!c)
 			break;
-		if (c < 32)
+		if (c < 32 || (c >= 0x7f && c < 0xa0))
 			c = ' ';
 		if (wide && c >> 10 == 0x36 && i + 1 < n && le16(p + 2 * i + 2) >> 10 == 0x37)
 			c = 0x10000 + ((c & 0x3ff) << 10) + (le16(p + 2 * ++i) & 0x3ff);
