@@ -5,11 +5,13 @@
 // Nothing of the person's is ever half written: what Linux writes is gathered in a Draft, and goes to the computer when the
 // last program that has the file open closes it, or one calls fsync().  The browser then writes a second file and puts it into the
 // place of the first.  sync does not touch files that programs are still writing.  If the tab closes before, the file is as it was.
+// Neither does a program that a signal ended bring half a file at once: that waits for LATE, in which a machine that is being switched off has stopped.
 class Folders {
-  static LATER = -65536; static BLOCK = 1 << 20; static HOT = 48;       // so many blocks stay in memory, the browser may put the others on its disk
+  static LATER = -65536; static LATE = 5000; static BLOCK = 1 << 20; static HOT = 48;       // so many blocks stay in memory, the browser may put the others on its disk
   static E = { PERM: -1, NOENT: -2, IO: -5, ACCES: -13, BUSY: -16, EXIST: -17, NOTDIR: -20, ISDIR: -21, INVAL: -22, FBIG: -27, NOSPC: -28, ROFS: -30, NOSYS: -38, NOTEMPTY: -39, OPNOTSUPP: -95, NOTCONN: -107, STALE: -116 };
+  static low = s => s.normalize().toLowerCase();       // Windows and macOS take names that differ only in this for the same
   // tell(name, what, more): 'lost': the browser took the permission back; 'failed': a file could not be written
-  constructor({ tell = () => {}, log = () => {} } = {}) { Object.assign(this, { tell, log, shared: new Map(), mounts: new Map(), dirty: new Set(), late: [], cur: null, dec: new TextDecoder(), enc: new TextEncoder() }); }
+  constructor({ tell = () => {}, log = () => {} } = {}) { Object.assign(this, { tell, log, shared: new Map(), mounts: new Map(), dirty: new Set(), late: [], cur: null, stopped: false, dec: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }), enc: new TextEncoder() }); }
   attach(u8, irq) { this.u8 = u8; this.v = new DataView(u8.buffer); this.irq = irq; }
 
   // ---- what the page does
@@ -20,7 +22,7 @@ class Folders {
   async file(name, path) {
     const s = this.shared.get(name); if (!s) return null; const t = [...s.trees].pop() || new FolderTree(s, this); let n = t.root;
     for (const p of path.split('/')) if (p) n = n.dir ? await t.lookup(n, p) : null, n || t.fail('NOENT');
-    if (n.dir) return null; if (n.draft) await t.inTurn(n, () => t.commit(n)); return (await t.handle(n)).getFile();
+    if (n.dir) return null; const d = n.draft; return d ? new File(d.parts(0, d.size), n.name, { lastModified: Math.floor(d.mtime) }) : (await t.handle(n)).getFile();
   }
   *trees() { for (const s of this.shared.values()) yield* s.trees; }
   // files that hold something the computer does not have yet
@@ -47,7 +49,7 @@ class Folders {
     r.catch(e => t.why(e)).then(r => { if (!this.mounts.has(id)) return; this.late.push({ id, unique, r: t.share.gone ? Folders.E.NOTCONN : r, t }); this.irq(); }); return Folders.LATER;
   }
   next(p) { const l = this.cur = this.late.shift(); if (!l) return 0; this.v.setUint32((p >>> 0) + 4, l.unique, true); return l.id; }
-  take(p) { const { r, t } = this.cur; if (p) return this.put(p >>> 0, r); if (r.node) t.forget(r.node, 1); return 0; }
+  take(p) { const { r, t } = this.cur; if (p) return this.put(p >>> 0, r); if (r.node) t.forget(r.node, 1); if (r.undo) r.undo(); return 0; }
   put(p, r) {
     if (typeof r === 'number') return r; const { u8, v } = this; if (!r.pages) { u8.set(r.out || r, p + 3104); return (r.out || r).length; }
     let i = 0, at = 0, room = 0, n = 0; const segs = v.getUint32(p + 12, true);
@@ -123,8 +125,12 @@ class FolderTree {
   fail(e) { throw Folders.E[e]; }
   why(e) {               // what the browser says, in numbers of Linux
     if (typeof e === 'number') return e; const E = Folders.E;
-    if ((e.name === 'NotAllowedError' || e.name === 'SecurityError') && !this.share.lost) { this.share.lost = true; this.all.tell(this.share.name, 'lost'); }
+    if (e.name === 'NotAllowedError' || e.name === 'SecurityError') this.allowed();
     const r = { NotFoundError: E.NOENT, TypeMismatchError: E.INVAL, NotAllowedError: E.ACCES, SecurityError: E.ACCES, NoModificationAllowedError: E.BUSY, InvalidModificationError: E.NOTEMPTY, QuotaExceededError: E.NOSPC, AbortError: E.PERM, TypeError: E.INVAL }[e.name] || E.IO; if (r === E.IO) this.all.log(`folder: ${e.name}: ${e.message}`); return r;
+  }
+  // Is it one file that nobody may read, or did the browser take the permission for the folder back?
+  async allowed() {
+    const s = this.share; if (s.lost || s.gone || !s.handle.queryPermission || await s.handle.queryPermission({ mode: s.write ? 'readwrite' : 'read' }).catch(() => 'granted') === 'granted' || s.lost || s.gone) return; s.lost = true; this.all.tell(s.name, 'lost');
   }
   path(n) { return n.parent ? this.path(n.parent) + '/' + n.name : this.share.name; }
   // The numbers of files are made from their paths: git compares them, and they have to be the same the next time
@@ -141,7 +147,7 @@ class FolderTree {
   fresh(t) { return performance.now() - t < (this.share.eye ? 5000 : 1500) && t > 0; }
   // One thing after the other with each file, at once if nothing is going on
   inTurn(n, f) { if (!n.turn) { const r = f(); if (!(r instanceof Promise)) return r; f = () => r; } const p = n.turn = (n.turn || Promise.resolve()).catch(() => {}).then(f).finally(() => { if (n.turn === p) n.turn = null; }); return p; }
-  async each(l, most, f) { let i = 0; await Promise.all(Array.from({ length: Math.min(most, l.length) }, async () => { while (i < l.length) await f(l[i++]); })); }
+  async each(l, most, f) { let i = 0, bad; await Promise.all(Array.from({ length: Math.min(most, l.length) }, async () => { while (i < l.length && !bad) try { await f(l[i++]); } catch (e) { bad ||= { e }; } })); if (bad) throw bad.e; }       // when it throws, nothing goes on
 
   // ---- finding things
   async handle(n) { if (n.gone) this.fail('NOENT'); if (n.h) return n.h; const d = await this.handle(n.parent); return n.h = n.dir ? await d.getDirectoryHandle(n.name) : await d.getFileHandle(n.name); }
@@ -158,16 +164,30 @@ class FolderTree {
         const kids = new Map(), start = d.changed, t = performance.now(), h = await this.handle(d); let other = false;
         for await (const [name, k] of h.entries()) { let n = d.kids.get(name); if (!n || n.dir !== (k.kind === 'directory')) { if (n) this.lose(n); n = this.node(d, name, k); other = true; } else if (!n.h) n.h = k; kids.set(name, n); }
         if (d.changed !== start && tries < 3) { for (const [name, n] of kids) if (!d.kids.has(name)) this.nodes.delete(n.id); continue; }       // Linux has changed something meanwhile
-        for (const [name, n] of d.kids) if (kids.get(name) !== n) { other = true; if (!n.gone) this.lose(n); }
-        if (other && d.listed !== 0) d.mtime = Date.now(); d.kids = kids; d.listed = t; return d;
+        const old = [...d.kids].filter(([name, n]) => kids.get(name) !== n && !n.gone), by = old.length && new Map([...kids].map(([k, n]) => [Folders.low(k), n]));
+        for (const [name, n] of old) {
+          const w = by.get(Folders.low(name)); other = true; if (w && w.dir === n.dir && kids.get(w.name) === w && d.kids.get(w.name) !== w) { this.nodes.delete(w.id); n.name = w.name; n.h = w.h; n.at = 0; kids.set(n.name, n); }       // somebody asked for "a", and it is called "A"
+          else if (n.draft && n.draft.dirty && !kids.has(name)) kids.set(name, n); else this.lose(n);       // commit() says what becomes of one that is being written to
+        }
+        if (other && d.listed !== 0) d.mtime = Date.now(); d.kids = kids; d.low = null; d.listed = t; return d;
       }
     })().finally(() => { d.listing = null; });
   }
+  keep(d, n) { d.kids.set(n.name, n); if (d.low) d.low.set(Folders.low(n.name), n); }
+  // what is there under almost the same name.  Whether that is the same for this computer only the browser knows: see alias()
+  twin(d, name) { const m = d.low ||= new Map([...d.kids].map(([k, n]) => [Folders.low(k), n])), n = m.get(Folders.low(name)); return n && n.name !== name && d.kids.get(n.name) === n ? n : null; }
+  async alias(d, name) {
+    if (!await this.there(d, name)) return null; d.listed = 0; await this.list(d); let n = d.kids.get(name); if (!n && (n = this.twin(d, name))) this.share.folds = true; return !n || n.dir || n.draft ? n : this.see(n);
+  }
+  // what the browser says now, not what was known a moment ago
+  async there(d, name) { const h = await this.handle(d); try { await h.getFileHandle(name); } catch (e) { if (e.name === 'NotFoundError') return false; if (e.name !== 'TypeMismatchError') throw e; } return true; }
+  // The same before something is made or gets another name, so that nothing is lost that the person has just put there
+  async now(d, name) { const n = await this.lookup(d, name); if (n) return n; return await this.there(d, name) ? await this.alias(d, name) || this.fail('EXIST') : null; }
   lose(n) { n.gone = true; if (n.dir) for (const k of n.kids.values()) this.lose(k); if (n.look <= 0) this.drop(n); }
   // -> a node or null, or a promise of it
   lookup(d, name) {
     if (!d.dir) this.fail('NOTDIR'); if (d.gone || !name || name === '.' || name === '..' || /[/\\\0]/.test(name)) return null; const k = d.kids.get(name);
-    if (this.fresh(d.listed)) return !k ? null : k.dir || k.draft || this.fresh(k.at) ? k : this.sweep(d, k); if (k && k.draft) return k; if (k && k.dir && this.fresh(k.at)) return k; return this.find(d, name, k);
+    if (this.fresh(d.listed)) return !k ? this.twin(d, name) ? this.alias(d, name).catch(e => { if (e.name !== 'TypeError') throw e; return null; }) : null : k.dir || k.draft || this.fresh(k.at) ? k : this.sweep(d, k); if (k && k.draft) return k; if (k && k.dir && this.fresh(k.at)) return k; return this.find(d, name, k);
   }
   // Somebody looks at one file after the other: then look at all of them at the same time
   async sweep(d, k) { const t = performance.now(); if (t - d.swept > 1000 || !d.swept) { d.swept = t; d.misses = 0; } if (++d.misses === 4 && d.kids.size < 20000) this.each([...d.kids.values()].filter(n => !n.dir && !n.draft && !this.fresh(n.at)), 64, n => this.see(n).catch(() => {})); try { return await this.see(k); } catch (e) { if (e.name !== 'NotFoundError') throw e; d.listed = 0; return this.find(d, k.name, k); } }
@@ -176,7 +196,7 @@ class FolderTree {
     const h = await this.handle(d), get = async (f, ...a) => { try { return await f.apply(h, a); } catch (e) { if (e.name === 'NotFoundError' || e.name === 'TypeError') return null; if (e.name === 'TypeMismatchError') return undefined; throw e; } };
     let x = k && k.dir ? undefined : await get(h.getFileHandle, name); if (x === undefined) x = await get(h.getDirectoryHandle, name); k = d.kids.get(name);
     if (!x) { if (k && !k.draft) { d.kids.delete(name); d.changed++; this.lose(k); } return k && k.draft ? k : null; }
-    if (k && k.dir !== (x.kind === 'directory')) { this.lose(k); k = null; } if (!k) d.kids.set(name, k = this.node(d, name, x)); if (k.dir) { k.at = t; return k; }
+    if (k && k.dir !== (x.kind === 'directory')) { this.lose(k); k = null; } if (!k && this.twin(d, name)) return this.alias(d, name); if (!k) this.keep(d, k = this.node(d, name, x)); if (k.dir) { k.at = t; return k; }
     try { return k.draft ? k : await this.see(k); } catch (e) { if (e.name === 'NotFoundError') return null; throw e; }
   }
 
@@ -188,8 +208,8 @@ class FolderTree {
     for (let i = 0; i < 3; i++) { v.setBigInt64(o + 24 + i * 8, s, true); v.setUint32(o + 48 + i * 4, ns, true); }
     v.setUint32(o + 60, n.dir ? 0o40000 | (own.mode ?? 0o755) : 0o100000 | (own.mode ?? (n.exec ? 0o755 : 0o644)), true); v.setUint32(o + 64, n.gone ? 0 : 1, true); v.setUint32(o + 68, own.uid || 0, true); v.setUint32(o + 72, own.gid || 0, true); v.setUint32(o + 80, 4096, true);
   }
-  entry(v, o, n) { if (n) { v.setBigUint64(o, BigInt(n.id), true); n.look++; this.attr(v, o + 40, n); } v.setBigUint64(o + 16, 1n, true); v.setBigUint64(o + 24, 1n, true); }       // Linux may believe it for a second
-  gotEntry(n, open) { const b = new Uint8Array(open ? 144 : 128); this.entry(new DataView(b.buffer), 0, n); if (open) b.set(open, 128); return n ? { out: b, node: n.id } : b; }
+  entry(v, o, n) { if (n) { v.setBigUint64(o, BigInt(n.id), true); n.look++; this.attr(v, o + 40, n); } v.setBigUint64(o + 16, this.share.folds ? 0n : 1n, true); v.setBigUint64(o + 24, 1n, true); }       // Linux may believe it for a second, but not where a file has several names
+  gotEntry(n, open) { const b = new Uint8Array(open ? 144 : 128); this.entry(new DataView(b.buffer), 0, n); if (open) b.set(open.out, 128); return n ? { out: b, node: n.id, undo: open && open.undo } : b; }
   gotAttr(n) { const b = new Uint8Array(104), v = new DataView(b.buffer); v.setBigUint64(0, 1n, true); this.attr(v, 16, n); return b; }
   gotOpen(fh, flags = 0) { const b = new Uint8Array(16), v = new DataView(b.buffer); v.setUint32(0, fh, true); v.setUint32(8, flags, true); return b; }
 
@@ -205,11 +225,11 @@ class FolderTree {
       case 3: return n.dir || n.draft || n.gone || this.fresh(n.at) ? this.gotAttr(n) : this.sweep(n.parent, n).then(k => k === n ? this.gotAttr(n) : E.STALE);
       case 14: return this.open(n, u32(0));
       case 15: return this.read(n, u64(8), u32(16));
-      case 18: { n.opens--; if (u32(0) === 1) n.writers--; const end = () => { if (n.gone && !n.opens) n.draft = null; this.drop(n); return 0; }; return n.draft && !n.writers ? this.inTurn(n, () => this.commit(n, !n.writers)).then(end) : end(); }
+      case 18: return this.release(n, u32(0) === 1, u32(12) >>> 31);
       case 27: { const fh = this.fh++; this.dirs.set(fh, null); return this.gotOpen(fh); }
       case 28: case 44: return this.readdir(n, u32(0), u32(8), u32(16), op === 44);
       case 29: this.dirs.delete(u32(0)); return 0;
-      case 25: return n.draft && u32(0) === 1 && u32(12) ? this.inTurn(n, () => this.commit(n, n.writers < 2, true)) : 0;       // FLUSH: a program closes it, and nobody else has got it from that one (see generic.patch)
+      case 25: return n.draft && u32(0) === 1 && u32(12) && n.writers < 2 ? this.inTurn(n, () => this.commit(n, n.writers < 2)) : 0;       // FLUSH: the last one that has it closes it (see generic.patch), and wants to know whether that worked
       case 20: return n.draft ? this.inTurn(n, () => this.commit(n)) : 0;
       case 30: return 0;
       case 6: case 13: ro(); return E.PERM;       // no links
@@ -225,9 +245,15 @@ class FolderTree {
   }
   open(n, flags) {
     if (n.dir) return Folders.E.ISDIR; const w = flags & 3; if (w && !this.share.write) return Folders.E.ROFS;
-    const go = () => { const stamp = n.file ? n.file.size + '/' + n.file.lastModified : '', keep = n.draft || n.stamp === stamp; n.stamp = stamp; n.opens++; if (w) n.writers++; const r = this.gotOpen(w ? 1 : 0, (keep ? 2 : 0) | (w ? 0 : 32));       // 2: Linux may keep what it has read, 32: no FLUSH
+    const go = () => { const stamp = n.file ? n.file.size + '/' + n.file.lastModified : '', keep = n.draft || n.stamp === stamp; n.stamp = stamp; n.opens++; if (w) n.writers++; const r = { out: this.gotOpen(w ? 1 : 0, (keep ? 2 : 0) | (w ? 0 : 32)), undo: () => this.release(n, w, true) };       // undo: whoever wanted it was killed       // 2: Linux may keep what it has read, 32: no FLUSH
       return flags & 512 && w && this.size(n) ? this.inTurn(n, () => { this.draft(n).truncate(0); this.wrote(n); return r; }) : r; };
     return n.draft || n.gone || this.fresh(n.at) && n.file ? go() : this.see(n).then(go);
+  }
+  // killed: a signal ended the program, so perhaps this is half of what it wanted to write
+  release(n, w, killed) {
+    n.opens--; if (w) n.writers--; const end = () => { if (!n.opens && n.draft && (n.gone || !n.draft.dirty)) n.draft = null; this.drop(n); return 0; }; if (!w || !n.draft || n.writers) return end();
+    if (killed && n.draft.dirty && !n.gone) { const d = n.draft; n.killed = true; setTimeout(() => { if (n.draft === d && n.killed && !n.writers && !this.all.stopped) { n.killed = false; this.inTurn(n, () => this.commit(n, !n.writers)); } }, Folders.LATE); return end(); }
+    return this.inTurn(n, () => this.commit(n, !n.writers)).then(end);
   }
   read(n, off, size) {
     if (n.draft) return this.inTurn(n, () => this.again(n, () => { if (!n.draft) return this.read(n, off, size); const l = n.draft.parts(off, off + size); return l.some(b => b instanceof Blob) ? new Blob(l).arrayBuffer().then(b => ({ pages: [new Uint8Array(b)] })) : { pages: l }; }));
@@ -257,57 +283,64 @@ class FolderTree {
   // f(), and once more if what the file held before cannot be read any more because it was changed on the computer
   again(n, f) { const r = f(); return !(r instanceof Promise) ? r : r.catch(async e => { if (n.gone || !['NotReadableError', 'NotFoundError'].includes(e.name)) throw e; await this.see(n); if (n.draft) await n.draft.rebase(n.file); return f(); }); }
   write(n, off, parts) {
-    const now = n.draft || n.gone || n.file && this.fresh(n.at); if (n.turn || !now) parts = parts.map(b => b.slice()); const size = parts.reduce((k, b) => k + b.length, 0), then = (r, f) => r instanceof Promise ? r.then(f) : f();
+    const now = n.draft || n.gone || n.file && this.fresh(n.at); if (n.turn || !now || (n.draft ? n.draft.from : n.file && n.file.size)) parts = parts.map(b => b.slice()); const size = parts.reduce((k, b) => k + b.length, 0), then = (r, f) => r instanceof Promise ? r.then(f) : f();
     const go = () => then(this.again(n, () => this.draft(n).write(off, parts)), () => { this.wrote(n); const b = new Uint8Array(8); new DataView(b.buffer).setUint32(0, size, true); return b; });
     return this.inTurn(n, () => n.draft || n.gone || n.file && this.fresh(n.at) ? go() : this.see(n).then(go));
   }
-  // What Linux has written goes to the computer.  last: nobody has the file open for writing any more; closing: one of those who have it open closes it
-  async commit(n, last = false, closing = false) {
+  // What Linux has written goes to the computer.  last: nobody has the file open for writing any more
+  async commit(n, last = false) {
     const d = n.draft; if (!d || n.gone) return 0; if (!d.dirty) { if (last) n.draft = null; return 0; } if (this.share.gone) return Folders.E.NOTCONN; if (!this.share.write) return Folders.E.ROFS;
-    const t = performance.now(); if (closing && t - n.stored < n.took * 10) return 0;       // a shell's output that a hundred programs write to and close; there is always a last one
     try {
       const h = await this.handle(n); try { if (d.from) { const f = await h.getFile(); if (f.size !== d.base.size || f.lastModified !== d.base.lastModified) await d.rebase(f); } await d.store(h); } catch (e) { if (e.name !== 'NotFoundError' || !d.whole) throw e; n.h = await (await this.handle(n.parent)).getFileHandle(n.name, { create: true }); await d.store(n.h); }       // somebody has deleted it on the computer
-      d.dirty = false; n.file = null; await this.see(n); n.stamp = n.file.size + '/' + n.file.lastModified; if (n.set) n.set.of = n.file.lastModified; n.draft = null; n.stored = performance.now(); n.took = n.stored - t; this.all.note(n, false); return 0;
-    } catch (e) { const r = this.why(e); if (last) { n.draft = null; n.at = 0; this.all.note(n, false); this.all.tell(this.share.name, 'failed', { path: this.path(n), why: e.message || String(e) }); } return r; }
+      if (n.seeing) await n.seeing.catch(() => {}); d.dirty = n.killed = false; n.file = null; await this.see(n); n.stamp = n.file.size + '/' + n.file.lastModified; if (n.set) n.set.of = n.file.lastModified; n.draft = null; this.all.note(n, false); return 0;
+    } catch (e) { const r = this.why(e); if (last) { n.draft = n.stamp = null; n.at = 0; this.all.note(n, false); this.all.tell(this.share.name, 'failed', { path: this.path(n), why: e.message || String(e) }); } return r; }
   }
-  async settle() { if (this.share.gone) return; await this.each([...this.all.dirty].filter(n => !n.writers && this.nodes.get(n.id) === n), 4, n => this.inTurn(n, () => this.commit(n))); }
-  async settleBelow(d) { await this.each([...this.all.dirty].filter(n => { for (let x = n; x; x = x.parent) if (x === d) return this.nodes.get(n.id) === n; return false; }), 4, async n => { const r = await this.inTurn(n, () => this.commit(n)); if (r) throw r; }); if (d.turn) await d.turn.catch(() => {}); }
-  added(d, name, h, mode) { const n = this.node(d, name, h); n.own = { mode: mode & 0o7777 }; n.at = performance.now(); n.mtime = Date.now(); d.kids.set(name, n); this.touched(d); return n; }
+  async settle() { if (this.share.gone) return; await this.each([...this.all.dirty].filter(n => !n.writers && !n.killed && this.nodes.get(n.id) === n), 4, n => this.inTurn(n, () => this.commit(n))); }
+  // before d gets another name.  Files in it that programs are still writing go on afterwards, with what they have
+  async settleBelow(d) { await this.each([...this.all.dirty].filter(n => { for (let x = n; x; x = x.parent) if (x === d) return this.nodes.get(n.id) === n; return false; }), 4, async n => { const r = await this.inTurn(n, () => n !== d && (n.writers || n.killed) ? 0 : this.commit(n)); if (r) throw r; }); if (d.turn) await d.turn.catch(() => {}); }
+  added(d, name, h, mode) { const n = this.node(d, name, h); n.own = { mode: mode & 0o7777 }; n.at = performance.now(); n.mtime = Date.now(); this.keep(d, n); this.touched(d); return n; }
   touched(d) { d.changed++; d.mtime = Date.now(); }
-  async create(d, name, mode, flags, open) {
-    let n = await this.lookup(d, name); if (n) { if (n.dir) return Folders.E.ISDIR; if (!open || flags & 128) return Folders.E.EXIST; const r = await this.open(n, flags); return typeof r === 'number' ? r : this.gotEntry(n, r); }
-    n = this.added(d, name, await (await this.handle(d)).getFileHandle(name, { create: true }), mode); n.file = new File([], name); return this.gotEntry(n, open ? this.open(n, flags) : null);
+  // A new and empty one.  What the browser does not show, links above all, is in the way and stays
+  async make(h, name, dir) {
+    const x = await (dir ? h.getDirectoryHandle(name, { create: true }) : h.getFileHandle(name, { create: true })); let f = null;
+    try { if (dir) await h.getDirectoryHandle(name); else f = await x.getFile(); } catch (e) { if (e.name !== 'NotFoundError') throw e; this.fail('EXIST'); } if (f && f.size) this.fail('EXIST'); return [x, f];
   }
-  async mkdir(d, name, mode) { if (await this.lookup(d, name)) return Folders.E.EXIST; const n = this.added(d, name, await (await this.handle(d)).getDirectoryHandle(name, { create: true }), mode); n.listed = performance.now(); return this.gotEntry(n); }
+  async create(d, name, mode, flags, open) {
+    let n = await this.now(d, name); if (n) { if (n.dir) return Folders.E.ISDIR; if (!open || flags & 128) return Folders.E.EXIST; const r = await this.open(n, flags); return typeof r === 'number' ? r : this.gotEntry(n, r); }
+    const [h, f] = await this.make(await this.handle(d), name, false); n = this.added(d, name, h, mode); n.file = f; return this.gotEntry(n, open ? this.open(n, flags) : null);
+  }
+  async mkdir(d, name, mode) { if (await this.now(d, name)) return Folders.E.EXIST; const n = this.added(d, name, (await this.make(await this.handle(d), name, true))[0], mode); n.listed = performance.now(); return this.gotEntry(n); }
   // A program that has a file open goes on with it when its name is gone.  The browser would not let it: so take a copy
   async orphan(n) {
-    if (n.dir || !n.opens) return; if (n.turn) await n.turn.catch(() => {}); if (!n.file && !n.draft) await this.see(n); const d = this.draft(n), l = [], B = 8 << 20; if (d.size > 256 << 20) return;
-    for (let a = 0; a < d.size; a += B) l.push(new Blob([await new Blob(d.parts(a, a + B)).arrayBuffer()])); d.base = new Blob(l); d.from = d.base.size; d.blocks.clear(); d.hot = 0;
+    if (n.dir || !n.opens) return; if (n.turn) await n.turn.catch(() => {}); if (!n.file && !n.draft) await this.see(n); const d = this.draft(n), l = [], B = 8 << 20; if (!d.base || d.from > 256 << 20) return;
+    for (let a = 0; a < d.from; a += B) l.push(new Blob([await d.base.slice(a, Math.min(a + B, d.from)).arrayBuffer()])); d.base = new Blob(l);
   }
   left(d, name, n) { if (d.kids.get(name) === n) d.kids.delete(name); this.touched(d); this.all.note(n, false); n.own = { ...n.own }; this.lose(n); }
   async remove(d, name, dir) {
     const n = await this.lookup(d, name); if (!n) return Folders.E.NOENT; if (n.dir !== dir) return dir ? Folders.E.NOTDIR : Folders.E.ISDIR; if (n.turn) await n.turn.catch(() => {}); await this.orphan(n);
-    await (await this.handle(d)).removeEntry(name); this.left(d, name, n); return 0;
+    await (await this.handle(d)).removeEntry(n.name); this.left(d, n.name, n); return 0;
   }
   moved(n) { n.h = null; n.at = 0; if (n.dir) { n.listed = 0; for (const k of n.kids.values()) this.moved(k); } }
   // Browsers can rename files only in some places.  Elsewhere a copy is made, and when it is complete the old one goes
   async rename(d, name, e, to, flags) {
-    const E = Folders.E, n = await this.lookup(d, name), t = await this.lookup(e, to); if (!n) return E.NOENT; if (flags & ~1) return E.INVAL; if (t && flags & 1) return E.EXIST; if (t === n) return 0;
-    if (t && t.dir !== n.dir) return t.dir ? E.ISDIR : E.NOTDIR; await this.settleBelow(n); if (t && t.dir) { await (await this.handle(e)).removeEntry(to); this.left(e, to, t); } else if (t) { if (t.turn) await t.turn.catch(() => {}); await this.orphan(t); }
-    const h = await this.handle(n), from = await this.handle(d), into = await this.handle(e), time = n.dir ? 0 : this.mtime(n), low = s => s.normalize().toLowerCase(); let done = false;
-    if (typeof h.move === 'function' && !this.share['nomove ' + h.kind]) try { await (d === e ? h.move(to) : h.move(into, to)); done = true; } catch (x) { if (x.name === 'NotFoundError') throw x; if (!t) this.share['nomove ' + h.kind] = true; }
-    if (!done) {
-      const same = d === e && low(name) === low(to), first = same ? `.${to}.vesper~` : to; let l; try { l = await this.copy(h, into, first, name); } catch (x) { if (!t) await into.removeEntry(first, { recursive: true }).catch(() => {}); throw x; }
-      await this.erase(from, l); if (same) { const x = n.dir ? await into.getDirectoryHandle(first) : await into.getFileHandle(first); await this.erase(into, await this.copy(x, into, to, first)); }
-    }
-    if (t && !t.dir) this.left(e, to, t); d.kids.delete(name); this.touched(d); n.parent = e; n.name = to; e.kids.set(to, n); this.touched(e); this.moved(n);
+    const E = Folders.E, n = await this.lookup(d, name); if (!n) return E.NOENT; if (flags & ~1) return E.INVAL; name = n.name; let t = await this.now(e, to), done = false; if (t === n) return 0;
+    if (t && flags & 1) return E.EXIST; if (t && t.dir !== n.dir) return t.dir ? E.ISDIR : E.NOTDIR; await this.settleBelow(n);
+    if (t && t.dir) { await (await this.handle(e)).removeEntry(t.name); this.left(e, t.name, t); t = null; } else if (t) { if (t.turn) await t.turn.catch(() => {}); await this.orphan(t); to = t.name; }
+    const h = await this.handle(n), from = await this.handle(d), into = await this.handle(e), time = n.dir ? 0 : this.mtime(n), made = [], can = 'nomove ' + h.kind;
+    try {
+      if (typeof h.move === 'function' && !this.share[can]) try { await (d === e ? h.move(to) : h.move(into, to)); done = true; } catch (x) { if (x.name === 'NotFoundError') throw x; if (!t) this.share[can] = true; }
+      if (!done) { let l; try { l = await this.copy(h, into, to, name, made, t); } catch (x) { await this.unmake(made); throw x; } await this.erase(from, l); }
+    } catch (x) { d.listed = e.listed = 0; throw x; }
+    if (t) this.left(e, to, t); d.kids.delete(name); this.touched(d); n.parent = e; n.name = to; this.keep(e, n); this.touched(e); this.moved(n);
     if (!n.dir) { await this.see(n).catch(() => {}); if (n.file && n.file.lastModified !== time) n.set = { time, of: n.file.lastModified }; } return 0;
   }
-  // -> what was copied, for erase(): [name, handle, what is in it, or the file as it was]
-  async copy(h, to, name, old) {
-    if (h.kind === 'directory') { const d = await to.getDirectoryHandle(name, { create: true }), l = [], r = []; for await (const x of h.entries()) l.push(x); await this.each(l, 8, async ([k, x]) => r.push(await this.copy(x, d, k, k))); return [old, h, r]; }
-    const f = await h.getFile(), t = await to.getFileHandle(name, { create: true }), w = await t.createWritable(); try { await w.write(f); await w.close(); } catch (e) { try { await w.abort(); } catch {} throw e; } if ((await t.getFile()).size !== f.size) throw new Error(`${name}: the copy is not complete`); return [old, h, f];
+  // -> what was copied, for erase(): [name, handle, what is in it, or the file as it was].  made: what is new because of it, for unmake()
+  async copy(h, to, name, old, made, over) {
+    if (this.share.gone) this.fail('NOTCONN'); if (h.kind === 'directory') { const [d] = await this.make(to, name, true), l = [], r = []; made.push({ to, name }); for await (const x of h.entries()) l.push(x); await this.each(l, 8, async ([k, x]) => r.push(await this.copy(x, d, k, k, made))); return [old, h, r]; }
+    const f = await h.getFile(), t = over ? await to.getFileHandle(name) : (await this.make(to, name, false))[0], m = { to, name, t, size: 0 }; if (!over) made.push(m); const w = await t.createWritable(); try { await w.write(f); await w.close(); } catch (e) { try { await w.abort(); } catch {} throw e; } m.size = f.size; if ((await t.getFile()).size !== f.size) throw new Error(`${name}: the copy is not complete`); return [old, h, f];
   }
+  // Only what copy() has made, and a folder only when nothing else is in it
+  async unmake(made) { for (const m of made.reverse()) try { if (!m.t || [0, m.size].includes((await m.t.getFile()).size)) await m.to.removeEntry(m.name); } catch {} }
   // One by one, only what was copied and is still the same.  What came or changed meanwhile stays, and what the browser does not show, such as links
   async erase(from, [name, h, l]) {
     if (h.kind === 'directory') { await this.each(l, 8, x => this.erase(h, x)); return from.removeEntry(name).catch(() => {}); } const f = await h.getFile(); if (f.size === l.size && f.lastModified === l.lastModified) await from.removeEntry(name);

@@ -145,12 +145,19 @@
 
 --- a/fs/fuse/file.c
 +++ b/fs/fuse/file.c
-@@ -488,6 +488,7 @@
+@@ -329,6 +329,7 @@
+ 	memset(ff->args, 0, sizeof(*ff->args));
+ 	ra->inarg.fh = ff->fh;
+ 	ra->inarg.flags = flags;
++	ra->inarg.release_flags = current->exit_code & 0x7f ? 1U << 31 : 0;	/* for arch/wasm/drivers/folder.c: a signal ended the program */
+ 	ra->args.in_numargs = 1;
+ 	ra->args.in_args[0].size = sizeof(struct fuse_release_in);
+ 	ra->args.in_args[0].value = &ra->inarg;
+@@ -488,6 +489,7 @@
  
  	memset(&inarg, 0, sizeof(inarg));
  	inarg.fh = ff->fh;
-+	inarg.padding = file_count(file) == 1;	/* for arch/wasm/drivers/folder.c: the last one */
++	inarg.padding = file_count(file) == 1 && !(current->exit_code & 0x7f);	/* for folder.c, too: the last one closes it itself */
  	inarg.lock_owner = fuse_lock_owner_id(fm->fc, id);
  	args.opcode = FUSE_FLUSH;
  	args.nodeid = get_node_id(inode);
-

@@ -149,7 +149,7 @@ const handlers = {
       m = new Machine({
         unpack: UNPACK && !d.relay ? new Unpacker({ wasm: UNPACK, irq: () => { if (m && m.x && !m.halted) m.irq(IRQ.UNPACK); }, log: s => send({ t: 'log', s }) }) : null,
         memoryMB: d.memory, startMB: d.start, disks, folders, console: consoleOut, sound, fb: setupFb, pause: () => { if (outSize) flushOut(); },
-        halt: async why => { flushOut(); await folders.settle(); await disk.finish(); send({ t: 'halt', why }); },
+        halt: async why => { flushOut(); folders.stopped = true; await folders.settle(); await disk.finish(); send({ t: 'halt', why }); },
         panic: s => { flushOut(); send({ t: 'panic', s }); },
         crash: e => { flushOut(); send({ t: 'crash', s: String(e && e.stack || e) }); },
         log: s => send({ t: 'log', s }),
