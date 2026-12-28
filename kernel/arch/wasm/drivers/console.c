@@ -36,6 +36,7 @@ struct con {
 	spinlock_t lock;
 	struct work_struct resize;
 	u32 n;			/* bytes in out[] */
+	u32 window;		/* WINDOW, for a moment more after Ctrl+C */
 	bool throttled, waiting;
 	u8 out[OUT];
 };
@@ -99,8 +100,11 @@ static unsigned int con_write_room(struct tty_struct *tty)
 	struct con *c = tty->driver_data;
 	u32 n = con_ahead(c);
 
-	if (n < WINDOW)
-		return WINDOW - n;
+	/* never just a few: the line discipline needs two for a newline and eight for a tab, and would sleep without a word to us */
+	if (n <= WINDOW / 2)
+		c->window = WINDOW;
+	if (n + 16 <= c->window)
+		return c->window - n;
 	c->waiting = true;
 	return 0;
 }
@@ -133,9 +137,13 @@ static void con_flush_chars(struct tty_struct *tty)
 	con_flush(c);
 	spin_unlock_irqrestore(&c->lock, flags);
 }
+/* Ctrl+C: what comes next, ^C and a prompt, does not wait for what the program had written.  The ^C would come after the prompt then */
 static void con_flush_buffer(struct tty_struct *tty)
 {
-	((struct con *)tty->driver_data)->n = 0;
+	struct con *c = tty->driver_data;
+
+	c->n = 0;
+	c->window = max_t(u32, WINDOW, con_ahead(c) + 1024);
 	tty_wakeup(tty);
 }
 static void con_send_xchar(struct tty_struct *tty, u8 ch) { con_give(tty->driver_data, &ch, 1); }
@@ -178,6 +186,7 @@ static int con_activate(struct tty_port *port, struct tty_struct *tty)
 	struct con *c = container_of(port, struct con, port);
 
 	c->throttled = c->waiting = false;
+	c->window = WINDOW;
 	if (c->r->cols) {
 		tty->winsize.ws_col = c->r->cols;
 		tty->winsize.ws_row = c->r->rows;

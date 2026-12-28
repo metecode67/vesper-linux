@@ -172,7 +172,8 @@ function termKey(t, e) {
   if (!f) return true; e.preventDefault(); f(); return false;
 }
 function setFont(n) { cfg.font = clamp(n || 14, 8, 32); saveCfg(); for (const w of TermWin.all) w.zoom(0); }
-function termOut(port, b) { const n = b.length, seen = () => post({ t: 'seen', port, n }), t = terms.get(port); if (!t) return seen(); t.term.write(b, seen); const w = t.host; if (!w) return; if (w.at !== t) t.tab.classList.add('news'); if (Win.active !== w.win) w.win.task.classList.add('news'); }
+// The machine is told what was drawn, and a program that is too far ahead waits (drivers/console.c).  A page that nobody sees draws rarely: there up to 8 MB may gather, so that programs go on
+function termOut(port, b) { const n = b.length, seen = () => post({ t: 'seen', port, n }), t = terms.get(port); if (!t) return seen(); const early = document.hidden && (t.behind || 0) < 8e6; t.behind = (t.behind || 0) + n; if (early) seen(); t.term.write(b, () => { t.behind -= n; if (!early) seen(); }); const w = t.host; if (!w) return; if (w.at !== t) t.tab.classList.add('news'); if (Win.active !== w.win) w.win.task.classList.add('news'); }
 // newShell(): a login shell; with a command, that, in a terminal of its own.  o: cwd, into: a TermWin for a new tab, font, i and n of a program in the menu
 function newShell(cmd, name, o = {}) {
   const c = terms.get(0), back = () => { c.into(o.into || new TermWin(c.name, o)); return c; };

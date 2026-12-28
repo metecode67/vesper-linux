@@ -11,7 +11,7 @@ class Port {
   got = 0; queued = 0; max = 0; calls = 0; parts = [];
   get out() { if (this.parts.length > 1) this.parts = [Buffer.concat(this.parts).subarray(-300000)]; return this.parts.length ? this.parts[0].toString('latin1') : ''; }
   set out(s) { this.parts = []; }
-  add(b) { this.parts.push(b); if (this.parts.length > 20000) this.out; }
+  add(b) { this.parts.push(Buffer.from(b)); if (this.parts.length > 20000) this.out; }
 }
 const ports = Array.from({ length: 64 }, () => new Port());
 function output(port, b) {
@@ -41,8 +41,8 @@ const open = p => { m.resize(p, 100, 30); ports[p].out = ''; m.ctlInput(Buffer.c
   await sh('cp /tmp/paste /tmp/a; cat /tmp/a /tmp/a /tmp/a /tmp/a /tmp/a > /tmp/b'); const p1 = ports[1], flood = async (c, n) => { p1.got = p1.calls = p1.max = 0; type(c, 1); const t = now(); await until(() => p1.got >= n, 60000); return `${ms(now() - t)}, ${(n / 1e6 / (now() - t) * 1e3).toFixed(0)} MB/s, in ${p1.calls} pieces`; };
   say('cat of a file with 10 MB', await flood('cat /tmp/b\n', 10e6)); await wait(300); say('seq 1000000', await flood('seq 1000000\n', 7888896)); await wait(300);
   // a page that draws 5 MB per second: how much waits there, and how soon is Ctrl+C obeyed?
-  slow = 5000; p1.max = 0; type('yes 0123456789012345678901234567890123456789\n', 1); await wait(1500); const waits = p1.queued; ports[1].out = ''; t = now(); type('\x03', 1); await until(() => /\$ $/.test(plain(1)), 60000); const took = now() - t; slow = 0;
-  say('yes, on a slow page: waiting there, Ctrl+C works after', `${(waits / 1e6).toFixed(1)} MB, ${ms(took)}`); check('the program waits for the page', waits < 2e6 && took < 1000, `${waits} ${took}`);
+  slow = 5000; p1.max = 0; type('yes 0123456789012345678901234567890123456789\n', 1); await wait(1000); const before = p1.got; await wait(1500); const waits = p1.max, more = p1.got - before; ports[1].out = ''; t = now(); type('\x03', 1); await until(() => /\$ $/.test(plain(1)), 60000); const took = now() - t; slow = 0;
+  say('yes, on a slow page: waiting there, Ctrl+C works after', `${(waits / 1e6).toFixed(1)} MB, ${ms(took)}`); check('the program waits for the page', waits < 2e6 && took < 1000, `${waits} ${took}`); check('and goes on when the page has drawn', MARK || more > 1e6, more);
   if (!MARK) {
     slow = 5000; r = await sh('stty size; head -c 3000000 /dev/zero | tr "\\0" x | fold -w 90 | tee /tmp/c | cat; sha256sum < /tmp/c', 20000, 1); slow = 0; check('nothing is lost on the way', plain(1).includes('x'.repeat(90)) && p1.queued === 0, r.slice(-200));
     for (let p = 2; p < 20; p++) { open(p); if (!await until(() => prompt(p), 5000)) { check(`terminal ${p}`, false, plain(p)); break; } } check('twenty terminals at the same time', prompt(19), plain(19)); check('each has its size', await sh('stty size; tty', 5000, 19) === '30 100\n/dev/hvc19', plain(19));
