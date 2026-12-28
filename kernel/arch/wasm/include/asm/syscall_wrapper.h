@@ -43,33 +43,5 @@ extern long __x64_sys_ni_syscall(const struct pt_regs *regs);
 	{								\
 		return sys_ni_syscall();				\
 	}
-
-/*
- * The system calls of 32-bit programs that need other code.  x86_int80() has
- * put the arguments where x86_64 has them.
- */
-#define COMPAT_SYSCALL_DEFINEx(x, name, ...)				\
-	static long __se_compat_sys##name(__MAP(x, __SC_LONG, __VA_ARGS__)); \
-	static inline long __do_compat_sys##name(__MAP(x, __SC_DECL, __VA_ARGS__)); \
-	long __x64_compat_sys##name(const struct pt_regs *regs);	\
-	long __x64_compat_sys##name(const struct pt_regs *regs)		\
-	{								\
-		return __se_compat_sys##name(SC_X86_64_REGS_TO_ARGS(x, __VA_ARGS__)); \
-	}								\
-	static long __se_compat_sys##name(__MAP(x, __SC_LONG, __VA_ARGS__)) \
-	{								\
-		return __do_compat_sys##name(__MAP(x, __SC_DELOUSE, __VA_ARGS__)); \
-	}								\
-	static inline long __do_compat_sys##name(__MAP(x, __SC_DECL, __VA_ARGS__))
-
-#define COMPAT_SYSCALL_DEFINE0(name)					\
-	long __x64_compat_sys_##name(const struct pt_regs *__unused);	\
-	long __x64_compat_sys_##name(const struct pt_regs *__unused)
-
-#define COND_SYSCALL_COMPAT(name)					\
-	__weak long __x64_compat_sys_##name(const struct pt_regs *__unused); \
-	__weak long __x64_compat_sys_##name(const struct pt_regs *__unused) \
-	{								\
-		return sys_ni_syscall();				\
-	}
+#define COND_SYSCALL_COMPAT(name)
 #endif

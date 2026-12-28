@@ -9,9 +9,8 @@
 struct task_struct;
 
 #define TASK_SIZE_MAX		((1UL << 47) - PAGE_SIZE)
-#define IA32_PAGE_OFFSET	0xffffe000UL
-#define TASK_SIZE		(test_thread_flag(TIF_ADDR32) ? IA32_PAGE_OFFSET : TASK_SIZE_MAX)
-#define TASK_SIZE_OF(t)		(test_tsk_thread_flag(t, TIF_ADDR32) ? IA32_PAGE_OFFSET : TASK_SIZE_MAX)
+#define TASK_SIZE		TASK_SIZE_MAX
+#define TASK_SIZE_OF(t)		TASK_SIZE_MAX
 #define TASK_UNMAPPED_BASE	PAGE_ALIGN(TASK_SIZE / 3)
 #define STACK_TOP		TASK_SIZE
 #define STACK_TOP_MAX		TASK_SIZE_MAX
@@ -41,7 +40,6 @@ struct thread_struct {
 #define KSTK_ESP(t)	(task_pt_regs(t)->sp)
 
 void start_thread(struct pt_regs *regs, unsigned long ip, unsigned long sp);
-void compat_start_thread(struct pt_regs *regs, u32 ip, u32 sp);
 static inline unsigned long __get_wchan(struct task_struct *p) { return 0; }
 void cpu_relax(void);
 #define cpu_relax cpu_relax

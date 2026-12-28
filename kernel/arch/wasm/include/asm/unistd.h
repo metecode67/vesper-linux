@@ -21,18 +21,7 @@
 #define __ARCH_WANT_SYS_FORK
 #define __ARCH_WANT_SYS_VFORK
 #define __ARCH_WANT_SYS_CLONE
-/* for 32-bit programs */
-#include <asm/unistd_32_ia32.h>
-#define IA32_NR_syscalls	(__NR_ia32_syscalls)
-#define __ARCH_WANT_COMPAT_STAT
-#define __ARCH_WANT_COMPAT_SYS_PREADV64
-#define __ARCH_WANT_COMPAT_SYS_PWRITEV64
-#define __ARCH_WANT_COMPAT_SYS_PREADV64V2
-#define __ARCH_WANT_COMPAT_SYS_PWRITEV64V2
-#define __ARCH_WANT_SYS_OLDUMOUNT
-#define __ARCH_WANT_SYS_OLD_GETRLIMIT
-#define __ARCH_WANT_SYS_OLD_UNAME
-#define __ARCH_WANT_SYS_SIGNAL
-#define __ARCH_WANT_SYS_TIME32
-#define __ARCH_WANT_SYS_UTIME32
+#undef __ARCH_WANT_OLD_STAT
+#undef __ARCH_WANT_SYS_SIGPROCMASK
+#undef __ARCH_WANT_SYS_SOCKETCALL
 #endif
