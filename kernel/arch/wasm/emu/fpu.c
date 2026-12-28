@@ -825,6 +825,63 @@ void x86_fxrstor(struct x86_fpu *f, const void *buf512)
 	__builtin_memcpy(f->xmm, b + 160, 256);
 }
 
+/* what: a bit for each of the x87, SSE and AVX.  In the image of a task that is not running, no "upper" means zeros. */
+void x86_xsave(struct x86_fpu *f, void *buf832, u32 what)
+{
+	u8 *b = buf832, fx[512] __attribute__((aligned(8)));
+
+	x86_fxsave(f, fx);
+	if (what & 1) {
+		__builtin_memcpy(b, fx, 24);
+		__builtin_memcpy(b + 32, fx + 32, 128);
+	}
+	if (what & 6)
+		__builtin_memcpy(b + 24, fx + 24, 8);
+	if (what & 2)
+		__builtin_memcpy(b + 160, fx + 160, 256);
+	if (what & 4) {
+		if (f->upper)
+			__builtin_memcpy(b + 576, f->ymmh, 256);
+		else
+			__builtin_memset(b + 576, 0, 256);
+	}
+	*(u64 *)(b + 512) = (*(u64 *)(b + 512) & ~(u64)what) | (what & (f->upper ? 7 : 3));
+}
+
+void x86_xrstor(struct x86_fpu *f, const void *buf832, u32 what)
+{
+	u8 fx[512] __attribute__((aligned(8)));
+	const u8 *b = buf832;
+	u32 there = *(const u64 *)(b + 512) & what, k;
+
+	x86_fxsave(f, fx);
+	if (what & 1) {
+		__builtin_memset(fx, 0, 24);
+		__builtin_memset(fx + 32, 0, 128);
+		*(u16 *)fx = 0x37f;
+	}
+	if (there & 1) {
+		__builtin_memcpy(fx, b, 24);
+		__builtin_memcpy(fx + 32, b + 32, 128);
+	}
+	if (what & 6)
+		__builtin_memcpy(fx + 24, b + 24, 4);
+	if (there & 2)
+		__builtin_memcpy(fx + 160, b + 160, 256);
+	else if (what & 2)
+		__builtin_memset(fx + 160, 0, 256);
+	x86_fxrstor(f, fx);
+	if (!(what & 4))
+		return;
+	for (k = 0; there & 4 && k < 32; k++)
+		if (((const u64 *)(b + 576))[k]) {
+			__builtin_memcpy(f->ymmh, b + 576, 256);
+			f->upper = 1;
+			return;
+		}
+	x86_upper_zero(f);
+}
+
 /* ------------------------------------------------------------- dispatch */
 
 static struct xf quiet_load(struct x86_cpu *c, struct xf x)

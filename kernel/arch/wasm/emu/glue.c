@@ -2,6 +2,7 @@
 /* What the emulator needs from the kernel. */
 #include <linux/mm.h>
 #include <linux/random.h>
+#include <linux/sched/task.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
@@ -19,9 +20,11 @@ void x86_jit_retire(u32 slot) { host_jit_retire(slot); }
 /* The machine may have been saved on another computer. */
 void x86_ask_simd(void)
 {
-	extern u32 x86_simd;
+	extern u32 x86_simd, x86_fused;
+	u32 v = host_simd();
 
-	x86_simd = host_simd();
+	x86_simd = v & 1;
+	x86_fused = v & 2;
 }
 static int __init simd_setup(void)
 {
@@ -29,6 +32,15 @@ static int __init simd_setup(void)
 	return 0;
 }
 early_initcall(simd_setup);
+
+/* vesper.cpu=v3: tell all programs that there is AVX, not only those that "v3" starts */
+bool x86_v3(void) { return current->thread.v3; }
+static int __init cpu_setup(char *s)
+{
+	init_task.thread.v3 = !strcmp(s, "v3");	/* what is forked and started from there keeps it */
+	return 1;
+}
+__setup("vesper.cpu=", cpu_setup);
 
 /* jit=N[,M[,L]]: translate blocks after N executions, along with those that ran M times, at most L instructions together; 0: never */
 static int __init jit_setup(char *s)

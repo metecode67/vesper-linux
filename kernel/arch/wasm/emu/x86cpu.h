@@ -226,6 +226,12 @@ static inline void x86_set_eflags(struct x86_cpu *c, u64 fl)
 void x86_fxsave(struct x86_fpu *f, void *buf512);
 void x86_fxrstor(struct x86_fpu *f, const void *buf512);
 void x86_fpu_init_state(struct x86_fpu *f);
+/* The XSAVE image: FXSAVE, a header, upper halves of the 256-bit registers. */
+#define X86_XSAVE_SIZE 832
+#define X86_XFEATURES 7ULL			/* x87, SSE, AVX */
+void x86_xsave(struct x86_fpu *f, void *buf832, u32 what);
+void x86_xrstor(struct x86_fpu *f, const void *buf832, u32 what);
+bool x86_v3(void);				/* may this program know that there is AVX? */
 void x86_forget_code(u32 pages);
 void x86_ask_simd(void);
 void x86_code_flush_page(u64 pfn);	/* drop translations of one page */

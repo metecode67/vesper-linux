@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
-/* x86_64 signal frames: struct rt_sigframe with an FXSAVE image. */
+/*
+ * x86_64 signal frames: struct rt_sigframe with an FXSAVE image, or an XSAVE
+ * image for programs that use AVX or were told of it.
+ */
 #include <linux/sched.h>
 #include <linux/sched/signal.h>
 #include <linux/freezer.h>
@@ -21,6 +24,8 @@ struct rt_sigframe {
 	/* fp state follows */
 };
 #define FXSIZE 512
+#define XFRAME (X86_XSAVE_SIZE + FP_XSTATE_MAGIC2_SIZE)
+#define SW_BYTES 464		/* in the FXSAVE image: struct _fpx_sw_bytes */
 
 /* flags sigreturn may change */
 #define FIX_EFLAGS (FL_AC | FL_OF | FL_DF | FL_TF | FL_SF | FL_ZF | FL_AF | FL_PF | FL_CF | FL_RF)
@@ -30,25 +35,40 @@ static int setup_frame(struct ksignal *ksig, struct pt_regs *regs, sigset_t *set
 	struct rt_sigframe __user *frame;
 	unsigned long sp = regs->sp, fp;
 	bool onstack = on_sig_stack(sp), entering = false;
+	struct x86_fpu *fpu = (struct x86_fpu *)&current->thread.fpu;
 	struct sigcontext_64 sc = { 0 };
-	u8 fx[FXSIZE];
+	u8 fx[XFRAME] __aligned(8);
+	u32 size = FXSIZE;
+
+	x86_fpu_sync(current);
+	if (unlikely(fpu->upper || current->thread.v3))
+		size = XFRAME;
 
 	sp -= 128;		/* red zone */
 	if ((ksig->ka.sa.sa_flags & SA_ONSTACK) && sas_ss_flags(regs->sp) == 0) {
 		sp = current->sas_ss_sp + current->sas_ss_size;
 		entering = true;
 	}
-	fp = round_down(sp - FXSIZE, 64);
+	fp = round_down(sp - size, 64);
 	sp = round_down(fp - sizeof(*frame), 16) - 8;
 	if ((onstack || entering) && !__on_sig_stack(sp))
 		return -EFAULT;
 	frame = (void __user *)sp;
-	if (!access_ok(frame, fp + FXSIZE - sp))
+	if (!access_ok(frame, fp + size - sp))
 		return -EFAULT;
 
-	x86_fpu_sync(current);
-	x86_fxsave((struct x86_fpu *)&current->thread.fpu, fx);
-	if (copy_to_user((void __user *)fp, fx, FXSIZE))
+	if (likely(size == FXSIZE)) {
+		x86_fxsave(fpu, fx);
+	} else {
+		memset(fx, 0, sizeof(fx));
+		x86_xsave(fpu, fx, X86_XFEATURES);
+		*(struct _fpx_sw_bytes *)(fx + SW_BYTES) = (struct _fpx_sw_bytes) {
+			.magic1 = FP_XSTATE_MAGIC1, .extended_size = XFRAME,
+			.xfeatures = X86_XFEATURES, .xstate_size = X86_XSAVE_SIZE,
+		};
+		*(u32 *)(fx + X86_XSAVE_SIZE) = FP_XSTATE_MAGIC2;
+	}
+	if (copy_to_user((void __user *)fp, fx, size))
 		return -EFAULT;
 	if (!(ksig->ka.sa.sa_flags & SA_RESTORER))
 		return -EFAULT;
@@ -64,7 +84,7 @@ static int setup_frame(struct ksignal *ksig, struct pt_regs *regs, sigset_t *set
 	sc.fpstate = fp;
 
 	if (put_user(ksig->ka.sa.sa_restorer, (__sigrestore_t __user *)&frame->pretcode) ||
-	    put_user(UC_SIGCONTEXT_SS | UC_STRICT_RESTORE_SS, &frame->uc.uc_flags) ||
+	    put_user(UC_SIGCONTEXT_SS | UC_STRICT_RESTORE_SS | (size == FXSIZE ? 0 : UC_FP_XSTATE), &frame->uc.uc_flags) ||
 	    put_user(0, (unsigned long __user *)&frame->uc.uc_link) ||
 	    __save_altstack(&frame->uc.uc_stack, regs->sp) ||
 	    copy_to_user(&frame->uc.uc_mcontext, &sc, sizeof(sc)) ||
@@ -173,11 +193,20 @@ SYSCALL_DEFINE0(rt_sigreturn)
 	regs->orig_ax = -1;
 
 	if (sc.fpstate) {
-		u8 fx[FXSIZE];
+		struct x86_fpu *fpu = (struct x86_fpu *)&current->thread.fpu;
+		u8 fx[XFRAME] __aligned(8);
+		struct _fpx_sw_bytes *sw = (void *)(fx + SW_BYTES);
 
 		if (copy_from_user(fx, (void __user *)sc.fpstate, FXSIZE))
 			goto bad;
-		x86_fxrstor((struct x86_fpu *)&current->thread.fpu, fx);
+		if (unlikely(sw->magic1 == FP_XSTATE_MAGIC1 && sw->extended_size == XFRAME && sw->xstate_size == X86_XSAVE_SIZE) &&
+		    !copy_from_user(fx + FXSIZE, (void __user *)(sc.fpstate + FXSIZE), XFRAME - FXSIZE) &&
+		    *(u32 *)(fx + X86_XSAVE_SIZE) == FP_XSTATE_MAGIC2) {
+			x86_xrstor(fpu, fx, X86_XFEATURES);
+		} else {
+			x86_fxrstor(fpu, fx);
+			x86_upper_zero(fpu);
+		}
 		x86_fpu_reload(current);
 	} else {
 		x86_fpu_reset(current);

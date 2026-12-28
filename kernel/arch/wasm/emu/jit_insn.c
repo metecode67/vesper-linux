@@ -2888,8 +2888,8 @@ rare:
 	fallback();
 	/* the interpreter has moved rip on; after a jump we must follow it */
 	if (x86_insn_ends_block(i) || op == M1(0xae) || op == V1(0xae)) {
-		if (op == M1(0xae) || op == V1(0xae)) {	/* ldmxcsr, fxrstor: the FP mode may have changed */
-			if ((i->modrm >> 3 & 7) != 2 && (i->modrm >> 3 & 7) != 1)
+		if (op == M1(0xae) || op == V1(0xae)) {	/* ldmxcsr, fxrstor, xrstor: the FP mode may have changed */
+			if ((i->modrm >> 3 & 7) != 2 && (i->modrm >> 3 & 7) != 1 && (i->modrm >> 3 & 7) != 5)
 				return;
 			if (i->mod3)
 				return;

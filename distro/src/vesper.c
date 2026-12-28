@@ -33,6 +33,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
+#include <sys/syscall.h>
 #include <sys/sysinfo.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -1099,6 +1100,21 @@ static int power_main(const char *name, int argc, char **argv)
 	return 0;
 }
 
+/* v3 PROGRAM: AVX works for every program, but CPUID tells only those of it that are started this way */
+static int v3_main(int argc, char **argv)
+{
+	if (argc < 2) {
+		fprintf(stderr, "v3 PROGRAM [ARGUMENTS]: tell a program that this processor has AVX, AVX2, FMA and BMI (x86-64-v3).\n"
+			"For programs that refuse to start without them. The others run without v3, too, and are often faster that way.\n");
+		return 2;
+	}
+	if (syscall(SYS_arch_prctl, 0x5601, 1))		/* ARCH_SET_V3 */
+		perror("v3");
+	execvp(argv[1], argv + 1);
+	fprintf(stderr, "v3: %s: %s\n", argv[1], strerror(errno));
+	return errno == ENOENT ? 127 : 126;
+}
+
 int main(int argc, char **argv)
 {
 	const char *n = strrchr(argv[0], '/');
@@ -1112,7 +1128,8 @@ int main(int argc, char **argv)
 	if (!strcmp(n, "open") || !strcmp(n, "xdg-open")) return open_main(argc, argv);
 	if (!strcmp(n, "clip")) return clip_main(argc, argv);
 	if (!strcmp(n, "onscreen")) return onscreen_main(argc, argv);
+	if (!strcmp(n, "v3")) return v3_main(argc, argv);
 	if (!strcmp(n, "poweroff") || !strcmp(n, "reboot") || !strcmp(n, "halt")) return power_main(n, argc, argv);
-	fprintf(stderr, "vesper: call me init, vesperd, svc, dl, open, clip, onscreen, poweroff, reboot or halt\n");
+	fprintf(stderr, "vesper: call me init, vesperd, svc, dl, open, clip, onscreen, v3, poweroff, reboot or halt\n");
 	return 2;
 }

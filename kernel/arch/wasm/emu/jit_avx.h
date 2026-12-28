@@ -485,7 +485,8 @@ static bool vex(void)
 		END();
 		c32(0); lset(L_YF);
 		END();
-		J.yused |= !J.yused;		/* so that L_YF is looked after */
+		if (!J.yused)			/* so that L_YF is looked after */
+			J.yused = j_local_used[L_Y0] = 1;
 		J.yzero = 0xffff;
 		return true;
 
