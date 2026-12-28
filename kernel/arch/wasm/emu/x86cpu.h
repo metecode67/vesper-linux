@@ -139,8 +139,11 @@ struct x86_fpu {
 	u8  tags;				/* bit set: register in use */
 	u16 fop;
 	u64 fip, fdp;
+	double fv[8];				/* value of st[k] if it is not a NaN; else st[k] holds it */
+	u32 fvs, pad1;				/* 0: fv has nothing but NaNs */
 	u32 pad[4];
 };
+void x86_fpu_plain(struct x86_fpu *f);		/* everything to st[] */
 
 /* gen has JC_TB set if fn is the address of a block to interpret */
 struct x86_jc { u64 rip; u32 fn; u16 entry, gen; };
@@ -197,6 +200,8 @@ struct x86_cpu {
 	struct x86_ctx *ctx;	/* of the address space that is loaded */
 	struct x86_jc jc[JC_SIZE];
 	u8 dummy[4096];
+	double xv[8];		/* translated x87 code: its registers, see jit_x87.h */
+	struct fp80 xext[9];	/* those that are no double */
 };
 
 extern struct x86_cpu x86;
