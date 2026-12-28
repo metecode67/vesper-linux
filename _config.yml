@@ -1,0 +1,12 @@
+# Serve the generated desktop and its machine files from the root of main.
+exclude:
+  - distro
+  - kernel
+  - tests
+  - tools
+  - web
+  - build.sh
+  - run.sh
+  - README.md
+  - LICENSE
+  - irrsh.txt

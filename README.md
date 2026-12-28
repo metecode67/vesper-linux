@@ -87,9 +87,17 @@ Code that runs often is translated to WebAssembly modules while it runs, the x87
 only the translations of the 16 bytes they touched. Both halves are tested with random programs against a real
 processor (`tests/emu`).
 
+The emulator translates a block after 3,000 visits, includes neighbouring blocks seen at least 300 times, and starts with a limit of 800 instructions per region. What it translates first leaves out what other
+regions have already, so the browser has less to compile while a program starts; a region that then keeps leaving is translated again, with more in it. To compare with other settings, add `jit=3000,100,1600` to the
+kernel command line in *Settings > Machine* and restart the guest. A saved session keeps its settings.
+
 **The desktop** is the page. In the machine runs `dusk`, a Wayland compositor on wlroots that has no screen and draws nothing: it
 hands the pixels of every surface to the page through `/dev/hostwin`, where the browser puts them together, and gets keys and
-pointer back. X11 programs come through Xwayland, which starts with the first of them. The file manager is HTML, too (`web/files.js`, `jobs.js`), and
+pointer back. On browsers with WebAssembly SIMD, the kernel processes up to sixteen opaque pixels at a time
+for software windows. It converts translucent pixels in groups of four, preserving the original rounding and clearing
+fully transparent pixels. The page builder generates the extra instructions from the linked kernel's function layout
+(`kernel/arch/wasm/drivers/pixels-simd.js`). The worker selects them while decompressing the kernel. The original
+converter handles short tails and older processors. X11 programs come through Xwayland, which starts with the first of them. The file manager is HTML, too (`web/files.js`, `jobs.js`), and
 asks `filesd` in the machine through `/dev/hostfiles`. Their protocols are described at the top of `distro/src/dusk.c` and `filesd.c`.
 
 **Terminals** are a tty driver of the kernel (`arch/wasm/drivers/console.c`): the page says how much it has drawn, and a program that is 256 KB ahead of that sleeps.
@@ -105,8 +113,20 @@ stream of a program becomes one of the card's.
 **3D graphics** need no driver of ours in the machine: the kernel sees a virtio graphics card (its own `virtio-gpu` driver, with
 `arch/wasm/drivers/gpu.c` as the bus), and Mesa speaks to it with its driver for virtual machines, virgl. The card is `web/gpu.js`: it carries
 out Mesa's command stream with WebGL 2 and translates its shaders from TGSI to GLSL (`web/tgsi.js`). Pictures go from there to the windows
-without a copy. Direct3D is Wine's translation to OpenGL. `tests/gl` draws some 300 small pictures and compares them with those
+without a copy. When a program updates a buffer, the renderer tracks the changed byte range so it can upload just the
+affected texels and repack only the affected vertices. The emulated GPU copies scattered vertex and index data
+directly into its buffers. It reuses shader setup when the next object changes only a uniform or switches to
+a texture with the same channel mapping.
+
+The renderer joins adjacent lists of complete triangles, lines or points, including indexed meshes. It checks
+index data for WebGL restart markers before joining and repeats the check after a write. Strips, fans and incomplete
+primitives keep their original boundaries. Where available, `WEBGL_multi_draw` can submit separate ranges together. Direct3D is Wine's translation to OpenGL. `tests/gl` draws some 300 small pictures and compares them with those
 of Mesa on a real processor.
+
+**Checking game performance.** Hover over the load meter or click it and look under *Processor* in System Monitor.
+The FPS counter measures frames sent to the busiest WebGL window each second. The browser can display fewer frames,
+and another active window can take the lead. *Software 3D* means WebGL 2 is off or unavailable.
+To compare game settings, use the same scene and window size. If reducing the resolution helps, try a smaller game window.
 
 **Saving the running machine** means copying its memory, but the WebAssembly stacks of its tasks cannot be copied. So the kernel's own freezer
 first brings every program to the way back to user mode, and its threads into their main loops, where they can start again on an
@@ -214,11 +234,13 @@ from `https://` needs a `wss://` address for another computer, so put a TLS prox
 
 ## Building
 
-    git clone --single-branch https://github.com/metecode67/vesper-linux
+    git clone --single-branch --filter=blob:none --sparse https://github.com/metecode67/vesper-linux
     cd vesper-linux
+    git sparse-checkout set distro kernel tests tools web
     ./build.sh
 
-(`--single-branch` leaves out the 238 MB of the website.) This downloads what is not written here, builds and writes `vesper.html`. It needs Linux on x86_64, about 9 GB of disk and:
+This checkout skips the 238 MB of published machine files. The build fetches dependencies and writes `vesper.html`.
+It needs Linux on x86_64, about 9 GB of disk and the following tools.
 clang, lld and llvm 18, g++, make, flex, bison, bc, cmake, ninja, python3, perl, dpkg, ar, curl, xz, patch, openssl and Node.js 24. Wine makes its
 C: drive and Java its image in a chroot, so run it as root or where user namespaces are allowed. `WINE=0` leaves Wine out,
 `JAVA=0` leaves Java out: `WINE=0 JAVA=0 ./build.sh`. `MINECRAFT=0` leaves out the libraries for it.
@@ -231,7 +253,7 @@ checksums in their lists, Alpine's list by its signature; so two builds some wee
 | `tools/kernel.sh`, `tools/kernel.sh emu` | rebuild the kernel, or only the emulator |
 | `distro/build.sh` | rebuild the file system (`ZL=3` for a quick one) |
 | `node tools/mkhtml.js OUT.html` | pack the page (`FAST=1` for a quick one) |
-| `SITE=1 node tools/mkhtml.js DIR` | the page for a web server, with the system in files next to it; the branch `gh-pages` holds this |
+| `SITE=1 node tools/mkhtml.js build/site` | pack the web version with its machine files for [GitHub Pages](#github-pages) |
 | `./run.sh -m 1024 -i build/initrd.cpio -d build/root.sqfs -a vesper.ram --net 1 --in 'uname -a\npoweroff -f'` | boot in Node |
 | `node tests/desktop.js vesper.html` or a URL | the desktop, the file manager, and Wayland, X11, Windows and Java programs in Chromium; with `OLD=1` as on a processor without SIMD |
 | `node tests/browser.js vesper.html STEP...` | drive the page in Chromium |
@@ -246,6 +268,12 @@ checksums in their lists, Alpine's list by its signature; so two builds some wee
 | `node tests/tty.js`, `node tests/filesd.js`, `node tests/avx.js`, `tests/linux32/run.sh` | terminals, the file service, programs for x86-64-v3 and for i386, without a browser |
 | `node tests/state.js` | the same without a browser, three times in a row: timers, signals, pipes, stopped jobs, a server |
 | `node tests/gl/run.js vesper.html` | OpenGL on the page's graphics card, compared with Mesa on a real processor |
+| `node tests/graphics.js` | check WebGL commands, texture uploads, vertex formats and framebuffer updates without a browser |
+| `node --test tests/machine.js` | exercise console, input, desktop and network queues, JIT slots and the snapshot bitmap |
+| `node tests/kernel-pixels.js [vmlinux.wasm] [--bench]` | compare both kernel pixel converters, including partially transparent rows and uneven widths. Requires WebAssembly SIMD and a built kernel |
+| `node --expose-gc tests/scene.js [pairs] [vmlinux.wasm]` | compare JIT settings in a booted guest against a native checksum for 120 simulated frames. Measures CPU work only. Requires Linux x86-64, GCC with static libc, Python 3 and a built kernel |
+| `node tests/graphics.js --bench [path/to/web]` | measure CPU time for draw preparation and screen updates with simulated WebGL calls |
+| `node tests/frames.js web indexed` | render 960 moving blocks at 640×360 in Chromium with Playwright. Use `arrays` for the same image without indices or `objects` for separate transforms. Reports offscreen FPS, frame times and a pixel checksum. Excludes guest execution and display refresh. Set `HEADED=1` for a visible browser |
 | `node tests/runtime.js` | check the HTML encoding, disk reads and writes, and network packets without a build |
 | `node --expose-gc tests/perf.js [path/to/web]` | local timings for decoding, disk I/O, directory dates, software search and HTTP uploads, without a build |
 | `node tests/disk.js SEED`, `node tests/plug.js SEED`, `node tests/kept.js vesper.html` | the kept disk against a plain array, with a store that fails now and then; the plug is pulled while files are written; a disk of the published version, a killed browser, no more room |
@@ -264,6 +292,15 @@ newest commit of a branch chooses others.
 
     kernel/   arch/wasm and the patch          web/      the page and the hardware
     distro/   packages, files, own programs    tools/    linker, packers, fetchers
+
+## GitHub Pages
+
+GitHub Pages serves the root of `main`. After building, run `SITE=1 node tools/mkhtml.js build/site` into a fresh
+directory. Test it with `python3 -m http.server 8000 -d build/site` and open <http://localhost:8000/>.
+Publish `index.html`, `sw.js` and the matching `machine/` files together at the root of `main` and mirror them on `gh-pages`. (`sw.js` starts the page when there is no connection. To take that back, publish an `sw.js` with only
+the line behind `off:` in `web/sw.js`.)
+For a sparse checkout, run `git sparse-checkout add machine` before updating the files.
+Keep `.nojekyll` on `gh-pages` only. On `main`, `_config.yml` keeps the sources out of the published site.
 
 ## Where the rest comes from
 

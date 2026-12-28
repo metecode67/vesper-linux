@@ -96,14 +96,15 @@ tray.append(
   pbtn('t-kbd', 'Keyboard', 'keyboard', () => osk.toggle()),
   pbtn('t-snd', 'Volume', 'sound', e => volume(e)),
   el('button', { class: 'pb', id: 'clock', onclick: e => calendar(e) }));
-const load = []; let meterText = '';
+const load = []; let meterText = '', frameText = '';
 function meter(d) {
+  frameText = d.fps == null ? 'Software 3D' : d.fps.toFixed(1) + ' FPS';
   load.push(d.load); if (load.length > 36) load.shift();
   remember('load', d.load); remember('rx', d.rx * 1000 / d.ms); remember('tx', d.tx * 1000 / d.ms); if (monitorWin && monitorWin.cards) monitorWin.cards();
   const c = $('#graph').getContext('2d'); c.clearRect(0, 0, 72, 40);
   const st = getComputedStyle(document.documentElement); c.fillStyle = st.getPropertyValue('--sea');
   load.forEach((v, i) => { const h = Math.max(2, v * 38); c.globalAlpha = .55 + .45 * v; c.fillRect((36 - load.length + i) * 2, 40 - h, 1.6, h); });
-  $('#meters').title = `Processor ${Math.round(d.load * 100)}%, network ${d.rx + d.tx ? mb((d.rx + d.tx) * 1000 / d.ms) + '/s' : 'idle'}${meterText}`;
+  $('#meters').title = `Processor ${Math.round(d.load * 100)}%, network ${d.rx + d.tx ? mb((d.rx + d.tx) * 1000 / d.ms) + '/s' : 'idle'}${meterText}, ${frameText}`;
 }
 const tick = () => { const n = new Date(), c = $('#clock'); c.replaceChildren(n.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })); c.title = n.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }); setTimeout(tick, 60000 - Date.now() % 60000 + 50); };
 tick(); setVolume(true);
