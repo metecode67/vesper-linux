@@ -463,10 +463,12 @@ static bool again(const char *path)
 }
 
 /* What is at `path` makes room, but not for good */
-static char aside[120];
+static char aside[PATH_MAX + 260];
+static bool aside_near;		/* on another file system it waits next to its place, until the new one is there */
 static int set_aside(const char *path)
 {
 	aside[0] = 0;
+	aside_near = false;
 	if (notes) {
 		snprintf(aside, sizeof(aside), "%s/%d", undo_dir(req), ++kept);
 		if (!rename(path, aside)) {
@@ -475,8 +477,25 @@ static int set_aside(const char *path)
 		}
 		aside[0] = 0;
 	}
+	if (errno == EXDEV && strlen(path) < PATH_MAX) {
+		strcpy(aside, path);
+		sprintf(strrchr(aside, '/') + 1, ".replaced-%s-%d", req, ++kept);
+		aside_near = !rename(path, aside);
+		if (aside_near)
+			return 0;
+		aside[0] = 0;
+	}
 	note('L', path, "");
 	return remove_all(path);
+}
+/* the new one is there */
+static void replaced(void)
+{
+	if (aside[0] && aside_near) {
+		note('L', to, "");
+		remove_all(aside);
+	}
+	aside[0] = 0;
 }
 /* Something is at `to` already, or not.  -> 1: go on, perhaps with another name in `to`; 0: leave it out; -1: stop */
 static int settle(const struct stat *s, bool top)
@@ -647,6 +666,7 @@ retry:
 	r = 0;
 	if (move && !(S_ISDIR(s.st_mode) && there(to))) {
 		if (!rename(from, to)) {
+			replaced();
 			note('M', from, to);
 			return 0;
 		}
@@ -663,6 +683,7 @@ retry:
 		}
 		if (r)
 			goto bad;
+		replaced();
 		if (move)
 			note('M', from, to);
 		else
@@ -672,6 +693,7 @@ retry:
 	made = !mkdir(to, 0700);
 	if (!made && errno != EEXIST)
 		goto bad;
+	replaced();
 	if (made)
 		note('D', to, "");
 	d = opendir(from);
@@ -1192,6 +1214,7 @@ static void end_file(const char *magic, long long when)
 		futimens(out_fd, tm);
 	close(out_fd);
 	out_fd = -1;
+	replaced();
 	note_file(to);
 }
 static void take(const char *dir, int in)
@@ -1291,10 +1314,12 @@ static void take(const char *dir, int in)
 			do {
 				r = settle(&s, !rel[k]);
 				if (r > 0 && m[0] == 'D') {
-					if (!mkdir(to, 0755))
+					if (!mkdir(to, 0755)) {
+						replaced();
 						note('D', to, "");
-					else if (errno != EEXIST)
+					} else if (errno != EEXIST) {
 						r = -1;
+					}
 				} else if (r > 0) {
 					out_fd = open(to, O_WRONLY | O_CREAT | O_CLOEXEC | (policy == 'w' ? O_TRUNC : O_EXCL), 0644);
 					if (out_fd < 0 || (left > 1 << 20 && fallocate(out_fd, FALLOC_FL_KEEP_SIZE, 0, left) && errno == ENOSPC))

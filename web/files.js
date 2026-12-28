@@ -119,11 +119,12 @@ async function openWith(path) {
 const DND = 'application/x-vesper-files';
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }), collate = (a, b) => collator.compare(a, b);
 const cols = { name: ['Name', (a, b) => collate(a.name, b.name)], size: ['Size', (a, b) => a.size - b.size], type: ['Type', (a, b) => collate(typeName(a), typeName(b))], mtime: ['Changed', (a, b) => a.mtime - b.mtime], mode: ['Permissions', (a, b) => a.mode - b.mode], user: ['Owner', (a, b) => collate(a.user, b.user)] };
+let views = 0;
 const MANY = 300;                      // a folder with more than that has elements only for what can be seen, and rows of one height
 class FileView {
   constructor(o) {                     // { el, go, changed, desktop }
     Object.assign(this, { path: null, entries: [], byName: new Map(), sel: new Set(), shown: [], drawn: new Map(), rows: new Map(), geo: null, find: '', asked: 0, going: 0, got: 0 }, o);
-    const b = this.el; b.classList.add('fileview'); b.tabIndex = 0;
+    const b = this.el; b.classList.add('fileview'); b.tabIndex = 0; b.setAttribute('role', 'listbox'); b.setAttribute('aria-multiselectable', 'true'); this.id = 'files' + ++views;
     b.addEventListener('pointerdown', e => this.down(e));
     // Twice on the same name.  The browser's own dblclick wants the same element, and the list may be drawn anew in between
     let last = null; b.addEventListener('click', e => {
@@ -212,7 +213,7 @@ class FileView {
     } else if (!anew) return;
     for (const [i, n] of this.drawn) if (i < first || i >= last || l[i].name !== n.dataset.n) { n.remove(); this.drawn.delete(i); }
     let next = this.above.nextSibling;
-    for (let i = first; i < last; i++) { let n = this.drawn.get(i); if (n) next = n.nextSibling; else { n = this.item(l[i]); if (this.sel.has(l[i].name)) n.classList.add('sel'); this.drawn.set(i, n); b.insertBefore(n, next); } }
+    for (let i = first; i < last; i++) { let n = this.drawn.get(i); if (n) next = n.nextSibling; else { n = this.item(l[i]); if (this.sel.has(l[i].name)) n.classList.add('sel'); n.id = `${this.id}-${i}`; n.setAttribute('role', 'option'); n.setAttribute('aria-setsize', l.length); n.setAttribute('aria-posinset', i + 1); this.drawn.set(i, n); b.insertBefore(n, next); } }
     if (g && to !== undefined) if (g.sideways) b.scrollLeft = to; else b.scrollTop = to;
   }
   scrollTo(i) {
@@ -222,7 +223,10 @@ class FileView {
     this.window();
   }
   seen(img, p, e) { if (!this.io) this.io = new IntersectionObserver(l => { for (const x of l) if (x.isIntersecting) { this.io.unobserve(x.target); thumb(x.target, x.target.path, x.target.entry); } }, { root: this.el, rootMargin: '100px' }); img.path = p; img.entry = e; this.io.observe(img); }
-  mark() { for (const n of this.drawn.values()) n.classList.toggle('sel', this.sel.has(n.dataset.n)); if (this.changed) this.changed(this); }
+  mark() {
+    for (const n of this.drawn.values()) { const s = this.sel.has(n.dataset.n); n.classList.toggle('sel', s); n.setAttribute('aria-selected', s); }
+    const i = this.sel.size ? this.rows.get(this.at) : undefined; if (this.drawn.has(i)) this.el.setAttribute('aria-activedescendant', `${this.id}-${i}`); else this.el.removeAttribute('aria-activedescendant');
+    if (this.changed) this.changed(this); }
   select(names, scroll) {
     this.sel = new Set(names); this.mark(); if (names.length === 1) this.at = names[0];
     if (scroll) { let first = Infinity; for (const n of this.sel) first = Math.min(first, this.rows.get(n) ?? Infinity); if (first < Infinity) this.scrollTo(first); }
