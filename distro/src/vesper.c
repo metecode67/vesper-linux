@@ -704,7 +704,8 @@ static void list_dir(const char *path)
 	free(b);
 }
 
-static struct { pid_t pid; int port; } shells[16];
+#define SHELLS 40
+static struct { pid_t pid; int port; } shells[SHELLS];
 
 static void environment(void)
 {
@@ -720,9 +721,9 @@ static void open_shell(int port, const char *cmd, const char *dir)
 	unsigned i;
 	pid_t p;
 
-	for (i = 0; i < 16 && shells[i].pid; i++)
+	for (i = 0; i < SHELLS && shells[i].pid; i++)
 		;
-	if (i == 16)
+	if (i == SHELLS)
 		return;
 	snprintf(tty, sizeof(tty), "/dev/hvc%d", port);
 	if (cmd && asprintf(&script, "%s\nr=$?; [ $r = 0 ] || { printf '\\n" DIM "It ended with status %%s. Press Enter.' $r; read -r _; }", cmd) < 0)
@@ -739,7 +740,7 @@ static void open_shell(int port, const char *cmd, const char *dir)
 			_exit(1);
 		ioctl(fd, TIOCSCTTY, 1);
 		if (!tcgetattr(fd, &t)) {	/* whatever the last user left behind */
-			t.c_iflag = ICRNL | IXON | IUTF8; t.c_oflag = OPOST | ONLCR;
+			t.c_iflag = ICRNL | IXON | IXANY | IUTF8; t.c_oflag = OPOST | ONLCR;
 			t.c_lflag = ISIG | ICANON | ECHO | ECHOE | ECHOK | ECHOCTL | ECHOKE | IEXTEN;
 			tcsetattr(fd, TCSANOW, &t);
 		}
@@ -896,7 +897,7 @@ static void message(char *m, size_t n)
 	case 'R': open_shell(id, m + 2, NULL); break;
 	case 'D': run_on_screen(m + 1); break;
 	case 'H':
-		for (i = 0; i < 16; i++)
+		for (i = 0; i < SHELLS; i++)
 			if (shells[i].pid && shells[i].port == id) {
 				kill(-shells[i].pid, SIGHUP); kill(-shells[i].pid, SIGCONT);
 			}
@@ -1042,7 +1043,7 @@ static int daemon_main(void)
 		while ((n = read(fd, m, sizeof(m) - 1)) > 0)
 			message(m, n);
 		while ((c = waitpid(-1, NULL, WNOHANG)) > 0) {
-			for (i = 0; i < 16; i++)
+			for (i = 0; i < SHELLS; i++)
 				if (shells[i].pid == c) {
 					char port = shells[i].port;
 

@@ -43,7 +43,7 @@ class Machine {
     this.wake = null;                  // resumes the idle loop
     this.disks = opts.disks || [];
     this.jitFree = [];
-    this.conq = []; this.sizes = [];
+    this.conq = []; this.sizes = []; this.feeding = new Set(); this.full = new Set();
     this.stats = { switches: 0, idles: 0, idleMs: 0, jit: 0, jitBytes: 0, jitLive: 0 };
     this.dec = new TextDecoder(); this.enc = new TextEncoder();
     const ch = this.chan = new MessageChannel();
@@ -68,20 +68,37 @@ class Machine {
   diskStored() { if (this.x && !this.halted) this.irq(IRQ.DISK); }
   consoleInput(port, bytes) {
     const q = this.conq[port] || (this.conq[port] = []);
-    for (const b of bytes) q.push(b);
+    if (bytes.length) q.push(bytes);
     this.pumpConsole(port);
   }
   pumpConsole(port) {
-    const q = this.conq[port], u32 = this.u32;
+    const q = this.conq[port];
     if (!q || !q.length || !this.x || this.halted) return;
-    const r = this.x.wasm_console_ring(port) >>> 2;
-    let head = u32[r], n = 0;
-    const room = 4096 - ((head - u32[r + 1]) >>> 0);
-    while (n < q.length && n < room) this.u8[(r + 5) * 4 + (head++ >>> 0) % 4096] = q[n++];
-    q.splice(0, n);
+    const r = this.x.wasm_console_ring(port) >>> 2, u32 = this.u32;
+    let head = u32[r], n = 0, room = 4096 - ((head - u32[r + 1]) >>> 0);
+    while (q.length && room) {
+      const at = (head >>> 0) % 4096, b = q[0], part = Math.min(b.length, room, 4096 - at);
+      this.u8.set(b.subarray(0, part), (r + 7) * 4 + at); head += part; room -= part; n += part;
+      if (part === b.length) q.shift(); else q[0] = b.subarray(part);
+    }
     u32[r] = head;
     if (n) this.irq(IRQ.CONSOLE);
-    if (q.length) setTimeout(() => this.pumpConsole(port), 4);
+    // the rest when the machine has read that (host_idle), or a little later
+    if (q.length) { this.feeding.add(port); setTimeout(() => this.pumpConsole(port), 4); } else this.feeding.delete(port);
+  }
+  // The page has drawn n bytes of the output.  A program that writes waits when it is too far ahead (drivers/console.c)
+  consoleRead(port, n) {
+    const r = this.x && !this.halted && this.x.wasm_console_ring(port) >>> 2;
+    if (!r) return;
+    const u32 = this.u32, ahead = (u32[r + 5] - u32[r + 6]) >>> 0, now = Math.max(0, ahead - n);
+    u32[r + 6] = u32[r + 5] - now;
+    if (n === Infinity || this.full.has(port) && now <= 65536) { this.full.delete(port); this.irq(IRQ.CONSOLE); }
+  }
+  consoleOutput(port, b) {
+    const r = this.x && this.x.wasm_console_ring(port) >>> 2;
+    if (r && ((this.u32[r + 5] - this.u32[r + 6]) >>> 0) > 250000) this.full.add(port);
+    this.o.console(port, b);
+    if (!this.o.flow) this.consoleRead(port, b.length);        // whoever uses this machine draws at once
   }
   resize(port, cols, rows) {
     this.sizes[port] = [cols, rows];
@@ -149,6 +166,7 @@ class Machine {
       host_idle: new S(ms => {
         if (m.halted) return new Promise(() => {});
         if (m.o.pause) m.o.pause();
+        for (const port of m.feeding) m.pumpConsole(port);
         if (m.o.net) m.o.net.flush();
         if (ms <= 0) return new Promise(r => { m.yields.push(r); m.chan.port2.postMessage(0); });
         m.stats.idles++;
@@ -164,7 +182,7 @@ class Machine {
       host_task_free: t => { m.waiting.delete(t); },
       host_now_ms: () => performance.now() + m.past,
       host_wall_ms: () => Date.now(),
-      host_console_write: (port, p, n) => { p >>>= 0; return m.o.console(port, m.u8.slice(p, p + n)); },
+      host_console_write: (port, p, n) => { p >>>= 0; m.consoleOutput(port, m.u8.slice(p, p + n)); },
       host_random: (p, n) => { p >>>= 0; crypto.getRandomValues(m.u8.subarray(p, p + n)); },
       host_save: new S((map, pages, why, n) => m.o.save && m.o.save(map ? m.image(map >>> 0, pages) : null, map ? '' : m.str(why, n))),
       host_halt: why => { m.halted = true; m.o.halt && m.o.halt(why); },
