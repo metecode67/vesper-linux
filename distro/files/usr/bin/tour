@@ -13,6 +13,20 @@ Programs are ordinary x86_64 binaries, unchanged. A translator turns
 their machine code into WebAssembly while they run.
 T
 try 'uname -srm'; try 'file -L /bin/busybox | cut -c1-90'; next
+page "This terminal" <<'T'
+`help`                what you can do here, by topic, with examples
+Tab                 finishes commands and file names
+Up                  brings back what you typed; Ctrl+R searches in it
+Ctrl+C              ends a program that does not stop
+
+Ctrl+Shift+Enter    a new tab, in the same folder
+Ctrl+Shift+F        finds a text in the output
+Ctrl+Shift+C and V  copy and paste
+
+The button with the lines, at the top of the window, has more: colours,
+the size of the letters, and "Copy the last output".
+T
+next
 page "Compile something" <<'T'
 There is a C compiler. The examples are in `/usr/share/vesper/examples`.
 T
@@ -27,9 +41,9 @@ page "Get more software" <<'T'
 `pip install` and npm work, too. An AppImage needs no installation: drop it
 on the page and double-click it.
 
-Programs can fetch from every site that lets web pages read it. For all
-others, `git clone` and `ssh`, start the small program on your computer that
-Settings, Network gives you.
+Programs reach the internet through a relay, a small server that connects
+this page with it. Settings, Network lets you choose another one, or gives
+you a small program to run your own.
 T
 next
 page "Windows programs" <<'T'
@@ -48,6 +62,13 @@ page "Java" <<'T'
 
 This compiles for a while and then opens a window:
 `cd /tmp; javac -d . /usr/share/vesper/examples/Clock.java; java Clock`
+T
+next
+page "The web" <<'T'
+"Web" in the menu shows most sites, and the servers that run in here:
+`cd /usr/share/vesper/www && python3 -m http.server` starts one, and
+`open 8000` in another tab shows it. Chromium, in "Software", shows every
+site, but it is slow.
 T
 next
 page "Your files" <<'T'
@@ -69,8 +90,5 @@ Programs for Wayland and X11 just open their windows on this desktop:
 `plasma`      a framebuffer demo; Ctrl+C ends it
 `vfetch`      shows off the machine
 `notify-send "Tea is ready"`    a message on the desktop
-
-`cd /usr/share/vesper/www && python3 -m http.server` starts a web server:
-`open 8000` shows it.
 T
-next; clear
+next; clear; echo; echo "  ${a}help$o knows the rest."; echo
