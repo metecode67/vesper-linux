@@ -178,8 +178,9 @@ class FileView {
     for (let i = 0; i < l.length; i++) this.rows.set(l[i].name, i);
     if (this.at && !this.rows.has(this.at) && l.length) this.at = l[Math.min(this.atRow || 0, l.length - 1)].name; this.atRow = this.rows.get(this.at);        // the keyboard goes on where something was
     b.replaceChildren(...(v === 'list' ? [el('div', { class: 'row head', role: 'row' }, Object.entries(cols).map(([k, [n]]) => el('button', { class: 'c-' + k, onclick: () => { cfg.down = cfg.sort === k ? !cfg.down : false; cfg.sort = k; saveCfg(); redrawFiles(); } }, n, cfg.sort === k ? (cfg.down ? ' ▾' : ' ▴') : '')))] : []), this.above = el('div', { class: 'above', hidden: true }));
-    this.geo = null; for (const k of ['padding', 'gridAutoRows', 'gridTemplateRows', 'gridAutoColumns', 'gridTemplateColumns']) b.style[k] = '';
-    const many = !this.desktop && l.length > MANY; b.classList.toggle('many', many); if (many) this.measure(); this.window(true, v === 'compact' ? left : top); if (!many) { b.scrollTop = top; b.scrollLeft = left; }
+    const old = this.geo, row = old && Math.floor((old.sideways ? left : top) / old.step) * old.per; this.geo = null; for (const k of ['padding', 'gridAutoRows', 'gridTemplateRows', 'gridAutoColumns', 'gridTemplateColumns']) b.style[k] = '';
+    const many = !this.desktop && l.length > MANY; b.classList.toggle('many', many); if (many) { this.measure(); const g = this.geo; if (old && ['per', 'step', 'sideways'].some(k => old[k] !== g[k])) { top = left = Math.floor(row / g.per) * g.step; b.scrollLeft = 0; } }        // another view, or larger icons: the same names stay in sight
+    this.window(true, v === 'compact' ? left : top); if (!many) { b.scrollTop = top; b.scrollLeft = left; }
     if (!l.length && !this.desktop) b.append(el('p', { class: 'empty' }, find ? 'Nothing with this name here.' : this.path === TRASH ? 'The trash is empty.' : 'This folder is empty.'));
     this.mark();
   }

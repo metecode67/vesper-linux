@@ -118,7 +118,7 @@ const onworker = {
   rom(d) { const w = worker; if (!guestReady && !firstPieces.has(d.i)) late.push(d.i); pushing.delete(d.i); piece(d.i).then(v => sendPiece(w, d.i, v), broken); },
   compiled() {}, log(d) { console.log('machine:', d.s); }, netlog(d) { console.info('net:', d.s); },
   fb(d) { fbSize = [d.w, d.h]; },
-  snd(d) { if (d.on) { sndRate = d.rate; sndCh = d.ch; sndAt = 0; } }, pcm(d) { pcm(d.b); },
+  snd(d) { soundPlays(d.n); }, volume(d) { cfg.volume = d.v; cfg.mute = !d.on; saveCfg(); setVolume(true); },
   ctl(d) { if (d.ch === 1) return duskMessage(d.b); if (d.ch === 2) return fs.message(d.b); const f = guest[String.fromCharCode(d.b[0])]; if (f) f(d.b.subarray(1)); },
   gpu(d) { gpuName = d.name; gpuWhy = d.why || ''; },
   relay(d) { relayChanged(d); }, blocked(d) { blocked(d.host, d.port, d.why); },
@@ -206,7 +206,7 @@ async function start() {
   worker = new Worker(blob); URL.revokeObjectURL(blob); pushFirst(worker).catch(broken);
   worker.onmessage = e => { const f = onworker[e.data.t]; if (f) f(e.data); };
   worker.onerror = e => { onworker.crash({ s: `${e.message} (${e.lineno}:${e.colno})` }); };
-  keeping = false; upgradedDisk = false; let st = given, fresh = false; given = null;
+  playing = 0; setVolume(); connectSound(); keeping = false; upgradedDisk = false; let st = given, fresh = false; given = null;
   let blocks = null;
   const kernel = payload('kernel'), initrd = payload('initrd'), shipped = async f => unpackDisk(new Blob([await payload('disk')]), f);
   if (cfg.keep) try {

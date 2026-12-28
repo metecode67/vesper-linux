@@ -1606,6 +1606,16 @@ ended:
 		reply('e', "%d", st);
 }
 
+static void unescape(char *s)			/* the values of .desktop files: \\ is one of them */
+{
+	static const char from[] = "sntr\\", to[] = " \n\t\r\\";
+	const char *k;
+	char *o = s;
+
+	for (; *s; s++)
+		*o++ = *s == '\\' && s[1] && (k = strchr(from, s[1])) ? s++, to[k - from] : *s;
+	*o = 0;
+}
 static void one_app(const char *dir, const char *file)
 {
 	static const char *const keys[] = { "Name", "Comment", "Exec", "Icon", "Categories", "MimeType", "Terminal", "StartupWMClass", "NoDisplay", "Hidden", "Type", "Path" };
@@ -1641,8 +1651,10 @@ static void one_app(const char *dir, const char *file)
 		return;
 	field(file);
 	for (i = 0; i < K; i++)
-		if (i != 9 && i != 10)
+		if (i != 9 && i != 10) {
+			unescape(v[i]);
 			field(v[i]);
+		}
 }
 /* the whole of a small file in /proc */
 static int slurp(const char *path, char *b, int max)

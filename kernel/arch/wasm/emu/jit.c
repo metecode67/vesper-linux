@@ -294,6 +294,25 @@ static bool is_hot(struct x86_cpu *c, u64 home, s32 off)
 static u32 n_leaders, w_head, w_tail, n_defer;
 static struct { s32 off; u8 kind; } defer[MAX_BLOCKS * 2];
 
+/*
+ * The first region made from a place leaves out what others have, and code of
+ * other files: it goes on there, and the engine has two thirds less to
+ * compile while a program starts.  One that then keeps leaving is made again
+ * with everything in it, see x86_jit_reopt().
+ */
+static bool first_try;
+static u32 root_pfn;
+static bool elsewhere(s32 off)
+{
+	int k = first_try ? slot_of(off) : -1;
+	struct x86_tb *t;
+
+	if (k < 0)
+		return false;
+	t = x86_find_tb((void *)(unsigned long)x86_code_map[page_pfn[k]], (off & 4095) | J.m32 << 12);
+	return (t && t->fn) || !x86_same_image(page_pfn[k], root_pfn);
+}
+
 static void add_leader(struct x86_cpu *c, u64 home, s32 off, u32 kind)
 {
 	int k = get_slot(c, home, off);
@@ -303,6 +322,8 @@ static void add_leader(struct x86_cpu *c, u64 home, s32 off, u32 kind)
 		return;
 	l = &leader_[k << 12 | (off & 4095)];
 	if (!*l) {
+		if (elsewhere(off))
+			return;
 		if (n_leaders >= MAX_BLOCKS || w_tail >= MAX_BLOCKS * 2)
 			return;
 		n_leaders++;
@@ -447,7 +468,7 @@ static void discover(struct x86_cpu *c, u64 home, s32 start)
 			}
 			if (x86_insn_ends_block(i))
 				break;
-			if (at(off))	/* runs into known code */
+			if (at(off) || elsewhere(off))	/* runs into known code */
 				break;
 		}
 	}
@@ -1569,6 +1590,8 @@ void x86_jit_compile(struct x86_cpu *c, struct x86_codepage *cp, struct x86_tb *
 	tb->flags |= TBF_TRIED;
 
 	J.m32 = x86_is32(rip);
+	first_try = !next_gen;
+	root_pfn = cp->pfn;
 	insn_limit = next_gen < 3 ? x86_jit_insns : x86_jit_insns < MAX_INSNS / 6 ? x86_jit_insns * 6 : MAX_INSNS;
 again:
 	n_insns = n_pages = last_page = 0;

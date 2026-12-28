@@ -23,7 +23,7 @@ const HOME = '/root', DESKTOP = HOME + '/Desktop', TRASH = HOME + '/.local/share
 const pristineHead = document.head.innerHTML, pristineApp = document.getElementById('app').outerHTML;
 
 // ------------------------------------------------------------- settings
-const defaults = { memory: 0, disk: 0, auto: null, keep: true, relay: '', wisp: 'wss://wisp.mercurywork.shop/', webjs: true, corsProxy: '', font: 14, scheme: 'vesper', fb: '1024x768', cmdline: '', crisp: false, wall: 'blue', theme: 'light', look: 0, keys: 'auto', sharp: false, gpu: true, volume: 100, view: 'icons', hidden: false, sort: 'name', down: false, zoom: 2, tree: true };
+const defaults = { memory: 0, disk: 0, auto: null, keep: true, relay: '', wisp: 'wss://wisp.mercurywork.shop/', webjs: true, corsProxy: '', font: 14, scheme: 'vesper', fb: '1024x768', cmdline: '', crisp: false, wall: 'blue', theme: 'light', look: 0, keys: 'auto', sharp: false, gpu: true, volume: 100, mute: false, view: 'icons', hidden: false, sort: 'name', down: false, zoom: 2, tree: true };
 let cfg = { ...defaults };
 try { cfg = { ...defaults, ...JSON.parse(localStorage.getItem('vesper') || '{}') }; } catch {}
 if (cfg.look < 4) { cfg.look = 4; cfg.theme = 'light'; if (cfg.wall === 'dusk') cfg.wall = 'blue'; }        // the desktop of version 4: once, then it is up to the settings
