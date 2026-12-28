@@ -9,6 +9,7 @@ enum {
 	/* i64 */
 	L_R0, L_PC0 = L_R0 + 16, L_RIP, L_CCD, L_CCS, L_FA, L_VA, L_A, L_B, L_T, L_M1, L_M2, L_M3,
 	L_STAG, L_RA,			/* page of the stack; where the last call returns to */
+	L_OD, L_OS,			/* cc_dst and cc_src before inc and dec, see LAZY_CF */
 	L_S0, L_S1, L_S2, L_S3, L_S4, L_S5, L_S6, L_S7,		/* halves of vectors, without SIMD */
 	L_XD,				/* x87: what is where, when leaving from the middle of a block */
 	/* i32 */
@@ -16,6 +17,7 @@ enum {
 	L_BUD, L_FO,			/* x86.budget; where to leave: an offset */
 	L_SADD, L_RN,			/* host address - guest address there; dispatch index of L_RA */
 	L_SC,
+	L_OOP,				/* cc_op before inc and dec */
 	L_YF,				/* may any upper half of a 256-bit register be other than zero? */
 	L_FT, L_FG,			/* x87: top and tags at the start of the block */
 	/* v128; without SIMD each is two i64 */
@@ -69,6 +71,14 @@ _Static_assert(I64_EXT32_S == 0xc4 && F64_REINT_I64 == 0xbf && I32_ADD == 0x6a &
 /* compile-time flag state besides enum cc_kind */
 enum { K_UNKNOWN = -1, K_FCMP32 = CC_NR, K_FCMP64 };
 
+/*
+ * inc and dec leave the carry alone.  Hardly anybody asks for it, but often
+ * nothing says that nobody will.  With this bit in L_CCOP it is not in L_CCS
+ * yet, but has to be found out from L_OOP, L_OD and L_OS.  Memory never sees it.
+ */
+#define LAZY_CF 64
+_Static_assert(CC(CC_NR, 0) <= LAZY_CF, "cc_op");
+
 /* translation context */
 struct jctx {
 	u8 *p, *end;
@@ -81,6 +91,7 @@ struct jctx {
 	u32 yzero;			/* upper halves that are zero here in any case */
 	u8 vget[2], vset[2];		/* the locals behind registers 16 and 17, see jit_avx.h */
 	bool uses_fp, fail, ended;
+	bool lazy;			/* L_CCOP may have LAZY_CF */
 	bool novec;			/* without SIMD there is no translation for this instruction */
 	bool stack;			/* L_VA is most likely on the stack */
 	bool frame;			/* the code uses rbp as a frame pointer */
