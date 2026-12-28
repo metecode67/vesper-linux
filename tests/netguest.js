@@ -1,5 +1,5 @@
-// node tests/netguest.js [speed]: a machine in Node with the servers, the browser's fetch and the relay (tools/wisp.py) on this computer.
-// Checks what programs get through the network; with "speed" it measures and checks nothing.  Needs build/vmlinux.wasm, root.sqfs, initrd.cpio
+// node tests/netguest.js [speed | run 'COMMAND']: a machine in Node with the servers, the browser's fetch and the relay (tools/wisp.py) on this computer.
+// Checks what programs get through the network; with "speed" it measures and checks nothing, with "run" it shows what a command says.  Needs build/vmlinux.wasm, root.sqfs, initrd.cpio
 'use strict';
 const fs = require('fs'), path = require('path'), crypto = require('crypto'), http = require('http'), net = require('net'), { fork, spawn } = require('child_process');
 const md5 = b => crypto.createHash('md5').update(b).digest('hex'), wait = ms => new Promise(r => setTimeout(r, ms)), here = path.join(__dirname, '..'), cors = { 'Access-Control-Allow-Origin': '*' };
@@ -43,7 +43,7 @@ const relay = (...a) => new Promise(ok => { const env = { ...process.env }; dele
   m.sizes[0] = [200, 40]; m.boot(new WebAssembly.Module(fs.readFileSync(kernel)), 'console=hvc0 vesper.ram quiet', fs.readFileSync(here + '/build/initrd.cpio'));
   while (!/❯/.test(Buffer.from(out, 'latin1').toString())) await wait(20);
   await run('export PS1="$ "; cd /tmp; ip -br a | grep -c eth0');
-  if (speed) await fast(); else await tests();
+  if (speed) await fast(); else if (process.argv[2] === 'run') console.log(await run(process.argv[3])); else await tests();
   console.log(bad ? `${bad} FAILED` : 'all good'); process.exit(bad ? 1 : 0);
 })();
 
