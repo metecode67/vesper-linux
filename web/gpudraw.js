@@ -66,10 +66,13 @@ Object.assign(Gpu.prototype, {
   // 6: where the vertices are.  10, 18: pictures for a shader, and how it reads them.  Constants for a shader, 27: from a buffer, 12: with the command.  c.d keeps those, because the program uses the memory of its commands again;
   // c.lo to c.hi: what is different from the ones before, c.was
   given(sub, cmd, a, n) {
-    const { w, f } = this; if (cmd === 6) { const l = []; for (let i = 0; i < n; i += 3) l.push({ stride: w[a + i], off: w[a + i + 1], r: w[a + i + 2] }); sub.st.vb = l; return; }
+    const { w } = this; if (cmd === 6) { const l = []; for (let i = 0; i < n; i += 3) l.push({ stride: w[a + i], off: w[a + i + 1], r: w[a + i + 2] }); sub.st.vb = l; return; }
     if (cmd === 10 || cmd === 18) { const v = (cmd === 10 ? sub.st.views : sub.st.samp)[w[a]]; if (v) for (let i = 0; i < n - 2; i++) { const k = w[a + 1] + i; if (v[k] !== w[a + 2 + i]) { v[k] = w[a + 2 + i]; sub.vv++; } } return; }
-    const l = sub.st.cb[w[a]], b = w[a + 1]; if (!l) return; if (cmd === 27) { l[b] = w[a + 4] ? { off: w[a + 2], n: w[a + 3], r: w[a + 4], ver: ++sub.cver } : null; return; } if (n <= 2) { l[b] = null; return; } const c = l[b], at = a + 2; if (!c || c.r || c.d.length !== n - 2) { l[b] = { d: f.slice(at, a + n), ver: ++sub.cver }; return; }
-    const i = c.i ||= new Uint32Array(c.d.buffer, c.d.byteOffset, c.d.length); let k = 0, e = n - 2; while (k < e && i[k] === w[at + k]) k++; if (k === e) return; while (i[e - 1] === w[at + e - 1]) e--;
+    const l = sub.st.cb[w[a]], b = w[a + 1]; if (!l) return; if (cmd === 27) { l[b] = w[a + 4] ? { off: w[a + 2], n: w[a + 3], r: w[a + 4], ver: ++sub.cver } : null; return; } if (n <= 2) l[b] = null; else this.inline(sub, l, b, a + 2, n - 2);
+  },
+  inline(sub, l, b, at, n) {
+    const { w, f } = this, c = l[b]; if (!c || c.r || c.d.length !== n) { l[b] = { d: f.slice(at, at + n), ver: ++sub.cver }; return; }
+    const i = c.i ||= new Uint32Array(c.d.buffer, c.d.byteOffset, c.d.length); let k = 0, e = n - 1; while (k < n && i[k] === w[at + k]) k++; if (k === n) return; for (let x = at + e; i[e] === w[x]; x--) e--; e++;
     c.was = c.ver; c.lo = k; c.hi = e; for (; k < e; k++) i[k] = w[at + k]; c.ver = ++sub.cver; c.gl = null;
   },
   // Questions: whether anything was seen (WebGL does not count), what time it is.  WebGL knows one question at a time, and our own
@@ -251,7 +254,7 @@ Object.assign(Gpu.prototype, {
   // Constants of the shader x from c: only the numbers that are different from the last batch with this program.  x.m: how many c had then; what is not given is zero
   pass(p, x, c) {
     let s; if (c.r) { const r = this.res.get(c.r); if (!r || !r.data || x.c === c && x.ver === c.ver && x.rver === r.ver && x.serial === r.serial) return; this.near(r); x.rver = r.ver; x.serial = r.serial; s = new Uint32Array(r.data.buffer, c.off, Math.max(0, Math.min(c.n, r.w - c.off)) >> 2); } else s = c.i ||= new Uint32Array(c.d.buffer, c.d.byteOffset, c.d.length);
-    const l = x.i, next = x.c === c && x.ver === c.was, m = Math.min(x.n, s.length); x.c = c; x.ver = c.ver; let i = 0, e = m; if (next) { i = c.lo; e = Math.min(m, c.hi); if (i >= e) return; } else if (x.m > m) { l.fill(0, m, x.m); e = x.m; } x.m = m;
+    const l = x.i, next = !c.r && x.c === c && x.ver === c.was, m = Math.min(x.n, s.length); x.c = c; x.ver = c.ver; let i = 0, e = m; if (next) { i = c.lo; e = Math.min(m, c.hi); if (i >= e) return; } else if (x.m > m) { l.fill(0, m, x.m); e = x.m; } x.m = m;
     if (e <= m) { while (i < e && s[i] === l[i]) i++; if (i === e) return; while (s[e - 1] === l[e - 1]) e--; } i &= ~3; for (let j = Math.min(e, m) - 1; j >= i; j--) l[j] = s[j]; e = Math.min(x.n, e + 3 & ~3);
     const k = i >> 2, loc = k in x.locs ? x.locs[k] : x.locs[k] = this.gl.getUniformLocation(p.o, `${x.name}[${k}]`); if (loc) this.gl.uniform4fv(loc, x.d, i, e - i);
   },

@@ -36,7 +36,12 @@ function scene(record = true) {
   s.cb[1][0] = { r: 3, off: 0, n: 16 };
   const w = new Uint32Array(24); w.set([0, 3, 4, 0, 1]);
   g.w = w; g.f = new Float32Array(w.buffer);
-  return { g, gl, sub, s, calls, w, draw: () => g.draw(sub, 0, 12),
+  // A command of the stream between two draws of w, as Mesa sends it.
+  const command = (...words) => { const { w, f } = g; g.submit(1, Uint32Array.from(words)); g.w = w; g.f = f; };
+  return { g, gl, sub, s, calls, w, draw: () => g.draw(sub, 0, 12), command,
+    // Make a texture view: a handle, the resource, a swizzle. Bind it to a slot of the fragment shader.
+    view: (id, res, swizzle = 0x688) => command(6 << 16 | 6 << 8 | 1, id, res, 0, 0, 0, swizzle),
+    bind: (id, slot = 0) => command(3 << 16 | 10, 1, slot, id),
     trace: key => calls.filter(c => c[0] === key).map(c => c.slice(1)) };
 }
 function screen(w, h, pitch = w) {
@@ -56,7 +61,9 @@ function bench() {
   }
   const { g, sub, draw } = scene(false);
   time('20,000 repeated draws', () => { for (let i = 0; i < 20000; i++) draw(); });
-  const blocks = { c: [[],[]], blocks: [{ g: 0, b: 0, n: 16 }, { g: 1, b: 0, n: 16 }] };
+  // A program without uniforms, for either structure of the cache (web directory of another version).
+  const none = { vs: { ins: [] }, ins: [], c: [[],[]], consts: [] };
+  const blocks = { ...none, blocks: [{ g: 0, b: 0, n: 16 }, { g: 1, b: 0, n: 16 }] };
   sub.st.cb[0][0] = { d: new Float32Array(4) };
   time('20,000 repeated uniform block bindings', () => { for (let i = 0; i < 20000; i++) g.constants(sub, blocks); });
   const r = g.res.get(2);
@@ -65,7 +72,7 @@ function bench() {
   time('50 triangle strips of 32,768 indices', () => {
     for (let i = 0; i < 50; i++) {
       g.touch(g.res.get(4), 0, 64);
-      g.turned(sub, { vs: { ins: [] } }, 5, 0, 32768, 1, 0, 0, true, false, false, 0);
+      g.turned(sub, none, 5, 0, 32768, 1, 0, 0, true, false, false, 0);
     }
   });
   g.create(5, { target: 0, w: 65536 * 17 });
@@ -186,13 +193,14 @@ else {
         assert.equal(s.ib.off,12);
         assert.deepEqual(trace('drawElements').map(v=>v[3]),[0,6,12,12]);
       } else assert.deepEqual(trace('drawArrays').map(v=>v[1]),[0,3,6,9]);
-      sub.pipeline.program.c[1][0].input = null;
+      const x = sub.prog.p.consts[0];       // forget what WebGL has: the card must still know the value
+      x.c = null; x.i.fill(0);
       g.submit(1,Uint32Array.from(draw(0)));
       assert.deepEqual(colors,[1,2,3,3]);
     }
   });
   test('short constants, changed bias, instancing and feedback leave the inline uniform path', () => {
-    const { g, gl, sub, s, send, trace } = stream(), colors = [];
+    const { g, gl, view, bind, s, send, trace } = stream(), colors = [];
     const change = v => [6<<16|12,1,0,v,0,0,0];
     gl.uniform4fv = (_,d,start,n) => colors.push([...new Uint32Array(d.buffer,d.byteOffset+start*4,n)]);
     send(change(7),direct(0,3),[3<<16|12,1,0,8],direct(3,3),change(9),direct(3,3,4,0,2));
@@ -201,25 +209,25 @@ else {
     g.create(4,{target:0,w:48}); s.ib = {r:4,off:0,size:2};
     send(direct(0,3,4,1),change(12),direct(0,3,4,1,1,2));
     assert.equal(trace('vertexAttribPointer').at(-1).at(-1),32);
-    sub.objs.set(13,{res:1}); s.views[1][0]=13;
+    view(13,1); bind(13);
     let reflected=0; g.reflect=()=>reflected++;
     send(direct(0,3),change(14),direct(3,3));
     assert.equal(reflected,2);
   });
   test('same-format material switches reuse pipeline, bind new texture, and honor a recreated view', () => {
-    const { g, s, sub, draw, trace } = scene();
+    const { g, sub, draw, trace, view, bind } = scene();
     sub.objs.set(3, { text: 'FRAG\nDCL OUT[0], COLOR\nDCL CONST[0]\nDCL SAMP[0]\n0: TEX OUT[0], CONST[0], SAMP[0], 2D\n1: END' });
     for (const id of [20,21]) {
       g.create(id, { target:2, w:4,h:4,levels:1,format:67 });
-      sub.objs.set(id, { res:id,fmt:0,sw:0x688,b:0 });
+      view(id, id);
     }
-    s.views[1][0]=20; draw();
-    const pipeline=sub.pipeline;
-    s.views[1][0]=21; draw();
-    assert.equal(sub.pipeline,pipeline);
+    bind(20); draw();
+    const pipeline=sub.prog;
+    bind(21); draw();
+    assert.equal(sub.prog,pipeline);
     assert.equal(trace('bindTexture').at(-1)[1],g.res.get(21).tex);
-    sub.objs.set(21,{res:21,fmt:0,sw:0x600,b:0}); draw();
-    assert.notEqual(sub.pipeline,pipeline);
+    view(21, 21, 0x600); draw();
+    assert.notEqual(sub.prog,pipeline);
     assert.equal(trace('linkProgram').length,2);
   });
   test('fragmented buffer transfers bypass scratch, clip borders and track only copied bytes', () => {
@@ -239,14 +247,72 @@ else {
     assert.deepEqual([...dst.data.slice(0,4)],[1,0,0,0]);
     assert.deepEqual([...g.gather([24,8,32,2,8,4,12,1,42,2],6)],[30,31,32,33,8,9,10,11,12,42,43]);
   });
+  test('batches count the primitives of every draw for queries and end where a query does', () => {
+    const { g, sub, send, trace } = stream(), result = [];
+    g.result = (q, n) => result.push(n);
+    const query = (id, type) => [4 << 16 | 9 << 8 | 1, id, type, 0, 0];
+    const begin = id => [1 << 16 | 19, id], end = id => [1 << 16 | 20, id], get = id => [2 << 16 | 21, id, 1];
+    send(query(20, 5), query(21, 6), query(22, 0));
+    send(begin(20), begin(21), begin(22), direct(0,3), direct(3,6), direct(0,5,5), direct(5,4,5),
+      direct(0,3,4,0,4), end(22), direct(9,3), end(20), direct(12,3), end(21), get(20), get(21));
+    // 1 + 2 + 3 + 2 + 4 + 1 triangles, none of them written by transform feedback.
+    assert.deepEqual(result, [13,0]);
+    assert.deepEqual(trace('drawArrays'), [[4,0,9],[5,0,5],[5,5,4],[4,9,3],[4,12,3]]);
+    assert.equal(trace('beginQuery').length, 1);
+    assert.equal(trace('endQuery').length, 1);
+    assert.equal(g.draws, 7);
+  });
+  test('transform feedback captures each draw on its own and draws what it has written', () => {
+    const { g, gl, sub, s, send, trace } = stream();
+    g.create(5, { target: 0, w: 1024 });
+    // Mesa's shader command with one output of four numbers for buffer 0, then the target.
+    const text = new Uint32Array(Uint8Array.from(Buffer.from(vert.padEnd(vert.length + 4 - vert.length % 4, '\0'))).buffer);
+    send([5 + 6 + text.length << 16 | 4 << 8 | 1, 30, 0, text.length * 4, 0, 1, 4,0,0,0, 4 << 10, 0, ...text],
+      [4 << 16 | 10 << 8 | 1, 31, 5, 0, 1024], [2 << 16 | 31, 30, 0], [2 << 16 | 25, 0, 31]);
+    send(direct(0,3), direct(3,3), direct(6,3));
+    assert.deepEqual(trace('drawArraysInstanced'), [[gl.TRIANGLES,0,3,1],[gl.TRIANGLES,3,3,1],[gl.TRIANGLES,6,3,1]]);
+    assert.equal(trace('beginTransformFeedback').length, 3);
+    assert.deepEqual(trace('copyBufferSubData').map(a => a.slice(2)), [[0,0,48],[0,48,48],[0,96,48]]);
+    assert.equal(trace('drawArrays').length, 0);
+    // The second draw takes its number of vertices from the target of that size: it must not join.
+    send([2 << 16 | 31, 2, 0], [2 << 16 | 25, 0, 0]);
+    const counted = direct(0,1); counted[12] = 1024;
+    send(direct(0,3), counted, direct(3,3));
+    assert.deepEqual(trace('drawArrays'), [[4,0,3],[4,0,9],[4,3,3]]);
+  });
+  test('material, vertex and index changes stay in one run until the state itself changes', () => {
+    const { g, s, sub, gl, send, trace, view, bind } = stream();
+    sub.objs.set(3, { text: 'FRAG\nDCL OUT[0], COLOR\nDCL CONST[0]\nDCL SAMP[0]\n0: TEX OUT[0], CONST[0], SAMP[0], 2D\n1: END' });
+    for (const id of [20,21,22]) { g.create(id, { target: 2, w: 4, h: 4, levels: 1, format: id === 22 ? 1 : 67 }); view(id, id); }
+    g.create(4, { target: 0, w: 96 }); g.create(6, { target: 0, w: 16 * 64 });
+    bind(20); s.ib = { r: 4, size: 2, off: 0 };
+    const set = id => [3 << 16 | 10, 1, 0, id], vertices = (r, off) => [3 << 16 | 6, 16, off, r];
+    let setups = 0; const { raster } = g; g.raster = function (...a) { setups++; return raster.apply(this, a); };
+    send(direct(0,3,4,1), set(21), direct(0,3,4,1), vertices(6, 32), direct(0,3,4,1), direct(0,3,4,1,1,2), set(20), direct(0,3,4,1,1,2));
+    assert.equal(setups, 1);
+    assert.equal(trace('drawElements').length, 5);
+    assert.deepEqual(trace('bindTexture').slice(-3).map(a => a[1]), [20,21,20].map(id => g.res.get(id).tex));
+    assert.deepEqual(trace('vertexAttribPointer').map(a => a.at(-1)), [0,32,64]);
+    assert.deepEqual(s.vb, [{ stride: 16, off: 32, r: 6 }]);
+    // Another channel order needs another shader; a picture of the target a copy before every draw.
+    send(direct(0,3,4,1), set(22), direct(0,3,4,1));
+    assert.equal(setups, 3);
+    assert.equal(trace('linkProgram').length, 2);
+    let copies = 0; g.reflect = () => copies++;
+    view(23, 1);
+    send(direct(0,3,4,1), set(23), direct(0,3,4,1), direct(0,3,4,1));
+    assert.ok(copies >= 2);
+    assert.equal(setups, 6);
+    assert.equal(g.draws, 10);
+  });
   test('texture feedback takes a snapshot before each draw and debug mode checks each draw', () => {
-    const { g, gl, s, sub, send, trace } = stream();
+    const { g, gl, view, bind, send, trace } = stream();
     let snapshots = 0, checks = 0;
-    sub.objs.set(8, { res: 1 }); s.views[1][0] = 8;
+    view(8, 1); bind(8);
     g.reflect = () => snapshots++;
     send(direct(0,3), direct(3,3));
     assert.equal(snapshots, 2);
-    s.views[1] = []; g.debug = true; gl.getError = () => { checks++; return 0; };
+    bind(0); g.debug = true; gl.getError = () => { checks++; return 0; };
     send(direct(0,3), direct(3,3));
     assert.equal(checks, 2);
     assert.equal(trace('drawArrays').length, 4);
@@ -293,7 +359,7 @@ else {
   });
   test('uniform blocks cache empty, inline and ranged bindings and rebind on replacement', () => {
     const { g, sub, s, trace } = scene(), cb = s.cb[0];
-    const x = { g: 0, b: 0, n: 16 }, p = { c: [[],[]], blocks: [x] };
+    const x = { g: 0, b: 0, n: 16 }, p = { consts: [], blocks: [x] };
     const bind = () => { g.constants(sub, p); g.constants(sub, p); };
     bind();
     cb[0] = { d: new Float32Array(4) }; bind();
@@ -315,7 +381,7 @@ else {
   });
   test('recycling streaming uniforms keeps every active slot intact', () => {
     const { g, sub, s } = scene(), cb = s.cb[0];
-    const p = { c: [[],[]], blocks: [0,1].map(b => ({ g: 0, b, n: 16 })) };
+    const p = { consts: [], blocks: [0,1].map(b => ({ g: 0, b, n: 16 })) };
     cb[0] = { d: new Float32Array(4) };
     for (let i = 0; i < 1024; i++) {
       cb[1] = { d: Float32Array.of(i,0,0,0) };
@@ -331,7 +397,11 @@ else {
     draw(); draw();
     assert.equal(trace('drawArrays').length, 2);
     for (const k of ['linkProgram', 'viewport', 'scissor', 'vertexAttribPointer', 'uniform4fv']) assert.equal(trace(k).length, 1, k);
+    // A write that leaves the numbers as they are passes nothing on.
     g.touch(g.res.get(3), 0, 4); draw();
+    assert.equal(trace('uniform4fv').length, 1);
+    new Float32Array(g.res.get(3).data.buffer)[1] = .5;
+    g.touch(g.res.get(3), 4, 8); draw();
     g.create(3, { target: 0, w: 16 }); draw();
     assert.equal(trace('uniform4fv').length, 3);
     g.clear(sub, 4, 12); draw();
@@ -360,7 +430,7 @@ else {
     const { g, s, sub, trace } = scene();
     g.create(4, { target: 0, w: 8 }); s.ib = { r: 4, size: 1, off: 0 };
     g.res.get(4).data.set([0,1,2,3,255,4,5,6]);
-    g.turned(sub, { vs: { ins: [] } }, 5, 0, 8, 1, 0, 0, true, false, true, 255);
+    g.turned(sub, { ins: [] }, 5, 0, 8, 1, 0, 0, true, false, true, 255);
     assert.deepEqual([...trace('bufferData').at(-1)[1]], [1,2,0,3,2,1,5,6,4]);
   });
   test('texture buffers batch full rows and keep the partial tail', () => {
@@ -385,17 +455,21 @@ else {
   });
   test('raster state refreshes after a clear and on changes to guest state', () => {
     const { g, gl, sub, s, draw, trace } = scene();
-    const fixed = g.fixedState;
-    let changes = 0;
-    g.fixedState = function (...args) { changes++; return fixed.apply(this, args); };
+    // The state has two parts, triangles with depth and blending. Count the draws that set either.
+    let changes = 0, last = 0, draws = 0;
+    for (const part of ['fixed', 'blending']) {
+      const set = g[part];
+      g[part] = function (...args) { if (last !== draws) { last = draws; changes++; } return set.apply(this, args); };
+    }
+    const again = () => { draws++; draw(); };
     sub.objs.get(4).discard = 1;
-    draw(); draw();
+    again(); again();
     assert.equal(changes, 1);
-    g.clear(sub, 0, 12); draw();
+    g.clear(sub, 0, 12); again();
     assert.equal(trace('enable').filter(([v]) => v === gl.RASTERIZER_DISCARD).length, 2);
-    s.ref++; draw();
-    s.bcol = [1, 0, 0, 1]; draw();
-    sub.objs.set(4, { ...sub.objs.get(4), cull: 1 }); draw();
+    s.ref++; again();
+    s.bcol = [1, 0, 0, 1]; again();
+    sub.objs.set(4, { ...sub.objs.get(4), cull: 1 }); again();
     assert.equal(changes, 5);
     assert.deepEqual(trace('cullFace').at(-1), [gl.FRONT]);
   });
@@ -410,10 +484,15 @@ else {
     assert.deepEqual(rects(), initial);
     g.touch(r, 11, 12); upload();
     assert.deepEqual(rects().at(-1), [0,0,1,1,8,4]);
+    g.touch(r, 8 + 4095 * 4 + 1, 8 + 8192 * 4 + 5);
+    upload();
+    assert.deepEqual(rects().slice(-3), [[4095,0,1,1,16388,4], [0,1,4096,1,16392,16384], [0,2,2,1,32776,8]]);
+    // Of separate writes only what they changed, not the row between them.
+    const before = rects().length;
     g.touch(r, 8 + 4095 * 4 + 1, 8 + 4096 * 4);
     g.touch(r, 8 + 8192 * 4, 8 + 8192 * 4 + 5);
     upload();
-    assert.deepEqual(rects().slice(-3), [[4095,0,1,1,16388,4], [0,1,4096,1,16392,16384], [0,2,2,1,32776,8]]);
+    assert.deepEqual(rects().slice(before), [[4095,0,1,1,16388,4], [0,2,2,1,32776,8]]);
     g.rebuild(); upload();
     assert.deepEqual(rects().slice(-initial.length), initial);
   });
@@ -479,7 +558,7 @@ else {
   });
   test('constant attributes decode packed, signed and half-float channels', () => {
     const { g, trace } = scene(), r = g.res.get(2), view = new DataView(r.data.buffer);
-    const get = n => { g.constant(0, g.fmts.vertex.get(n), r, 0); return trace('vertexAttrib4f').at(-1).slice(1); };
+    const get = n => { g.touch(r, 0, 16); g.constant(0, g.fmts.vertex.get(n), r, 0); return trace('vertexAttrib4f').at(-1).slice(1); };
     view.setUint32(0, (3 << 30) | (512 << 10) | 1023, true);
     assert.deepEqual(get(8), [1,512/1023,0,1]);
     assert.deepEqual(get(123), [1023,512,0,3]);
@@ -491,11 +570,11 @@ else {
     assert.deepEqual(get(94), [1,-2,2 ** -24,-0]);
   });
   test('texture view changes select a new shader, including reused resource IDs', () => {
-    const { g, s, sub, trace, draw } = scene();
+    const { g, sub, trace, draw, view: make, bind } = scene();
     sub.objs.set(3, { id: 3, text: 'FRAG\nDCL OUT[0], COLOR\nDCL CONST[0]\nDCL SAMP[0]\n0: TEX OUT[0], CONST[0], SAMP[0], 2D\n1: END' });
     const texture = format => g.create(12, { target: 2, w: 4, h: 4, levels: 1, format });
-    const view = sw => sub.objs.set(8, { res: 12, fmt: 0, sw, b: 0 });
-    s.views[1][0] = 8; texture(67); view(0x688);
+    const view = sw => make(8, 12, sw);
+    texture(67); view(0x688); bind(8);
     draw(); draw(); assert.equal(trace('linkProgram').length, 1);
     texture(1); draw(); assert.equal(trace('linkProgram').length, 2);
     view(0x600); draw(); assert.equal(trace('linkProgram').length, 3);
