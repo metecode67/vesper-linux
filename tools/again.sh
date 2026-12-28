@@ -16,6 +16,7 @@ $CC distro/src/vpkg.c -lcurl -llzma -lcrypto -lzstd -o $R/usr/bin/vpkg
 cp -a distro/files/. $R/
 install -m 755 distro/minecraft/minecraft $R/usr/bin/minecraft; install -m 755 distro/minecraft/xrandr $R/usr/lib/vesper/minecraft/bin/xrandr; cp distro/minecraft/{log4j2.xml,alsoft.conf} $R/usr/lib/vesper/minecraft/
 install -m 755 distro/wine/wine $R/usr/bin/wine; install -m 644 distro/wine/vesper.reg $R/usr/share/vesper/wine.reg; for b in javac jshell; do install -m 755 distro/java/$b $R/usr/bin/$b; done
+. distro/build.d/glibc32.sh
 rm -rf $R/usr/src/vesper; mkdir -p $R/usr/src/vesper; cp README.md build.sh run.sh $R/usr/src/vesper/
 tar cf - --exclude='*.o' --exclude='*.a' --exclude='*.cmd' --exclude='generated' --exclude='asm-offsets.s' --exclude=modules.order --exclude=__pycache__ kernel distro tools web tests | tar xf - -C $R/usr/src/vesper
 sed -i "s/@VERSION@/$V/g" $R/etc/os-release $R/etc/issue; echo vesper > $R/etc/hostname
