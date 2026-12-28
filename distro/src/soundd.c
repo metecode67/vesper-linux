@@ -78,7 +78,7 @@ struct stream {
 	struct props props;
 	int fs;				/* bytes in a frame of the client's */
 	u32 maxlength, tlength, prebuf, minreq, fragsize;
-	s64 asked;			/* requested and not yet here */
+	s64 asked;			/* requested and not yet here, as libpulse counts it: below 0 if the program sent more */
 	s64 windex, moved, played;	/* bytes: written by the client, handed to the card, heard */
 	u8 *q;				/* what is between moved and end; byte i is at i % qsize */
 	size_t qsize;
@@ -576,9 +576,9 @@ static void written(struct stream *s, s64 offset, u32 seek, const u8 *p, size_t 
 {
 	s64 at = seek == 1 ? offset : seek == 2 ? s->played + offset : seek == 3 ? s->end + offset : s->windex + offset;
 
-	s->asked -= len;
-	if (s->asked < 0)
-		s->asked = 0;
+	/* SDL sends more than it was asked for when two requests come at once.  libpulse tells it of the next ones only when that is made up
+	 * for, so it has to be known here as well: else each side waits for the other */
+	s->asked -= (s64)len + (seek || offset != (int)offset ? 0 : offset);
 	len -= len % s->fs;
 	at -= at % s->fs;
 	if (at < 0 || at > 1ll << 60)
@@ -709,6 +709,7 @@ static s64 play(struct stream *s, s64 now)		/* -> in how many microseconds it wa
 				if (now - s->since > 1000000) {
 					card_stop(s);
 					s->started = false;
+					s->played = s->moved;
 				} else
 					SOON((s->under ? 1000000 : 20000) - (now - s->since));
 			}
