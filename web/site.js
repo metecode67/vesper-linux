@@ -42,9 +42,9 @@ class SiteFiles {
   static LAP = 1 << 18;                // the next stream starts when so much of the last one is missing, not to lose time in between
   static AGAIN = 3 * 86400e3;          // how long a limit is believed
   // files: [{ name, size }...]; first: pieces as [file number, piece] in the order in which a start needs them; fetch: like that of the page
-  // hooks: tell() when something has arrived, lost(on) when the connection is gone or back, renewed() when the server has another version now
+  // hooks: tell() when something has arrived, lost(on) when the connection is gone or back, renewed() when the server has another version now, old() when the pieces of another version go
   constructor({ files, first, step, store, fetch, hooks = {}, locks, estimate, memory, wait = ms => new Promise(f => setTimeout(f, ms)), now = () => performance.now() }) {
-    Object.assign(this, { step, store, fetch, locks, estimate, memory, wait, now, hooks: { tell() {}, lost() {}, renewed() {}, ...hooks } });
+    Object.assign(this, { step, store, fetch, locks, estimate, memory, wait, now, hooks: { tell() {}, lost() {}, renewed() {}, old() {}, ...hooks } });
     let at = 0; this.files = files.map(({ name, size }) => { const n = Math.ceil(size / step), f = { name, size, at, n }; at += n; return f; });
     this.count = at; this.size = files.reduce((n, f) => n + f.size, 0); this.fileOf = this.files.flatMap(f => Array(f.n).fill(f));
     const l = new Set(first.map(([f, i]) => this.files[f].at + i)); this.first = l.size; for (let u = 0; u < at; u++) l.add(u);
@@ -76,7 +76,7 @@ class SiteFiles {
       if (!this.holds) { this.holds = true; for (const f of this.files) this.locks.request('vesper-system ' + f.name, { mode: 'shared' }, () => new Promise(() => {})).catch(() => {}); }
       for (const [name, keys] of old) waits.push(new Promise(ok => this.locks.request('vesper-system ' + name, { ifAvailable: true }, async l => { if (l) await drop(keys); else this.locks.request('vesper-system ' + name, () => drop(keys)).catch(() => {}); ok(); }).catch(ok)));
     }
-    await Promise.all(waits); this.count_();
+    if (old.size) this.hooks.old(); await Promise.all(waits); this.count_();
     const m = this.memory && this.memory.get(); if (m && m.most >= 0 && Date.now() - m.at < SiteFiles.AGAIN && Date.now() >= m.at) this.most = m.most;
     const e = this.estimate && await this.estimate().catch(() => null); if (e && e.quota < Infinity) { const mine = this.stored; this.most = Math.min(this.most, Math.max(0, (e.quota - Math.max(0, e.usage - mine)) / 2)); }
     let n = 0; this.upto = this.count; for (let i = 0; i < this.count; i++) if ((n += this.bytesOf(this.order[i])) > this.most) { this.upto = i; break; }
@@ -169,6 +169,8 @@ class SiteFiles {
     const { f } = s, whole = from === 0 && end === f.size, r = await this.fetch(f.name, { signal: s.stop.signal, cache: 'no-store', priority: s.urgent ? 'high' : 'auto', ...(whole ? {} : { headers: { Range: `bytes=${from}-${end - 1}` } }) });
     if (r.status === 404 || r.status === 410) throw Object.assign(new Error(`${f.name} is gone`), { gone: true });
     if (r.status !== 200 && r.status !== 206) throw new Error(`${f.name}: ${r.status}`);
+    // a page of the network one is in, or another file: none of it may get into the pieces
+    const all = r.status === 206 ? (/\/(\d+)$/.exec(r.headers.get('content-range')) || [])[1] : !r.headers.get('content-encoding') && r.headers.get('content-length'); if (all && +all !== f.size) throw new Error(`${f.name} is not the file it should be`);
     let at = from; if (r.status === 200) { at = 0; s.at = 0; s.end = end = f.size; if (!whole) this.ranges = false; } else if (whole ? 0 : !new RegExp(`^bytes ${from}-`).test(r.headers.get('content-range') || `bytes ${from}-`)) throw new Error(`${f.name}: another part than the one asked for`);
     if (this.down) { this.down = false; this.hooks.lost(false); } const body = r.body.getReader();
     for (;;) {
@@ -184,7 +186,7 @@ class SiteFiles {
       }
       if (end - at <= SiteFiles.LAP) nearly(); if (this.toKeep.length > 24 && !s.urgent) await this.keep();
     }
-    if (at !== end) throw new Error(`${f.name} was cut off`);
+    if (at !== end) { this.half.delete(f.at + Math.floor(at / this.step)); throw new Error(`${f.name} was cut off`); }      // it ended as if that were all: what came may be something else
   }
   wake() { const f = this.pause; this.pause = null; if (f) f(); }
   // The next pieces that are missing, from the cursor on and then from the start: [first, end, file], at most up to place `to` of the order

@@ -221,7 +221,7 @@ function pickPath({ title, save, path, dir, parent = Win.active, button }) {    
 
 // ------------------------------------------------------------- the window
 const DRAFTS = HOME + '/.local/state/vesper/drafts', MOST = 64 << 20, editors = new Set(); let draftsDir = null;
-const look = () => cfg.edit ||= { wrap: false, size: 13, tab: 4 };
+const draftId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6), look = () => cfg.edit ||= { wrap: false, size: 13, tab: 4 };
 const hashOf = b => { let h = 5381; for (let i = 0; i < b.length; i++) h = h * 33 ^ b[i]; return h >>> 0; };
 // tabs or spaces, and how many: as in the text so far
 function indentOf(lines, lang) {
@@ -254,8 +254,8 @@ class EditWin {
 
   // ---- files
   open(path, draft, at) {              // -> the text of a new tab.  draft: what was not saved yet
-    const old = path && this.docs.find(d => d.path === path); if (old) { this.show(old); return old; }
-    const d = new TextDoc(), one = this.docs.length === 1 && this.docs[0]; Object.assign(d, { path: path || null, home: this, id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), mtime: 0, size: -1, tabs: false, indent: 4, loading: !!path, drafts: [], listeners: [(a, b, e) => { if (this.doc === d) this.view.changed(a, b, e); }] });
+    const old = path && this.docs.find(d => d.path === path); if (old && !draft) { this.show(old); return old; }
+    const d = new TextDoc(), one = this.docs.length === 1 && this.docs[0]; Object.assign(d, { path: path || null, home: this, id: draftId(), mtime: 0, size: -1, tabs: false, indent: 4, loading: !!path, drafts: [], listeners: [(a, b, e) => { if (this.doc === d) this.view.changed(a, b, e); }] });
     if (draft) { d.lines = draft.text.split('\n'); Object.assign(d, { eol: draft.eol, code: draft.code, id: draft.id, mtime: draft.mtime, size: draft.size, hash: draft.hash, forced: true, loading: false, drafts: draft.files || [] }); if (draft.at) d.sel = { a: d.put(draft.at), h: d.put(draft.at) }; }
     this.docs.splice(this.doc ? this.docs.indexOf(this.doc) + 1 : 0, 0, d); if ((path || draft) && one && !one.path && !one.dirty && !one.loading && one.lines.length === 1 && !one.lines[0]) { this.docs.splice(this.docs.indexOf(one), 1); this.gone(one); }
     this.known(d); this.show(d); watchDoc(d, true); if (path && !draft) this.load(d, at); else if (path) this.check(d); return d;
@@ -295,7 +295,7 @@ class EditWin {
     const same = path === d.path;
     try {
       if (same && d.size >= 0) { const [st] = await fs.stat(path); if (st && (st.mtime !== d.mtime || st.size !== d.size) && hashOf(await fs.read(path, MOST)) !== d.hash && !await ask({ title: 'Changed by another program', text: `“${baseOf(path)}” is not as it was when you opened it. Write over what is in it now?`, buttons: ['Cancel', 'Write over it'], danger: true, parent: this.win })) return false; b = d.bytes(); }
-      let done; d.saving = new Promise(r => { done = r; }); d.saved = done; d.rest(); const mark = d.mark; await this.write(d, path, b, same ? d.size >= 0 && !d.lost : (await fs.stat(path)).length); const [st] = await fs.stat(path); d.keep(mark); Object.assign(d, { path, mtime: st ? st.mtime : 0, size: b.length, hash: hashOf(b), lost: false, asked: 0 }); if (!same) { watchDoc(d, true); this.known(d); } this.undraft(d); this.say(d); ctl('S'); return true;
+      let done; d.saving = new Promise(r => { done = r; }); d.saved = done; d.rest(); const mark = d.mark; await this.write(d, path, b, same ? d.size >= 0 && !d.lost : (await fs.stat(path)).length); const [st] = await fs.stat(path); d.keep(mark); Object.assign(d, { path, mtime: st ? st.mtime : 0, size: b.length, hash: hashOf(b), lost: false, asked: 0 }); if (!same) { watchDoc(d, true); this.known(d); } this.undraft(d); if (d.dirty) this.draft(d); this.say(d); ctl('S'); return true;      // dirty: something was typed meanwhile
     } catch (e) { toast(`${baseOf(path)} was not saved: ${e.message}`, true); this.draft(d); return false; } finally { this.free(d); this.title(); this.stat(); if (this.doc === d) this.view.draw(); }
   }
   free(d) { const f = d.saved; d.saving = d.saved = null; if (f) f(); }
@@ -329,6 +329,7 @@ class EditWin {
   async close(d = this.doc) { if (this.docs.length === 1) return this.win.close(); if (d.dirty) { this.show(d); if (!await this.leave([d])) return; } this.drop(d); this.view.focus(); }
   drop(d) { const i = this.docs.indexOf(d); if (i < 0) return; this.gone(d); this.docs.splice(i, 1); if (!this.docs.length) return this.win.destroy(); if (this.doc === d) this.show(this.docs[Math.min(i, this.docs.length - 1)]); else this.title(); }
   gone(d) { d.closed = true; watchDoc(d); this.undraft(d); }
+  quit() { for (const d of this.docs) { clearTimeout(d.waits); d.waits = 0; d.drafts = []; } this.win.destroy(); }      // without a question, and without deleting the copies
   async leave(l) {                     // -> may these be closed?
     const names = l.map(d => `“${d.path ? baseOf(d.path) : 'New document'}”`), r = await ask({ title: 'Not saved yet', text: l.length === 1 ? `Save the changes to ${l[0].path ? names[0] : 'the new document'}?` : `Save the changes to ${names.slice(0, 5).join(', ')}${l.length > 5 ? ` and ${l.length - 5} more` : ''}?`, buttons: ['Cancel', 'Discard', l.length > 1 ? 'Save all' : 'Save'], parent: this.win }); if (!r) return false;
     if (r.button !== 'Discard') for (const d of l) { this.show(d); if (!await this.save(false, d)) return false; } return true;
@@ -364,7 +365,7 @@ class EditWin {
   menu(x, y) {
     const v = this.view, { a, b } = v.range(), some = !samePlace(a, b), ro = v.readonly;
     popup([{ label: 'Undo', icon: 'undo', key: 'Ctrl+Z', off: ro || !this.doc.undos.length, run: () => { v.undo(); v.focus(); } }, { label: 'Redo', icon: 'redo', key: 'Ctrl+Y', off: ro || !this.doc.redos.length, run: () => { v.redo(); v.focus(); } }, '-', { label: 'Cut', icon: 'cut', key: 'Ctrl+X', off: ro || !some, run: () => { copied(v.taken(), true); v.cut(); v.focus(); } }, { label: 'Copy', icon: 'copy', key: 'Ctrl+C', off: !some, run: () => { copied(v.taken(), true); v.focus(); } },
-      { label: 'Paste', icon: 'paste', key: 'Ctrl+V', off: ro, run: () => { v.focus(); navigator.clipboard.readText().then(t => v.paste(t), () => toast('Press Ctrl+V to paste here.')); } }, { label: 'Select all', key: 'Ctrl+A', run: () => { v.select({ l: 0, c: 0 }, this.doc.end, 'drag'); v.focus(); } }, '-', { label: 'Find and replace', icon: 'search', key: 'Ctrl+F', run: () => this.showFind() }, { label: 'Comment, or not', key: 'Ctrl+/', off: ro || !!this.doc.lang && !this.doc.lang.comment, run: () => { v.comment(); v.focus(); } }, { label: 'Go to line…', key: 'Ctrl+G', run: () => this.goto() }], x, y);
+      { label: 'Paste', icon: 'paste', key: 'Ctrl+V', off: ro, run: () => { v.focus(); navigator.clipboard.readText().then(t => v.paste(t), () => toast('Press Ctrl+V to paste here.')); } }, { label: 'Select all', key: 'Ctrl+A', run: () => { v.select({ l: 0, c: 0 }, this.doc.end, 'drag'); v.focus(); } }, '-', { label: 'Find and replace', icon: 'search', key: 'Ctrl+F', run: () => this.showFind() }, { label: 'Comment or uncomment', key: 'Ctrl+/', off: ro || !!this.doc.lang && !this.doc.lang.comment, run: () => { v.comment(); v.focus(); } }, { label: 'Go to line…', key: 'Ctrl+G', run: () => this.goto() }], x, y);
   }
   more() {
     const d = this.doc, size = n => { look().size = clamp(n, 8, 32); saveCfg(); for (const e of editors) e.dress(); };
@@ -381,7 +382,7 @@ class EditWin {
   }
   size(d) { look().size = clamp(look().size + d, 8, 32); saveCfg(); for (const e of editors) e.dress(); }
 }
-const KEYLIST = [['Ctrl+S', 'Save'], ['Ctrl+O', 'Open'], ['Alt+N, Alt+W', 'New tab, close tab'], ['Alt+1 to 9', 'Go to a tab'], ['Ctrl+Z, Ctrl+Y', 'Undo, redo'], ['Ctrl+F, Ctrl+H', 'Find, replace'], ['F3, Shift+F3', 'Next, previous'], ['Ctrl+G', 'Go to line'], ['Ctrl+D', 'Select the word, then where it comes next'], ['Ctrl+L', 'Select the line'], ['Tab, Shift+Tab', 'Move lines to the right, to the left'], ['Ctrl+/', 'Make lines a comment, or not'], ['Alt+↑, Alt+↓', 'Move lines up, down'], ['Ctrl+Shift+D', 'Lines twice'], ['Ctrl+Shift+K', 'Delete lines'], ['Alt+Z', 'Wrap lines'], ['F5', 'Run the program']];
+const KEYLIST = [['Ctrl+S', 'Save'], ['Ctrl+O', 'Open'], ['Alt+N, Alt+W', 'New tab, close tab'], ['Alt+1 to 9', 'Go to a tab'], ['Ctrl+Z, Ctrl+Y', 'Undo, redo'], ['Ctrl+F, Ctrl+H', 'Find, replace'], ['F3, Shift+F3', 'Next, previous'], ['Ctrl+G', 'Go to line'], ['Ctrl+D', 'Select the word, then where it comes next'], ['Ctrl+L', 'Select the line'], ['Tab, Shift+Tab', 'Indent lines more, less'], ['Ctrl+/', 'Comment or uncomment lines'], ['Alt+↑, Alt+↓', 'Move lines up, down'], ['Ctrl+Shift+D', 'Duplicate lines'], ['Ctrl+Shift+K', 'Delete lines'], ['Alt+Z', 'Wrap lines'], ['F5', 'Run the program']];
 
 function openEditor(path, draft, at) { // draft: text that is not saved yet; at: { l, c } to go to
   if (path) for (const e of editors) { const d = e.docs.find(d => d.path === path); if (d) { e.show(d); e.win.focus(); if (at) e.view.select(at, at, 'middle'); return e.win; } }
@@ -393,15 +394,18 @@ const allDocs = () => [...editors].flatMap(e => e.docs.map(d => [e, d]));
 const saveDrafts = () => Promise.all(allDocs().filter(([, d]) => d.waits).map(([e, d]) => e.keepDraft(d)));
 const turnOff = op => Promise.race([saveDrafts(), wait(4000)]).then(() => ctl(op));
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveDrafts(); });
-addEventListener('beforeunload', e => { if (allDocs().some(([, d]) => d.dirty && (d.waits || d.storing || d.unkept || !guestReady || !keeping))) { saveDrafts(); e.preventDefault(); } });
+addEventListener('beforeunload', e => { if (allDocs().some(([e, d]) => !e.aside && d.dirty && (d.waits || d.storing || d.unkept || !guestReady || !keeping))) { saveDrafts(); e.preventDefault(); } });
 // The machine is there (again).  Windows from before go on, and texts that the page was closed with are offered
+let offered = null;
 async function lostDrafts() {
-  draftsDir = null; for (const [e, d] of allDocs()) { e.free(d); if (d.dirty) e.draft(d); e.check(d); }
-  const l = (await fs.list(DRAFTS).catch(() => ({ entries: [] }))).entries.filter(e => e.name.endsWith('.json')), open = new Map(allDocs().map(([, d]) => [d.id, d])), ids = new Map(), bad = []; if (!l.length) return;
+  draftsDir = null; for (const [e, d] of allDocs()) { e.aside = false; e.free(d); if (d.dirty) e.draft(d); e.check(d); }
+  const l = (await fs.list(DRAFTS).catch(() => ({ entries: [] }))).entries.filter(e => e.name.endsWith('.json')), open = new Map(allDocs().map(([, d]) => [d.id, d])), ids = new Map(), bad = [], texts = slept.splice(0); if (!l.length && !texts.length) return;
   for (const e of l) { const id = e.name.replace(/(-\w+)?\.json$/, ''), f = join(DRAFTS, e.name); if (open.has(id)) { if (!open.get(id).drafts.includes(f)) bad.push(f); continue; } let d = null; try { d = JSON.parse(dec.decode(await fs.read(f, 1 << 28))); } catch {} const x = ids.get(id) || { files: [] }; ids.set(id, x); x.files.push(f); if (d && typeof d.text === 'string' && !(x.d && x.d.when > d.when)) x.d = d; }
-  const found = []; for (const { d, files } of ids.values()) {       // not what cannot be read, and not what has been saved after all
-    let b = null; if (d && d.path) try { b = await fs.read(d.path, MOST); } catch {} const x = b && encodeText(d.text.split('\n').join(d.eol), d.code); if (!d || x && x.length === b.length && hashOf(x) === hashOf(b)) bad.push(...files); else found.push(Object.assign(d, { files })); }
+  for (const d of texts) { const x = ids.get(d.id) || { files: [] }; if (!open.has(d.id) && !(x.d && x.d.when > d.when)) { x.d = d; x.add = true; ids.set(d.id, x); } }      // state.js: from a machine that could not go on
+  const found = []; for (const { d, files, add } of ids.values()) {       // not what cannot be read, and not what has been saved after all
+    let b = null; if (d && d.path) try { b = await fs.read(d.path, MOST); } catch {} const x = b && encodeText(d.text.split('\n').join(d.eol), d.code); if (!d || x && x.length === b.length && hashOf(x) === hashOf(b)) bad.push(...files); else { found.push(Object.assign(d, { files })); if (add) try { const f = `${DRAFTS}/${d.id}-${Date.now().toString(36)}.json`; await fs.call('mkdirs', DRAFTS); await writeFile(f, JSON.stringify(d)); files.push(f); } catch { texts.kept = true; } } }
+  if (texts.length && !texts.kept) forgetSleep();
   if (bad.length) fs.call('delete', ...bad).catch(() => {}); if (!found.length) return;
   const drop = () => fs.call('delete', ...found.flatMap(d => d.files)).catch(() => {}), name = d => `“${d.path ? baseOf(d.path) : (d.text.trim().split('\n')[0] || 'New document').slice(0, 30)}”`;
-  const t = toast([el('b', {}, 'Text that was not saved'), el('p', {}, `The page was closed with changes to ${found.slice(0, 3).map(name).join(', ')}${found.length > 3 ? ` and ${found.length - 3} more` : ''}. They are still here.`), el('div', { class: 'btns' }, el('button', { class: 'btn main', onclick: () => { t.remove(); restoreEditor({ tabs: found.map(d => ({ path: d.path, draft: d })), at: 0 }); } }, 'Open'), el('button', { class: 'btn', onclick: () => { t.remove(); drop(); } }, 'Throw away'))]); t.classList.add('stay');
+  if (offered) offered.remove(); const t = offered = toast([el('b', {}, 'Text that was not saved'), el('p', {}, `The page was closed with changes to ${found.slice(0, 3).map(name).join(', ')}${found.length > 3 ? ` and ${found.length - 3} more` : ''}. They are still here.`), el('div', { class: 'btns' }, el('button', { class: 'btn main', onclick: () => { t.remove(); restoreEditor({ tabs: found.map(d => ({ path: d.path, draft: d })), at: 0 }); } }, 'Open'), el('button', { class: 'btn', onclick: () => { t.remove(); drop(); } }, 'Throw away'))]); t.classList.add('stay');
 }
