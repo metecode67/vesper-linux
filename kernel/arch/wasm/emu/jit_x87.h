@@ -24,16 +24,6 @@
 
 static u32 fslot(u32 i) { return (J.x.delta + i) & 7; }
 
-static void f64c(double d)
-{
-	u8 b[8];
-	u32 k;
-
-	__builtin_memcpy(b, &d, 8);
-	O(0x44);
-	FEACH(k)
-		O(b[k]);
-}
 static void ldx16(u32 off) { c32(0); O(I32_LOAD16_U); O(1); ULEB(X86 + off); }
 static void is_nan(u32 l) { lget(l); lget(l); O(F64_NE); }
 /* pushes the number in memory of a register, counted from the top at the start of the block */

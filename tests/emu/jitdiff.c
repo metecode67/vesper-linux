@@ -549,6 +549,20 @@ same:
 }
 
 u32 EXPORT(test)(u32 seed, u32 count, u32 what, u32 only);
+/* floats or doubles that are denormal, or soon will be */
+static void small(void *v)
+{
+	u32 k;
+
+	if (rn(2)) {
+		for (k = 0; k < 4; k++)
+			((u32 *)v)[k] = rnd() & 0x807fffff | (rn(3) ? rn(3) ? 62 + rn(4) : rn(3) : 127) << 23;
+		return;
+	}
+	for (k = 0; k < 2; k++)
+		((u64 *)v)[k] = rnd() & 0x800fffffffffffffULL | (u64)(rn(3) ? rn(3) ? 510 + rn(4) : rn(3) : 1023) << 52;
+}
+
 u32 EXPORT(test)(u32 seed, u32 count, u32 what, u32 only)
 {
 	u32 t, k, bad = 0, quit = 0, events = 0;
@@ -592,6 +606,16 @@ u32 EXPORT(test)(u32 seed, u32 count, u32 what, u32 only)
 			rvec(st0.f.xmm[k].b);
 		if (!rn(8))
 			st0.f.mxcsr = 0x1f80 | rn(4) << 13 | rn(2) << 15 | rn(2) << 6;
+		else if (!rn(6))		/* flush to zero */
+			st0.f.mxcsr = rn(4) ? 0x9fc0 : 0x9f80;
+		if (st0.f.mxcsr & 0x8040) {
+			for (k = 0; k < 16; k++)
+				if (rn(3))
+					small(st0.f.xmm[k].q);
+			for (k = 0; k < DSIZE; k += 16)
+				if (rn(2))
+					small(init_data + k);
+		}
 		st0.f.top = rn(8);
 		st0.f.tags = rn(4) ? ((1 << rn(7)) - 1) * 0x101 >> (8 - st0.f.top) : rnd();	/* in order, or not */
 		if (rn(3))

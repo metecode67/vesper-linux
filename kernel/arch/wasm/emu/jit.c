@@ -36,7 +36,8 @@ struct x86_region {
 	u32 owned;			/* blocks that enter here */
 	u32 chains;			/* exits to other regions until the next attempt */
 	u32 gen;			/* attempts so far */
-	u32 fpu_mode;			/* x87 operations that found another precision set */
+	u32 fpu_mode;			/* x87 operations that found another precision set; entries that found another mode of SSE */
+	bool fz;			/* J.fz */
 	u64 root;			/* where translation began */
 	/*
 	 * For instructions left to the interpreter.  The first element is a
@@ -937,6 +938,7 @@ static void emit_block(u32 b)
 	J.ended = false;
 	cur_blk = b;
 	j_x87_start();
+	J.zs = J.zd = J.zps = J.zpd = 0;
 	if (B->pred >= 0 && B->pred < (s16)b) {
 		J.kind = blk[B->pred].kind_out;
 		J.lsz = blk[B->pred].lsz_out;
@@ -1049,6 +1051,11 @@ static void emit_level(u32 lo, u32 hi, bool inside, bool top)
 	}
 }
 
+static bool fz_mode(struct x86_cpu *c)	/* flush to zero, and round to nearest */
+{
+	return (c->fpu.mxcsr & 0xe000) == 0x8000;
+}
+
 static u32 main_type;		/* (entry, self), the last of the types */
 static void emit_function(void)
 {
@@ -1059,9 +1066,19 @@ static void emit_function(void)
 	/* prologue */
 	if (J.uses_fp) {
 		ldx32(offsetof(struct x86_cpu, fpu.mxcsr)); c32(0xe040); O(I32_AND);
-		IF();
-		c32(0); c32(EXIT_STEP); O(I32_STORE); O(2); ULEB(X86 + offsetof(struct x86_cpu, exc));
+		if (J.fz)
+			ltee(L_TI);
+		j_hint(0); IF();
+		if (J.fz) {
+			lget(L_TI); c32(0xe000); O(I32_AND); c32(0x8000); O(I32_EQ);
+			IF();
+			j_fz_limits();
+			ELSE();
+		}
+		c32((s32)(unsigned long)region); call(H_FPMODE);
 		O(0x0f);
+		if (J.fz)
+			END();
 		END();
 	}
 	lget(L_ENTRY); lset(L_NEXT);
@@ -1256,6 +1273,7 @@ static u32 emit_module(void)
 		[H_XST]   = { "xst", 3, { 0x7e, 0x7f, 0x7c }, 0 },
 		[H_XCMP]  = { "xcmp", 3, { 0x7f, 0x7c, 0x7c }, 0x7c },
 		[H_XFLUSH] = { "xflush", 2, { 0x7e, 0x7f }, 0 },
+		[H_FPMODE] = { "fpmode", 1, { 0x7f }, 0 },
 	};
 	/* own functions: parameters and results */
 	static const struct { u8 np, p[3], nr, r[4]; } own[] = {
@@ -1534,6 +1552,7 @@ void x86_jit_map(struct x86_codepage *cp)
  */
 unsigned int x86_jit_insns = 800;
 static u32 next_gen;
+static bool next_fz;
 void x86_jit_compile(struct x86_cpu *c, struct x86_codepage *cp, struct x86_tb *tb, u64 rip)
 {
 	struct x86_region *r;
@@ -1619,6 +1638,7 @@ again:
 	J.fail = false;
 	J.uses_fp = false;
 	J.x87pc = c->fpu.fcw >> 8 & 3;
+	J.fz = next_fz || fz_mode(c);
 	J.frame = false;
 	for (k = 0; k < n_insns; k++)
 		if (insns[k].op == 0xc9 || (insns[k].op == 0x89 && insns[k].modrm == 0xe5) || (insns[k].op == 0x8b && insns[k].modrm == 0xec))
@@ -1633,6 +1653,7 @@ again:
 	r->root = rip;
 	r->gen = next_gen;
 	r->fpu_mode = 0;
+	r->fz = J.fz;
 	r->chains = next_gen < 5 ? REOPT_AFTER << 2 * next_gen : 0;
 	J.used = J.written = J.xused = J.xwritten = 0;
 	for (k = 0; k < N_LOCALS; k++) {
@@ -1643,6 +1664,11 @@ again:
 		j_fn[k] = j_fn_used[k] = 0;
 	emit_module();
 	j_local_used[L_TI] = j_local_used[L_STAG] = j_local_used[L_SADD] = j_fn_used[W_STACK] = 1;	/* prologue of the second pass */
+	if (J.uses_fp) {
+		j_fn_used[H_FPMODE] = 1;
+		if (J.fz)
+			j_local_used[L_ZO] = j_local_used[L_ZR] = j_local_used[L_YO] = j_local_used[L_YR] = 1;
+	}
 	len = J.fail ? 0 : emit_module();
 	if (J.fail || !len)
 		goto fail;
@@ -1763,18 +1789,37 @@ void x86_jit_reopt(struct x86_cpu *c)
 	if (!t)
 		return;
 	next_gen = r->gen + 1;
+	next_fz = r->fz;
 	x86_jit_compile(c, cp, t, r->root);
 	next_gen = 0;
+	next_fz = false;
 }
 
 /*
  * Translated when the x87 rounded to another precision than now, which makes
  * it slow.  Programs set it once, or never, and Direct3D does; so once more.
  */
+static void other_mode(struct x86_cpu *c, struct x86_region *r, u32 often)
+{
+	if (++r->fpu_mode % often == 0 && r->gen < 8)
+		c->reopt = (u32)(unsigned long)r;
+}
 void x86_jit_fpu_mode(struct x86_cpu *c, u32 region)
 {
-	struct x86_region *r = (void *)(unsigned long)region;
-
-	if (++r->fpu_mode % (REOPT_AFTER / 20 + 1) == 0 && r->gen < 8)
-		c->reopt = region;
+	other_mode(c, (void *)(unsigned long)region, REOPT_AFTER / 20 + 1);
+}
+/*
+ * A region with SSE arithmetic has been entered in a mode that its code does
+ * not know.  Rounding in other directions is left to the interpreter; flushing
+ * to zero, as audio and graphics do and all of a program built with
+ * -ffast-math, is worth a translation that knows it.
+ */
+#ifdef __wasm__
+__attribute__((export_name("x86_jh_fpmode"), used))
+#endif
+void x86_jh_fpmode(u32 region)
+{
+	x86.exc = EXIT_STEP;
+	if (fz_mode(&x86))
+		other_mode(&x86, (void *)(unsigned long)region, 8);
 }

@@ -75,6 +75,14 @@ static struct xf soft_op(u32 op, struct xf a, struct xf b, u32 rc)
 	default: return xf_div(a, b);
 	}
 }
+static __always_inline double plain_op(u32 op, double a, double b)
+{
+	return op == 0x58 ? a + b : op == 0x59 ? a * b : op == 0x5c ? a - b : op == 0x51 ? __builtin_sqrt(b) : a / b;
+}
+static __always_inline float plain_opf(u32 op, float a, float b)
+{
+	return op == 0x58 ? a + b : op == 0x59 ? a * b : op == 0x5c ? a - b : op == 0x51 ? __builtin_sqrtf(b) : a / b;
+}
 /* Any rounding mode; the operands have been checked not to give a NaN. */
 static noinline u64 soft64(struct x86_cpu *c, u32 op, u64 a, u64 b)
 {
@@ -86,7 +94,10 @@ static noinline u64 soft64(struct x86_cpu *c, u32 op, u64 a, u64 b)
 		a = daz64(a);
 		b = daz64(b);
 	}
-	r = xf_to64(soft_op(op, xf_from64(a), xf_from64(b), RC(mx)), RC(mx), &fl, &up);
+	if (likely(!RC(mx)))		/* denormal numbers count as zero, that is all */
+		r = u64_of(plain_op(op, f64_of(a), f64_of(b)));
+	else
+		r = xf_to64(soft_op(op, xf_from64(a), xf_from64(b), RC(mx)), RC(mx), &fl, &up);
 	F->mxcsr |= fl;
 	return mx & MX_FTZ ? daz64(r) : r;
 }
@@ -99,7 +110,10 @@ static noinline u32 soft32(struct x86_cpu *c, u32 op, u32 a, u32 b)
 		a = daz32(a);
 		b = daz32(b);
 	}
-	r = xf_to32(soft_op(op, xf_from32(a), xf_from32(b), RC(mx)), RC(mx), &fl, &up);
+	if (likely(!RC(mx)))
+		r = u32_of(plain_opf(op, f32_of(a), f32_of(b)));
+	else
+		r = xf_to32(soft_op(op, xf_from32(a), xf_from32(b), RC(mx)), RC(mx), &fl, &up);
 	F->mxcsr |= fl;
 	return mx & MX_FTZ ? daz32(r) : r;
 }
@@ -215,7 +229,7 @@ static u32 cvt_sd2ss(struct x86_cpu *c, u64 a)
 
 		if (mx & MX_DAZ)
 			a = daz64(a);
-		r = xf_to32(xf_from64(a), RC(mx), &fl, &up);
+		r = RC(mx) ? xf_to32(xf_from64(a), RC(mx), &fl, &up) : u32_of((float)f64_of(a));
 		F->mxcsr |= fl;
 		return mx & MX_FTZ ? daz32(r) : r;
 	}
@@ -897,17 +911,25 @@ static int sse_0f3a(struct x86_cpu *c, const struct x86_insn *i, u32 op, u32 pp)
 		break;
 	}
 	case 0x44: {
-		u64 a, b, lo = 0, hi = 0;
+		u64 a, b, lo = 0, hi = 0, tl[16], th[16];
 
 		SRC(16);
 		a = d->q[imm & 1];
 		b = s.q[imm >> 4 & 1];
-		for (k = 0; k < 64; k++)
-			if (b >> k & 1) {
-				lo ^= a << k;
-				if (k)
-					hi ^= a >> (64 - k);
-			}
+		tl[0] = th[0] = th[1] = 0;
+		tl[1] = a;
+		for (k = 2; k < 16; k += 2) {
+			tl[k] = tl[k / 2] << 1;
+			th[k] = th[k / 2] << 1 | tl[k / 2] >> 63;
+			tl[k + 1] = tl[k] ^ a;
+			th[k + 1] = th[k];
+		}
+		for (k = 60; k >= 0; k -= 4) {
+			hi = hi << 4 | lo >> 60;
+			lo <<= 4;
+			lo ^= tl[b >> k & 15];
+			hi ^= th[b >> k & 15];
+		}
 		r.q[0] = lo;
 		r.q[1] = hi;
 		break;
