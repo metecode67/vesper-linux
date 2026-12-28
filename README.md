@@ -113,14 +113,18 @@ stream of a program becomes one of the card's.
 **3D graphics** need no driver of ours in the machine: the kernel sees a virtio graphics card (its own `virtio-gpu` driver, with
 `arch/wasm/drivers/gpu.c` as the bus), and Mesa speaks to it with its driver for virtual machines, virgl. The card is `web/gpu.js`: it carries
 out Mesa's command stream with WebGL 2 and translates its shaders from TGSI to GLSL (`web/tgsi.js`). Pictures go from there to the windows
-without a copy. When a program updates a buffer, the renderer tracks the changed byte range so it can upload just the
-affected texels and repack only the affected vertices. The emulated GPU copies scattered vertex and index data
-directly into its buffers. It reuses shader setup when the next object changes only a uniform or switches to
-a texture with the same channel mapping.
+without a copy. When a program updates a buffer, the renderer remembers up to eight changed ranges, so it uploads just the
+affected texels and repacks only the affected vertices. The emulated GPU copies scattered vertex and index data
+directly into its buffers. State is compared as numbers, and of a program's constants only those that changed are passed on.
 
 The renderer joins adjacent lists of complete triangles, lines or points, including indexed meshes. It checks
 index data for WebGL restart markers before joining and repeats the check after a write. Strips, fans and incomplete
-primitives keep their original boundaries. Where available, `WEBGL_multi_draw` can submit separate ranges together. Direct3D is Wine's translation to OpenGL. `tests/gl` draws some 300 small pictures and compares them with those
+primitives keep their original boundaries. Where available, `WEBGL_multi_draw` submits separate ranges together. Between two
+batches constants, the place of vertices and indices and pictures of the same format may change without the state being looked at again.
+Transform feedback, or a picture that is drawn to and read from, ends such a run.
+
+Transform feedback, blending with two colours (where the browser has `WEBGL_blend_func_extended`) and `noperspective` work as in OpenGL 3.3.
+Direct3D is Wine's translation to OpenGL. `tests/gl` draws some 400 small pictures and compares them with those
 of Mesa on a real processor.
 
 **Checking game performance.** Hover over the load meter or click it and look under *Processor* in System Monitor.
@@ -268,12 +272,13 @@ checksums in their lists, Alpine's list by its signature; so two builds some wee
 | `node tests/tty.js`, `node tests/filesd.js`, `node tests/avx.js`, `tests/linux32/run.sh` | terminals, the file service, programs for x86-64-v3 and for i386, without a browser |
 | `node tests/state.js` | the same without a browser, three times in a row: timers, signals, pipes, stopped jobs, a server |
 | `node tests/gl/run.js vesper.html` | OpenGL on the page's graphics card, compared with Mesa on a real processor |
+| `node tests/gl/host.js`, `node tests/gl/bench.js` | the same card in Node with this computer's Mesa, in seconds; what a draw costs, from recorded programs |
 | `node tests/graphics.js` | check WebGL commands, texture uploads, vertex formats and framebuffer updates without a browser |
 | `node --test tests/machine.js` | exercise console, input, desktop and network queues, JIT slots and the snapshot bitmap |
 | `node tests/kernel-pixels.js [vmlinux.wasm] [--bench]` | compare both kernel pixel converters, including partially transparent rows and uneven widths. Requires WebAssembly SIMD and a built kernel |
 | `node --expose-gc tests/scene.js [pairs] [vmlinux.wasm]` | compare JIT settings in a booted guest against a native checksum for 120 simulated frames. Measures CPU work only. Requires Linux x86-64, GCC with static libc, Python 3 and a built kernel |
 | `node tests/graphics.js --bench [path/to/web]` | measure CPU time for draw preparation and screen updates with simulated WebGL calls |
-| `node tests/frames.js web indexed` | render 960 moving blocks at 640×360 in Chromium with Playwright. Use `arrays` for the same image without indices or `objects` for separate transforms. Reports offscreen FPS, frame times and a pixel checksum. Excludes guest execution and display refresh. Set `HEADED=1` for a visible browser |
+| `node tests/frames.js web indexed` | render 960 moving blocks at 640×360 in Chromium with Playwright. Use `arrays` for the same image without indices or `objects` for separate transforms. Reports offscreen FPS, frame times and a pixel checksum. Excludes guest execution and display refresh. Set `HEADED=1` for a visible browser. With a page (`tests/frames.js vesper.html`): all scenes against the published version |
 | `node tests/runtime.js` | check the HTML encoding, disk reads and writes, and network packets without a build |
 | `node --expose-gc tests/perf.js [path/to/web]` | local timings for decoding, disk I/O, directory dates, software search and HTTP uploads, without a build |
 | `node tests/disk.js SEED`, `node tests/plug.js SEED`, `node tests/kept.js vesper.html` | the kept disk against a plain array, with a store that fails now and then; the plug is pulled while files are written; a disk of the published version, a killed browser, no more room |
