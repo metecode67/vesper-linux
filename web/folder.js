@@ -33,7 +33,7 @@ class Folders {
   async watch(s) {
     if (typeof FileSystemObserver !== 'function' || s.handle.list) return;
     try {
-      const eye = new FileSystemObserver(l => { for (const r of l) { if (r.type === 'errored') { s.eye = null; eye.disconnect(); } for (const p of [r.relativePathComponents, r.relativePathMovedFrom]) if (p) for (const t of s.trees) t.stale(p); if (r.type === 'unknown' || r.type === 'errored') for (const t of s.trees) t.staleAll(); } if (s.eye) this.tell(s.name, 'changed', [...new Set(l.map(r => (r.relativePathComponents || []).slice(0, -1).join('/')))]); });
+      const eye = new FileSystemObserver(l => { s.told = true; for (const r of l) { if (r.type === 'errored') { s.eye = null; eye.disconnect(); } for (const p of [r.relativePathComponents, r.relativePathMovedFrom]) if (p) for (const t of s.trees) t.stale(p); if (r.type === 'unknown' || r.type === 'errored') for (const t of s.trees) t.staleAll(); } if (s.eye) this.tell(s.name, 'changed', [...new Set(l.map(r => (r.relativePathComponents || []).slice(0, -1).join('/')))]); });
       await eye.observe(s.handle, { recursive: true }); if (s.gone) eye.disconnect(); else s.eye = eye;
     } catch {}
   }
@@ -149,7 +149,7 @@ class FolderTree {
   drop(n) { if (n.look > 0 || n.opens || n.draft || !n.gone && this.nodes.size < 50000 || n.dir && [...n.kids.values()].some(k => k.look > 0 || k.dir)) return; if (n.dir) for (const k of n.kids.values()) this.nodes.delete(k.id); this.nodes.delete(n.id); if (n.parent.kids.get(n.name) === n) { n.parent.kids.delete(n.name); n.parent.listed = 0; } }
   stale(path) { let d = this.root; path.forEach((p, i) => { if (!d || !d.dir) return; if (i === path.length - 1) d.listed = 0; d = d.kids.get(p); }); if (d) { d.at = 0; if (d.dir) d.listed = 0; } }
   staleAll() { for (const n of this.nodes.values()) { n.at = 0; if (n.dir) n.listed = 0; } }
-  fresh(t) { return performance.now() - t < (this.share.eye ? 5000 : 1500) && t > 0; }
+  fresh(t) { return performance.now() - t < (this.share.eye && this.share.told ? 5000 : 1500) && t > 0; }       // told: the browser really says when something changes; some do so late, or never
   // One thing after the other with each file, at once if nothing is going on
   inTurn(n, f) { if (!n.turn) { const r = f(); if (!(r instanceof Promise)) return r; f = () => r; } const p = n.turn = (n.turn || Promise.resolve()).catch(() => {}).then(f).finally(() => { if (n.turn === p) n.turn = null; }); return p; }
   async each(l, most, f) { let i = 0, bad; await Promise.all(Array.from({ length: Math.min(most, l.length) }, async () => { while (i < l.length && !bad) try { await f(l[i++]); } catch (e) { bad ||= { e }; } })); if (bad) throw bad.e; }       // when it throws, nothing goes on
