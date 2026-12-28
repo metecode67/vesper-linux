@@ -15,7 +15,7 @@ const here = path.join(__dirname, '..'), wait = ms => new Promise(r => setTimeou
     await rate('64 MB down', `curl -sS -o /dev/null -w '%{speed_download}' ${base}/data/64`); await rate('32 MB up', `head -c 32000000 /dev/zero > big; curl -sS -o /dev/null -T big -w '%{speed_upload}' ${base}/sum`);
     const l = []; for (let i = 0; i < 2; i++) l.push(+(await sh(`t=$(date +%s%N); curl -sS -H 'Connection: close' '${base}/small/[1-100]' > /dev/null; echo $((($(date +%s%N)-t)/100000))`)) / 1000); console.log('     ', `${name}: 100 small requests, one after the other`.padEnd(48), l.map(x => x.toFixed(1)).join(' '), 'ms each');
   };
-  if (process.env.LIVE) { await open('https://metecode67.github.io/vesper-linux/', url); await until('vesper.fs', null, 30000); await wait(3000); await speeds('website, relay', at); }
+  if (1) { await open('https://metecode67.github.io/vesper-linux/', url); await until('vesper.fs', null, 30000); await wait(3000); await speeds('website, relay', at); }
 
   check('starts', await open('file://' + path.resolve(process.argv[2] || 'vesper.html'), url)); await wait(1500); await speeds('relay', at);
   check('8 downloads at the same time arrive whole', (await sh(`for i in 1 2 3 4 5 6 7 8; do curl -sS ${at}/data/5 | md5sum & done; wait`)).trim().split('\n').join() === Array(8).fill(require('crypto').createHash('md5').update(await (await fetch(`http://127.0.0.1:${port}/data/5`)).bytes()).digest('hex') + '  -').join());
