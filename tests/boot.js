@@ -50,7 +50,7 @@ m.boot(new WebAssembly.Module(bin), 'console=hvc0 ' + opt.a, opt.i && fs.readFil
   const ps = Buffer.from(opt.ps || '# ').toString('latin1');
   let seen = 0;
   setInterval(() => {
-    if (!lines.length || out.length <= seen || !out.slice(seen).replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '').trimEnd().endsWith(ps.trimEnd())) return;
+    if (!lines.length || out.length <= seen || !out.slice(seen).replace(/\x1b(\[[0-9;?]*[a-zA-Z]|\][^\x07]*\x07)/g, '').trimEnd().endsWith(ps.trimEnd())) return;
     seen = out.length;
     m.consoleInput(0, Buffer.from(lines.shift() + '\n'));
   }, 5);
