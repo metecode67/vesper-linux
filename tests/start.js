@@ -1,5 +1,5 @@
 // node tests/start.js PAGE.html: the website form of the page with a server that counts: little room, tabs that are closed too early, two tabs,
-// a storage that is cleared, a new version on the server, what Vesper 3.0 has left in the browser
+// a storage that is cleared, a new version on the server, what Vesper 3.0 has left in the browser, no connection at all
 'use strict';
 const { chromium } = require('playwright'), { execFileSync, spawnSync } = require('child_process'), fs = require('fs'), path = require('path'), { makeSite, Site, watch, temp } = require('./startlib.js');
 const only = process.argv.slice(3), limit = setTimeout(() => { console.log('LIMIT'); process.exit(3); }, (+process.env.T || 600) * 1000); let bad = 0;
@@ -41,6 +41,36 @@ const parts = {
     const next = temp('next'); fs.cpSync(dir, next, { recursive: true }); let h = fs.readFileSync(path.join(next, 'index.html'), 'utf8'); for (const f of fs.readdirSync(path.join(next, 'machine'))) { const to = f.replace(/-[0-9a-f]{16}/, '-0123456789abcdef'); fs.renameSync(path.join(next, 'machine', f), path.join(next, 'machine', to)); h = h.split(`machine/${f}:`).join(`machine/${to}:`); } fs.writeFileSync(path.join(next, 'index.html'), h); s.dir = next; s.rate = 0; s.forget();
     await b.reload({ waitUntil: 'commit' }); await desktop(b); await loaded(b); check(s.count(/0123456789abcdef/) > 3, 'the next visit has the new version', `${s.count(/machine/)} requests`); check(/Python 3/.test(await run(a, 'python3 --version; ls -R /usr/lib | md5sum; vim --version | head -1')), 'and the open tab goes on with its own'); const both = await kept(b); await a.close(); await b.waitForTimeout(2500); const one = await kept(b); check(one < both * 0.6, 'whose files go when it is closed', `${both} -> ${one} pieces`);
     await c.close(); s.close();
+  },
+  // web/sw.js: a start without a connection; what the server has comes first all the same; only a page that has started is kept; and all of it can be taken back
+  async offline() {
+    const s = await new Site(dir).listen(), c = await open(), text = fs.readFileSync(path.join(dir, 'index.html'), 'utf8'), as = name => text.replace('<title>Vesper Linux', `<title>${name}`).replace(',MACHINE=', `,MADE=${JSON.stringify(name)},MACHINE=`); s.age = 0;
+    const page = (t, more = {}) => { s.other = { '/index.html': t, ...more }; }, title = p => p.evaluate(() => /<title>([^<]*)/.exec(document.head.innerHTML)[1]), ran = async (p, re = /Python 3/) => re.test(await run(p, 'python3 --version'));
+    const keptPage = p => p.evaluate(async () => { const r = await caches.match(new URL('./', location.href).href, { cacheName: 'vesper-page' }); return r ? /<title>([^<]*)/.exec(await r.text())[1] : ''; }), workers = p => p.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length);
+    const until = async (f, ms = 15000) => { for (const t = Date.now(); Date.now() - t < ms;) { if (await f()) return true; await new Promise(r => setTimeout(r, 200)); } return false; }, again = p => p.reload({ waitUntil: 'commit' }).then(() => true, () => false), without = async p => { s.cut(); const r = await again(p); if (r && await p.evaluate(() => !!document.querySelector('#app'))) await desktop(p); s.down = false; return r; };
+    page(as('First')); const p = await visit(c, s); await desktop(p); await loaded(p); check(await until(async () => await keptPage(p) === 'First' && await workers(p) === 1), 'the page is kept when all of the system is there');
+    check(await without(p) && await title(p) === 'First' && await ran(p), 'a start without a connection');
+    // a new version, also of the worker, while a tab is open
+    const q = await visit(c, s); await desktop(q); page(as('Second'), { '/sw.js': fs.readFileSync(path.join(dir, 'sw.js'), 'utf8') + '// another\n' }); await again(p); await desktop(p); check(await title(p) === 'Second', 'a new version is there at the next visit'); check(await until(async () => await keptPage(p) === 'Second'), 'and is kept from then on');
+    await until(() => p.evaluate(async () => { const g = await navigator.serviceWorker.getRegistration(); return !g.installing && !g.waiting; })); check(await title(q) === 'First' && await ran(q) && /javac|java/.test(await run(q, 'java -version 2>&1; ls /usr/bin | grep java')), 'a tab that was open goes on', await title(q)); await q.close();
+    check(await without(p) && await title(p) === 'Second' && await ran(p), 'and the new one starts without a connection');
+    // pages that do not start: one that is cut off, one with a mistake in it, another one in its place, an error of the server
+    for (const [what, t] of [['cut off', as('Half').slice(0, text.length >> 1)], ['with a mistake in it', as('Wrong').replace(/<script>/, '<script>throw new Error("on purpose");')], ['of somebody else', '<!DOCTYPE html><html><head><title>Sign in to this network</title></head><body></body></html>']]) {
+      page(t); const x = await c.newPage(); await x.goto(s.url, { waitUntil: 'load' }); await x.waitForTimeout(1500); const now = await title(x), k = await keptPage(x); await x.close(); check(now !== 'Second' && k === 'Second', `a page ${what} is shown, but not kept`, `${now}, ${k}`);
+    }
+    check(await without(p) && await title(p) === 'Second' && await ran(p), 'and the one that is kept starts still'); page(as('Third')); await again(p); await desktop(p); check(await title(p) === 'Third' && await until(async () => await keptPage(p) === 'Third'), 'the next good version comes through');
+    s.broken = f => f === '/index.html' && 503; const e = await p.reload().then(r => String(r.status()), x => x.message); check(/503|HTTP_RESPONSE_CODE/.test(e), 'an error of the server is not hidden', e.split('\n')[0]); s.broken = null; await again(p); await desktop(p);
+    // other addresses
+    s.other['/else/index.html'] = '<!DOCTYPE html><title>Else</title>'; const o = await c.newPage(); await o.goto(s.url + 'else/'); s.cut(); check(!await again(o), 'pages next to it are left alone'); s.down = false; await o.close();
+    // taken back: by the file with one line, although the page would like to have it
+    s.other['/sw.js'] = /^\/\/ off: (.*)$/m.exec(fs.readFileSync(path.join(dir, 'sw.js'), 'utf8'))[1]; await again(p); await desktop(p); await p.waitForTimeout(3000); await again(p); await desktop(p); check(await until(async () => !await workers(p) && !await keptPage(p)), 'a later version takes it back', `${await workers(p)} ${await keptPage(p)}`); check(await ran(p), 'and runs'); s.cut(); check(!await again(p), 'then a start needs a connection'); s.down = false;
+    // wiping
+    delete s.other['/sw.js']; await p.goto(s.url, { waitUntil: 'commit' }); await desktop(p); check(await until(async () => await keptPage(p) && await workers(p) === 1), 'and another one has it again'); s.broken = f => /machine/.test(f);
+    await p.evaluate(() => { vesper.openSettings('disk'); }); await p.getByRole('button', { name: /^Wipe/ }).first().click(); await p.getByRole('button', { name: 'Wipe everything', exact: true }).click(); await p.waitForTimeout(4000); check(!await workers(p) && !await p.evaluate(async () => (await caches.keys()).length), 'wiping takes that away as well'); await c.close(); s.broken = null;
+    // no other form of the page has one: under another name, and as one file on the disk of the computer
+    s.other = { '/copy.html': text }; const d = await open(), y = await d.newPage(); await y.goto(s.url + 'copy.html', { waitUntil: 'commit' }); await desktop(y); await loaded(y); await y.waitForTimeout(3000); check(!await workers(y) && !await y.evaluate(async () => (await caches.keys()).length), 'a copy under another name has none');
+    await d.addInitScript(() => { window.asked = []; if (window.ServiceWorkerContainer) ServiceWorkerContainer.prototype.register = async (...a) => { asked.push(a[0]); }; if (window.CacheStorage) CacheStorage.prototype.open = async n => { asked.push(n); }; }); const one = await d.newPage(); one.on('pageerror', e => { console.log('page error:', e.message); bad++; });
+    await one.goto('file://' + path.resolve(process.argv[2] || 'vesper.html'), { waitUntil: 'commit' }); await desktop(one); await one.waitForTimeout(3000); check(await one.evaluate(() => location.protocol === 'file:' && !asked.length), 'nor has the single file', JSON.stringify(await one.evaluate(() => asked))); await d.close(); s.close();
   },
   async old() {       // from Vesper 3.0, as it is on the web, to this one
     const live = temp('live'), git = (...a) => execFileSync('git', a, { stdio: ['ignore', 'ignore', 'inherit'] }); git('fetch', '-q', '--depth', '1', 'origin', 'gh-pages'); execFileSync('sh', ['-c', 'git archive FETCH_HEAD | tar x -C "$1"', 'sh', live]);
