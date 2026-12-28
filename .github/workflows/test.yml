@@ -46,16 +46,17 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq flex bison bc lld-18 clang-18 llvm-18 clang lld llvm ninja-build cmake
       - uses: actions/cache@v4
         if: steps.what.outputs.full == 'yes' || steps.what.outputs.kernel == 'yes'
-        with: { path: build/binaryen-version_133/out, key: wasm-opt-133-out }
+        with: { path: build/binaryen-version_133/out, key: wasm-opt-133-whole }
       - uses: actions/cache@v4
         if: steps.what.outputs.full == 'yes' || steps.what.outputs.kernel == 'yes' || steps.what.outputs.image == 'yes'
         with: { path: build/dl, key: 'downloads-${{ steps.what.outputs.full }}-${{ steps.what.outputs.kernel }}-${{ steps.what.outputs.image }}-${{ hashFiles(''tools/fetch.sh'') }}' }
       - name: Kernel
         if: steps.what.outputs.kernel == 'yes'
         run: |
-          W=build/binaryen-version_133/out; [ ! -x $W/bin/wasm-opt ] || mv $W/bin /tmp/wasm-opt-bin; rm -rf build/binaryen-version_133
-          tools/fetch.sh kernel; mkdir -p $W
-          if [ -d /tmp/wasm-opt-bin ]; then mv /tmp/wasm-opt-bin $W/bin; else cmake -G Ninja -S build/binaryen-version_133 -B $W -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF -DBUILD_STATIC_LIB=ON -DENABLE_WERROR=OFF > /dev/null; ninja -C $W wasm-opt | tail -1; fi
+          W=build/binaryen-version_133/out; rm -rf /tmp/wasm-opt; [ ! -x $W/bin/wasm-opt ] || mv $W /tmp/wasm-opt; rm -rf build/binaryen-version_133
+          tools/fetch.sh kernel
+          if [ -d /tmp/wasm-opt ]; then mv /tmp/wasm-opt $W; else cmake -G Ninja -S build/binaryen-version_133 -B $W -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF -DBUILD_STATIC_LIB=ON -DENABLE_WERROR=OFF > /dev/null; ninja -C $W wasm-opt | tail -1; fi
+          $W/bin/wasm-opt --version
           tools/kernel.sh
           (cd tests/emu && make -s && for s in 1 2; do ../../build/emutest/diff $s; ./r.sh $s 1500 all; ./r.sh $s 1000 32all; done; NOSIMD=1 ./r.sh 3 1000 all)
       - name: Image
