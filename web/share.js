@@ -64,7 +64,7 @@ async function offerShare(handle, was) {
 // a folder can be dropped on what connects one
 function shareDrop(e) {
   e.addEventListener('dragover', ev => { if (ev.dataTransfer.types.includes('Files')) { ev.preventDefault(); ev.stopPropagation(); ev.dataTransfer.dropEffect = 'link'; e.classList.add('drop'); } }); e.addEventListener('dragleave', () => e.classList.remove('drop'));
-  e.addEventListener('drop', ev => { ev.preventDefault(); ev.stopPropagation(); e.classList.remove('drop'); const i = ev.dataTransfer.items[0], h = i && i.getAsFileSystemHandle ? i.getAsFileSystemHandle() : null; shareTry(async () => { const x = await h; if (!x) throw new Error('This browser cannot connect folders that are dropped.'); if (x.kind !== 'directory') throw new Error('This is a file. Only folders can be connected.'); return offerShare(x); }); }); return e;
+  e.addEventListener('drop', ev => { ev.preventDefault(); ev.stopPropagation(); dropped(); e.classList.remove('drop'); const i = ev.dataTransfer.items[0], h = i && i.getAsFileSystemHandle ? i.getAsFileSystemHandle() : null; shareTry(async () => { const x = await h; if (!x) throw new Error('This browser cannot connect folders that are dropped.'); if (x.kind !== 'directory') throw new Error('This is a file. Only folders can be connected.'); return offerShare(x); }); }); return e;
 }
 
 // ---- where they are shown: the panel, the settings, the places of the file manager
