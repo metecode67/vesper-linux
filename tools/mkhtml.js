@@ -45,6 +45,7 @@ const data = { kernel: take('kernel', () => gz(rd('build/vmlinux.wasm'))), root:
 const machine = [data.kernel, data.root].reduce((h, b) => h.update(b), require('crypto').createHash('sha256')).digest('hex').slice(0, 16);
 const js = [...['xterm', 'fit', 'web-links', 'webgl', 'unicode11', 'serialize'].map(lib), `const VERSION=${JSON.stringify(version)},KERNEL=${JSON.stringify(kver)},MACHINE=${JSON.stringify(machine)};`, ui].join('\n;\n');
 const page = txt('web/index.html').replace('/*@css*/', () => txt(`${npm}xterm/css/xterm.css`) + txt('web/style.css') + txt('web/touch.css')).replace('/*@js*/', () => js);
+new (require('vm').Script)(ui, { filename: 'web/*.js together' });      // they are one scope: a name that two of them declare stops here, not in the browser
 const tag = (id, more = '', text = '') => `<script type="text/plain" id="${id}"${more}>${text}</script>\n`;
 // The page's code comes first, then what the machine needs to start (web/system.js): of the image first its end, from the table
 // of inodes on, and its beginning, where distro/build.sh puts the files of distro/start.list.
