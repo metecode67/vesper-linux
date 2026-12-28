@@ -117,7 +117,7 @@ async function loadState(st, mod) {    // up to the moment when it goes on
   const dev = st.dev; await m.load(mod, dev.mem, unsqueeze(st.mem, st.gz)); for (const k in dev.conq) if (dev.conq[k]) m.conq[k] = dev.conq[k];
   if (dev.fb) setupFb(...dev.fb); if (dev.gpu && m.gpu) m.gpu.load(dev.gpu);
   for (const p of dev.pics) { const x = { w: p.w, h: p.h, res: p.res }; pics.set(p.id, x); if (p.rgba) win.soft(x, p.id).putImageData(new ImageData(p.rgba, p.w, p.h), 0, 0); }
-  const go = new Promise(r => { goOn = r; }); send({ t: 'loaded', nogpu: !!dev.gpu && !m.gpu }); await go; card.load(dev.snd); m.resume(dev.mem); ctl(enc8('Y'));
+  const go = new Promise(r => { goOn = r; }); send({ t: 'loaded', nogpu: !!dev.gpu && !m.gpu }); await go; card.load(dev.snd); m.resume(dev.mem); for (let i = 0; i < 32; i++) { m.consoleRead(i, Infinity); m.pumpConsole(i); } ctl(enc8('Y'));
 }
 
 // ---- boot
@@ -139,12 +139,12 @@ const handlers = {
     for (;;) try {
       m = new Machine({
         unpack: UNPACK && !d.relay ? new Unpacker({ wasm: UNPACK, irq: () => { if (m && m.x && !m.halted) m.irq(IRQ.UNPACK); }, log: s => send({ t: 'log', s }) }) : null,
-        memoryMB: d.memory, startMB: d.start, disks, folders, console: consoleOut, sound: card, fb: setupFb, pause: () => { if (outSize) flushOut(); },
+        memoryMB: d.memory, startMB: d.start, disks, folders, console: consoleOut, flow: true, sound: card, fb: setupFb, pause: () => { if (outSize) flushOut(); },
         halt: async why => { flushOut(); folders.stopped = true; await folders.settle(); await disk.finish(); send({ t: 'halt', why }); },
         panic: s => { flushOut(); send({ t: 'panic', s }); },
         crash: e => { flushOut(); send({ t: 'crash', s: String(e && e.stack || e) }); },
         log: s => send({ t: 'log', s }),
-        ctl: (b, ch) => send({ t: 'ctl', ch, b }, [b.buffer]), win, gpu: d.gpu ? Gpu.create : null, save: saveState,
+        ctl: (b, ch) => { if (b.length) send({ t: 'ctl', ch, b }, [b.buffer]); else pumpCtl(); }, win, gpu: d.gpu ? Gpu.create : null, save: saveState,
       });
       break;
     } catch (e) { if (!st && d.start && d.memory > 512) { d.memory -= 512; continue; } send({ t: 'crash', s: `${d.memory} MB of memory could not be allocated: ${e.message}` }); return; }
@@ -169,7 +169,7 @@ const handlers = {
     }, 1000);
   },
   rom(d) { const f = roms.get(d.i); if (f) { roms.delete(d.i); f(d.v); } else early.set(d.i, d.v); },
-  in(d) { m && m.consoleInput(d.port, d.b); },
+  in(d) { m && m.consoleInput(d.port, d.b); }, seen(d) { if (m) { m.consoleRead(d.port, d.n); if (d.gone) m.conq[d.port] = []; } },
   size(d) { if (m) m.resize(d.port, d.cols, d.rows); },
   input(d) { m && m.input(d.dev, d.ev); kick(); },
   canvas(d) { screen = d.canvas; if (fb) { screen.width = fb.w; screen.height = fb.h; } ctx = screen.getContext('2d', { alpha: false, desynchronized: true }); prev = null; kick(); },

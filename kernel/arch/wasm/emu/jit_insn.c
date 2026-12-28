@@ -67,6 +67,18 @@ static void xset(u32 r)
 	J.zpd &= r;
 }
 
+/* put the carry in its place if inc or dec have left that for later; the epilogue does it last, so the first pass knows that H_COND is used */
+static void settle(void)
+{
+	if (!J.lazy)
+		return;
+	lget(L_CCOP); c32(LAZY_CF); O(I32_AND);
+	j_hint(0); IF();
+	lget(L_OOP); lget(L_OD); lget(L_OS); c32(2); call(H_COND); O(I64_EXT_U); lset(L_CCS);
+	lget(L_CCOP); c32(LAZY_CF - 1); O(I32_AND); lset(L_CCOP);
+	END();
+}
+
 /* [address in x86] <-> a vector */
 static void vec_store(u32 at, u32 l)
 {
@@ -119,6 +131,7 @@ void j_spill(void)
 {
 	u32 k;
 
+	settle();
 	for (k = 0; k < 16; k++)
 		if (J.written >> k & 1) {
 			c32(0); lget(L_R0 + k); O(I64_STORE); O(3); ULEB(X86 + offsetof(struct x86_cpu, r[k]));
@@ -612,6 +625,7 @@ void j_cond(u32 cc)
 		/* fall through */
 	case CC_INC: case CC_DEC: case CC_SHL: case CC_SAR:
 		if (k == 1 && (J.kind == CC_INC || J.kind == CC_DEC)) {
+			settle();
 			lget(L_CCS); O(I32_WRAP); c32(1); O(I32_AND);
 			goto out;
 		}
@@ -665,6 +679,7 @@ void j_cond(u32 cc)
 		break;
 	}
 	}
+	settle();
 	lget(L_CCOP); lget(L_CCD); lget(L_CCS); c32(cc); call(H_COND);
 	return;
 out:
@@ -674,6 +689,28 @@ out:
 
 /* pushes the carry flag as i32 */
 static void carry(void) { j_cond(2); }
+
+/* For inc and dec: L_CCOP becomes op, the carry stays what it was. */
+static void keep_carry(u32 op)
+{
+	switch (J.kind) {
+	case CC_ADD: case CC_SUB: case CC_LOGIC: case CC_FLAGS: case K_FCMP32: case K_FCMP64:	/* that is quick */
+		carry(); O(I64_EXT_U); lset(L_CCS);
+		c32(op); lset(L_CCOP);
+		return;
+	case CC_INC: case CC_DEC:
+		break;
+	default:
+		lget(L_CCOP); c32(LAZY_CF - 1); O(I32_AND); c32(CC(CC_INC, 0)); O(I32_SUB); c32(CC(2, 0)); O(I32_GE_U);
+		IF();
+		lget(L_CCOP); lset(L_OOP); lget(L_CCD); lset(L_OD); lget(L_CCS); lset(L_OS);
+		c32(LAZY_CF); lset(L_CCOP);
+		END();
+		J.lazy = true;
+	}
+	lget(L_CCOP); c32(LAZY_CF); O(I32_AND); c32(op); O(I32_OR); lset(L_CCOP);
+}
+_Static_assert(CC_DEC == CC_INC + 1, "keep_carry()");
 
 /* ------------------------------------------------- integer operations */
 
@@ -795,6 +832,7 @@ static void shift_op(u32 n, u32 z)
 
 			if (cl)
 				set_cc_when(L_TI);
+			settle();
 			lget(L_CCOP); lget(L_CCD); lget(L_CCS); call(H_FLAGS); c32(~(FL_CF | FL_OF)); O(I32_AND);
 			if (n) {		/* ror: CF is the top bit, OF whether it differs from the next */
 				lget(LT(z)); cT(top, z); OP(SHR_U, z); if (z == 3) O(I32_WRAP);
@@ -2985,10 +3023,11 @@ void j_insn(void)
 			rmw_get(z); lset(LA(z));
 			if (J.live) {
 				if (J.live & B_CF)
-					carry();
+					keep_carry(CC(n ? CC_DEC : CC_INC, z));
 				else
-					c32(0);
-				lset(L_TI);
+					c64(0), lset(L_CCS), set_kind(n ? CC_DEC : CC_INC, z);
+				J.kind = n ? CC_DEC : CC_INC;
+				J.lsz = z;
 			}
 			lget(LA(z)); cT(1, z);
 			if (n)
@@ -2997,8 +3036,7 @@ void j_insn(void)
 				OP(ADD, z);
 			clean(z); lset(LT(z));
 			if (J.live) {
-				lget(L_TI); O(I64_EXT_U); lset(L_CCS);
-				flags(n ? CC_DEC : CC_INC, z, LT(z), 0);
+				lget(LT(z)); ext(z); lset(L_CCD);
 			}
 			rmw_put(z, LT(z));
 			return;
@@ -3348,7 +3386,7 @@ u64 JH(rep)(u64 di, u64 si, u64 cnt, u32 what);
 u64 JH(rep)(u64 di, u64 si, u64 cnt, u32 what)
 {
 	u32 lsz = what & 3, drops = x86.drops, total = 0;
-	bool movs = what >> 2 < 0xa6;
+	bool movs = what >> 2 < 0xa6, same = !((si ^ (si & 0xff) * 0x0101010101010101ULL) & x86_szmask[lsz]);
 
 	if (x86.eflags & FL_DF)
 		return cnt;
@@ -3373,7 +3411,7 @@ u64 JH(rep)(u64 di, u64 si, u64 cnt, u32 what)
 				break;
 			__builtin_memmove(d, s, n);
 			si += n;
-		} else if (lsz == 0) {
+		} else if (same) {
 			__builtin_memset(d, (u8)si, n);
 		} else {
 			for (k = 0; k < n; k += 1 << lsz)
