@@ -32,7 +32,7 @@ class Machine {
     this.stats = { switches: 0, idles: 0, idleMs: 0, jit: 0, jitBytes: 0, jitLive: 0 };
     this.dec = new TextDecoder(); this.enc = new TextEncoder();
     const ch = this.chan = new MessageChannel();
-    this.yields = [];
+    this.yields = []; this.nested = 0;
     ch.port1.onmessage = () => { const y = this.yields; this.yields = []; for (const f of y) f(); };
     if (ch.port1.unref) ch.port1.unref();
   }
@@ -145,7 +145,8 @@ class Machine {
         return new Promise(done => {
           const r = () => { m.stats.idleMs += performance.now() - since; done(); };
           m.wake = r;
-          m.timer = setTimeout(() => { if (m.wake === r) { m.wake = null; r(); } }, Math.min(ms, 0x7fffffff));
+          // Browsers stretch a timer that a timer has set to 4 ms: every third goes on from a message.
+          m.timer = setTimeout(() => { if (m.wake !== r) return; m.wake = null; if (++m.nested % 3) r(); else { m.yields.push(r); m.chan.port2.postMessage(0); } }, Math.min(ms, 0x7fffffff));
         });
       }),
       host_task_free: t => { m.waiting.delete(t); },

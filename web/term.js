@@ -13,7 +13,7 @@ function scheme() {
   const [, back, text, cursor, sel, ansi, contrast] = SCHEMES[cfg.scheme] || SCHEMES[cfg.scheme === 'auto' && cfg.theme === 'light' ? 'paper' : 'vesper'], c = ansi.split(' ').map(x => '#' + x);
   const theme = { background: '#' + back, foreground: '#' + text, cursor: '#' + cursor, cursorAccent: '#' + back, selectionBackground: '#' + sel, scrollbarSliderBackground: `#${text}38`, scrollbarSliderHoverBackground: `#${text}60`, scrollbarSliderActiveBackground: `#${text}80` };
   ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'].forEach((n, i) => { theme[n] = c[i]; theme['bright' + n[0].toUpperCase() + n.slice(1)] = c[i + 8]; });
-  return { theme, minimumContrastRatio: contrast };
+  return { theme, minimumContrastRatio: contrast, screenReaderMode: !!cfg.reader };
 }
 function paintTerms() { const s = scheme(); document.documentElement.style.setProperty('--term', s.theme.background); for (const t of terms.values()) Object.assign(t.term.options, s); }
 new MutationObserver(paintTerms).observe(document.documentElement, { attributeFilter: ['data-look'] }); paintTerms();
@@ -64,7 +64,7 @@ class TermWin {
   search() {
     if (!this.find) {
       const inp = el('input', { type: 'search', placeholder: 'Find', 'aria-label': 'Find in the output', spellcheck: false, oninput: () => f.look(true), onkeydown: e => { if (e.key === 'Enter') f.step(e.shiftKey ? 1 : -1); else if (e.key === 'Escape' || e.ctrlKey && e.shiftKey && e.code === 'KeyF') f.close(); else return; e.preventDefault(); e.stopPropagation(); } }), count = el('output'), b = (ic, n, run) => el('button', { class: 'fb', title: n, 'aria-label': n, html: icon(ic), onclick: run });
-      const f = this.find = { hits: [], i: -1, marks: [], timer: 0, count, bar: el('div', { class: 'termfind', role: 'search' }, inp, count, b('up', 'The one above (Enter)', () => f.step(-1)), b('goup', 'The one below (Shift+Enter)', () => f.step(1)), b('x', 'Close (Escape)', () => f.close())),
+      const f = this.find = { hits: [], i: -1, marks: [], timer: 0, count, bar: el('div', { class: 'termfind', role: 'search' }, inp, count, b('up', 'The one above (Enter)', () => f.step(-1)), b('down', 'The one below (Shift+Enter)', () => f.step(1)), b('x', 'Close (Escape)', () => f.close())),
         clean() { for (const m of f.marks) m.dispose(); f.marks = []; },
         // where it is.  fresh: another text was typed, so go to the last place that is not below what one sees
         look: fresh => {
