@@ -412,10 +412,11 @@ int main(int argc, char **argv)
 
 		/* floating point state */
 		{
-			if (len > 0 && op >= M3(0x60) && op <= M3(0x63) && rn(4)) {
-				in.r[RAX] = (s64)rn(36) - 18;
-				in.r[RDX] = (s64)rn(36) - 18;
-			}
+			/* the lengths of the strings; not where the address needs these registers: that would lead anywhere, now and then to memory of the tester */
+			if (len > 0 && op >= M3(0x60) && op <= M3(0x63) && rn(4))
+				for (k = RAX; k <= RDX; k += RDX - RAX)
+					if (ins.mod3 || (ins.base != k && ins.index != k))
+						in.r[k] = (s64)rn(36) - 18;
 			if (!rn(3))
 				f.mxcsr = 0x1f80 | rn(4) << 13 | (rn(4) ? 0 : 0x8000) | (rn(4) ? 0 : 0x40);
 			f.top = rnd() & 7;
