@@ -107,7 +107,7 @@ class Machine {
     if (!r) return false;
     const i = r >>> 2, R = 131072, head = this.u32[i];
     if (!this.u32[i + 2]) return false;
-    if (R - ((head - this.u32[i + 1]) >>> 0) < msg.length + 8) return false;
+    if (R - ((head - this.u32[i + 1]) >>> 0) < msg.length + 8) { this.u32[i + 3] = 1; return false; }        // it tells when there is room: a message without a byte
     const b = r + 16;
     this.u32[(b + head % R) >>> 2] = msg.length;
     const off = (head + 4) % R, part = Math.min(msg.length, R - off);

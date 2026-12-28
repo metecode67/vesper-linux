@@ -2,28 +2,35 @@
 const GONE = 'The machine was restarted';
 const fs = {
   n: 0, calls: new Map(), up: false, queue: [], watchers: new Map(),
-  // -> { data, text }; more: { onpart, onprogress, id }
+  // -> { data, text }; more: { onpart(bytes), onprogress(done, all, name, files), onquestion(kind, strings, bytes) -> a letter, or a promise of it, id(its number) }
   call(op, ...a) {
     const more = typeof a[a.length - 1] === 'object' && !Array.isArray(a[a.length - 1]) ? a.pop() : {}, id = String(++this.n), args = a.flat();
     if (more.id) more.id(id);
     return new Promise((ok, no) => { this.calls.set(id, { ok, no, parts: [], more }); this.send(id, op, ...args); });
   },
-  send(...a) { const b = enc.encode(a.join('\0') + '\0'); if (b.length > 60000) { const c = this.calls.get(a[0]); if (c) { this.calls.delete(a[0]); c.no(new Error('Too many files at once')); } return; } if (this.up) post({ t: 'ctl', ch: 2, b }, [b.buffer]); else this.queue.push(b); },
+  // a request that is too long for one message goes in pieces
+  send(...a) {
+    const one = a => { const b = enc.encode(a.join('\0') + '\0'); if (this.up) post({ t: 'ctl', ch: 2, b }, [b.buffer]); else this.queue.push(b); };
+    if (a.length < 100 || a.reduce((n, s) => n + s.length + 1, 0) < 16000) return one(a);
+    const id = a[0]; let l = [], n = 0; for (const s of a.slice(1)) { l.push(s); n += s.length + 1; if (n > 15000) { one([id, '+', ...l]); l = []; n = 0; } } one([id, '.', ...l]);
+  },
+  feed(id, kind, data) { const h = enc.encode(`${id}\0data\0${kind}`), d = typeof data === 'string' ? enc.encode(data) : data, b = new Uint8Array(h.length + d.length); b.set(h); b.set(d, h.length); post({ t: 'ctl', ch: 2, b }, [b.buffer]); },
   message(b) {
     const z = b.indexOf(0, 1), id = dec.decode(b.subarray(1, z)), d = b.subarray(z + 1), kind = String.fromCharCode(b[0]);
     if (kind === 'e' && id === '0') { this.up = true; for (const q of this.queue.splice(0)) post({ t: 'ctl', ch: 2, b: q }, [q.buffer]); for (const w of this.watchers.values()) this.send(w.id, 'watch', w.path); return; }
     if (kind === 'w') { const w = this.watchers.get(id); if (w && !w.t) w.t = setTimeout(() => { w.t = 0; if (this.watchers.has(id)) w.f(); }, 160); return; }
     const c = this.calls.get(id); if (!c) return;
     if (kind === 'd') { if (c.more.onpart) c.more.onpart(d); else c.parts.push(d); }
-    else if (kind === 'p') { if (c.more.onprogress) { const [, a, t, n] = /^(-?\d+) (-?\d+) ([^]*)$/.exec(dec.decode(d)); c.more.onprogress(+a, +t, n); } }
+    else if (kind === 'p') { if (c.more.onprogress) { const [, a, t, n, k] = /^(-?\d+) (-?\d+) ([^\0]*)\0?(\d*)$/.exec(dec.decode(d)); c.more.onprogress(+a, +t, n, +k); } }
+    else if (kind === 'q') { const [what, ...l] = dec.decode(d).split('\0'); Promise.resolve(c.more.onquestion ? c.more.onquestion(what, l) : 'x').catch(() => 'x').then(x => this.send('0', 'answer', id, x)); }
     else { this.calls.delete(id); if (kind === 'e') c.ok({ data: cat(...c.parts), text: dec.decode(d) }); else c.no(new Error(dec.decode(d))); }
   },
   cancel(id) { this.send('0', 'cancel', id); },
   watch(path, f) { const id = String(++this.n); this.watchers.set(id, { id, path, f }); this.send(id, 'watch', path); return () => { this.watchers.delete(id); this.send('0', 'unwatch', id); }; },
   reset() { this.up = false; this.queue = []; for (const c of this.calls.values()) c.no(new Error(GONE)); this.calls.clear(); },
-  parse(d, i = 0) {
+  parse(d, i = 0, by = 3) {           // by: how many strings each has
     const f = dec.decode(d).split('\0'), out = [];
-    for (; i + 3 <= f.length; i += 3) { const [type, link, mode, size, mtime, user, group] = f[i].split(' '); out.push({ name: f[i + 1], type, link: link === '1' ? f[i + 2] : null, mode: parseInt(mode, 8), size: +size, mtime: +mtime * 1000, user, group }); }
+    for (; i + by <= f.length; i += by) { const [type, link, mode, size, mtime, user, group] = f[i].split(' '); out.push({ name: f[i + 1], type, link: link === '1' ? f[i + 2] : null, mode: parseInt(mode, 8), size: +size, mtime: +mtime * 1000, user, group, ...(by > 3 ? { more: f[i + 3] } : {}) }); }
     return out;
   },
   async list(path) { const { data } = await this.call('list', path), z = data.indexOf(0); return { path: dec.decode(data.subarray(0, z)), entries: this.parse(data.subarray(z + 1)) }; },
@@ -36,14 +43,14 @@ const extOf = n => { const m = /\.([^.]+)$/.exec(n); return m && m.index ? m[1].
 
 // ------------------------------------------------------------- what a file is
 const TYPES = {                        // kind: [name, sheet, hue, how it opens, extensions]
-  text: ['text', 'page', 'ash', 'edit', 'txt md log nfo rst tex srt'], code: ['source code', '</>', 'blue', 'edit', 'c h cc cpp hpp rs go java kt js mjs ts jsx tsx css lua rb pl php swift asm s nasm sql vim el lisp hs ml zig nix diff patch cmake gradle'], py: ['Python program', 'py', 'blue', 'edit', 'py pyw'], script: ['shell script', '>_', 'moss', 'edit', 'sh bash zsh'],
+  text: ['text', 'page', 'ash', 'edit', 'txt md log nfo rst tex srt vtt ass'], code: ['source code', '</>', 'blue', 'edit', 'c h cc cpp hpp rs go java kt js mjs ts jsx tsx css lua rb pl php swift asm s nasm sql vim el lisp hs ml zig nix diff patch cmake gradle'], py: ['Python program', 'py', 'blue', 'edit', 'py pyw'], script: ['shell script', '>_', 'moss', 'edit', 'sh bash zsh'],
   conf: ['settings', 'sliders', 'ash', 'edit', 'json yaml yml toml ini conf cfg xml rc properties desktop service lock'], sheet: ['table', 'grid', 'moss', 'edit', 'csv tsv'], html: ['web page', 'globe', 'sea', 'view', 'html htm xhtml'],
-  image: ['picture', 'image', 'plum', 'view', 'png jpg jpeg gif webp svg bmp ico avif'], audio: ['sound', 'note', 'amber', 'view', 'mp3 ogg oga opus wav flac m4a'], video: ['video', 'film', 'rose', 'view', 'mp4 webm ogv mov mkv'], pdf: ['PDF document', 'PDF', 'rose', 'view', 'pdf'],
-  zip: ['archive', 'zip', 'amber', 'extract', 'zip tar gz tgz xz txz bz2 tbz zst tzst apk whl war ear'], jar: ['Java program', 'cup', 'rose', 'run', 'jar'], cls: ['Java class', 'cup', 'ash', 'none', 'class'], exe: ['Windows program', 'EXE', 'wine', 'run', 'exe msi bat'], appimage: ['AppImage', 'cube', 'sea', 'run', 'appimage'], dll: ['Windows library', 'DLL', 'ash', 'none', 'dll'],
+  image: ['picture', 'image', 'plum', 'view', 'png jpg jpeg gif webp svg bmp ico avif'], audio: ['sound', 'note', 'amber', 'view', 'mp3 ogg oga opus wav flac m4a aac weba wma'], video: ['video', 'film', 'rose', 'view', 'mp4 webm ogv mov mkv m4v avi 3gp wmv mpg mpeg'], pdf: ['PDF document', 'PDF', 'rose', 'view', 'pdf'],
+  zip: ['archive', 'zip', 'amber', 'extract', 'zip tar gz tgz xz txz bz2 tbz zst tzst apk whl war ear 7z rar cab deb rpm'], jar: ['Java program', 'cup', 'rose', 'run', 'jar'], cls: ['Java class', 'cup', 'ash', 'none', 'class'], exe: ['Windows program', 'EXE', 'wine', 'run', 'exe msi bat lnk cmd'], appimage: ['AppImage', 'cube', 'sea', 'run', 'appimage'], dll: ['Windows library', 'DLL', 'ash', 'none', 'dll'],
   lib: ['library', 'box', 'ash', 'none', 'so a o ko'], font: ['font', 'Aa', 'plum', 'none', 'ttf otf woff woff2 pcf bdf ttc'], db: ['database', 'db', 'sea', 'sqlite', 'db sqlite sqlite3'], disk: ['disk image', 'db', 'ash', 'none', 'iso img qcow2 vdisk sqfs'], doc: ['document', 'page', 'blue', 'none', 'doc docx odt rtf xls xlsx ods ppt pptx epub'],
 };
 const byExt = {}; for (const [k, t] of Object.entries(TYPES)) for (const e of t[4].split(' ')) byExt[e] = k;
-const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', bmp: 'image/bmp', ico: 'image/x-icon', avif: 'image/avif', mp3: 'audio/mpeg', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', wav: 'audio/wav', flac: 'audio/flac', m4a: 'audio/mp4', mp4: 'video/mp4', webm: 'video/webm', ogv: 'video/ogg', mov: 'video/quicktime', mkv: 'video/x-matroska', pdf: 'application/pdf', html: 'text/html', htm: 'text/html', txt: 'text/plain', md: 'text/markdown', csv: 'text/csv', json: 'application/json', xml: 'application/xml', py: 'text/x-python', c: 'text/x-csrc', java: 'text/x-java', sh: 'application/x-shellscript', jar: 'application/java-archive', zip: 'application/zip', exe: 'application/x-ms-dos-executable' };
+const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', bmp: 'image/bmp', ico: 'image/x-icon', avif: 'image/avif', mp3: 'audio/mpeg', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', wav: 'audio/wav', flac: 'audio/flac', m4a: 'audio/mp4', aac: 'audio/aac', weba: 'audio/webm', wma: 'audio/x-ms-wma', m4v: 'video/mp4', avi: 'video/x-msvideo', '3gp': 'video/3gpp', wmv: 'video/x-ms-wmv', mpg: 'video/mpeg', mpeg: 'video/mpeg', mp4: 'video/mp4', webm: 'video/webm', ogv: 'video/ogg', mov: 'video/quicktime', mkv: 'video/x-matroska', pdf: 'application/pdf', html: 'text/html', htm: 'text/html', txt: 'text/plain', md: 'text/markdown', csv: 'text/csv', json: 'application/json', xml: 'application/xml', py: 'text/x-python', c: 'text/x-csrc', java: 'text/x-java', sh: 'application/x-shellscript', jar: 'application/java-archive', zip: 'application/zip', exe: 'application/x-ms-dos-executable' };
 const SPECIAL = { [HOME]: 'home', [DESKTOP]: 'screen', [TRASH]: 'trash', '/': 'chip' };
 const url = svg => 'data:image/svg+xml,' + encodeURIComponent(svg.includes('xmlns=') ? svg : svg.replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" '));
 const picCache = {}, pic = (k, f) => picCache[k] || (picCache[k] = url(f()));
@@ -68,12 +75,12 @@ const thumbs = new Map(), thumbQueue = []; let thumbing = 0;
 function thumb(img, path, e) {
   const key = path + e.mtime, t = thumbs.get(key);
   if (t) { img.src = t; img.classList.add('thumb'); return; }
-  if (e.size > 16 << 20 || !e.size) return;
+  if (e.size > 16 << 20 && kindOf(e) === 'image' || !e.size) return;
   thumbQueue.push(async () => {
     if (!img.isConnected) return;
     let b;
     try {
-      b = await createImageBitmap(await loadImage(await fs.read(path), extOf(path)));
+      const own = kindOf(e) === 'exe'; b = await createImageBitmap(await loadImage(own ? (await fs.call('icon', path)).data : await fs.read(path), own ? 'ico' : extOf(path)));
       const s = Math.min(1, 192 / Math.max(b.width, b.height)), c = el('canvas', { width: Math.max(1, b.width * s | 0), height: Math.max(1, b.height * s | 0) });
       const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(b, 0, 0, c.width, c.height);
       const u = c.toDataURL('image/webp', .85); thumbs.set(key, u); if (thumbs.size > 400) thumbs.delete(thumbs.keys().next().value); img.src = u; img.classList.add('thumb');
@@ -83,68 +90,6 @@ function thumb(img, path, e) {
 }
 const loadImage = (data, ext) => new Promise((ok, no) => { const i = new Image(), u = URL.createObjectURL(new Blob([data], { type: MIME[ext] || '' })); i.onload = () => { if (!i.naturalWidth) { i.width = i.height = 256; } ok(i); setTimeout(() => URL.revokeObjectURL(u), 1000); }; i.onerror = () => { URL.revokeObjectURL(u); no(new Error('not a picture')); }; i.src = u; });
 
-// ------------------------------------------------------------- doing things with files
-const clip = { mode: null, paths: [] };
-const jobs = {                          // work that takes long shows up in a small window
-  win: null, list: new Map(),
-  async run(label, op, ...a) {
-    let id, row = null, bar, txt; const t = setTimeout(() => show(), 500);
-    const show = () => {
-      if (!this.win) this.win = new Win({ title: 'File operations', w: 380, h: 90, x: area().w - 400, y: area().h - 110, content: el('div', { class: 'jobs' }), resizable: false, icon: tile('copy', 'sea'), onfocus: () => {}, onclose: () => { this.win.minimize(true); return false; } });
-      row = el('div', { class: 'job' }, el('b', {}, label), txt = el('small', {}, '…'), bar = el('progress', { max: 1 }), el('button', { class: 'btn', onclick: () => fs.cancel(id) }, 'Stop')); $('.jobs', this.win.body).append(row); this.fit();
-    };
-    try { return await fs.call(op, ...a, { id: i => { id = i; }, onprogress: (d, n, name) => { if (row) { if (n) { bar.value = d / n; txt.textContent = `${mb(d)} of ${mb(n)}  ${name}`; } else txt.textContent = name; } } }); }
-    finally { clearTimeout(t); if (row) { row.remove(); this.fit(); } }
-  },
-  fit() { const b = $('.jobs', this.win.body), n = b.childElementCount; if (!n) { const w = this.win; this.win = null; w.onclose = null; w.destroy(); return; } this.win.h = b.scrollHeight + 0; this.win.h = Math.min(420, n * 84); this.win.keepIn(); this.win.apply(); },
-};
-const guard = p => p.catch(e => { if (e.message !== 'Stopped') toast(e.message, true); });
-async function transfer(how, paths, to) {   // how: copy, move, link
-  if (!paths.length) return;
-  if (how === 'move' && paths.every(p => dirOf(p) === to)) return;
-  let policy = 'o';
-  if (how !== 'link') {
-    const there = new Set((await fs.list(to)).entries.map(e => e.name)), hit = paths.filter(p => dirOf(p) !== to && there.has(baseOf(p)));
-    if (hit.length) {
-      const r = await ask({ title: 'Already there', text: hit.length === 1 ? `“${baseOf(hit[0])}” is already in ${to}.` : `${hit.length} of these names are already in ${to}.`, fields: [{ name: 'p', label: 'What should happen?', options: [['o', 'Replace what is there (folders are merged)'], ['r', 'Keep both'], ['s', 'Skip these']] }], buttons: ['Cancel', 'Go on'] });
-      if (!r) return; policy = r.values.p;
-    }
-  }
-  await jobs.run(`${{ copy: 'Copying', move: 'Moving', link: 'Linking' }[how]} ${paths.length === 1 ? baseOf(paths[0]) : paths.length + ' items'}`, how, policy, to, ...paths);
-}
-const paste = to => guard((async () => { if (!clip.mode) return; const c = { ...clip }; if (c.mode === 'move') clip.mode = null; await transfer(c.mode, c.paths, to); })());
-const toTrash = paths => guard(paths.some(p => p.startsWith(TRASH)) ? remove(paths) : jobs.run('Moving to the trash', 'trash', ...paths));
-async function remove(paths) {
-  const r = await ask({ title: 'Delete', text: paths.length === 1 ? `Delete “${baseOf(paths[0])}” for good?` : `Delete these ${paths.length} items for good?`, buttons: ['Cancel', 'Delete'], danger: true, icon: tile('trash', 'rose') });
-  if (r) await jobs.run('Deleting', 'delete', ...paths);
-}
-async function emptyTrash() {
-  const l = (await fs.list(TRASH).catch(() => ({ entries: [] }))).entries; if (!l.length) return toast('The trash is empty.');
-  const r = await ask({ title: 'Empty the trash', text: `Delete ${l.length === 1 ? 'the item' : `all ${l.length} items`} in the trash for good?`, buttons: ['Cancel', 'Empty the trash'], danger: true, icon: tile('trash', 'rose') });
-  if (r) await guard(jobs.run('Emptying the trash', 'delete', ...l.map(e => join(TRASH, e.name))));
-}
-async function download(paths) {        // to the computer in front of the user
-  await guard((async () => {
-    const st = await fs.stat(...paths);
-    if (st.length === 1 && st[0].type === '-') { const parts = []; await fs.call('read', paths[0], 0, 1e15, { onpart: d => parts.push(d.slice()) }); save(baseOf(paths[0]), parts); return; }
-    const parts = [], dir = dirOf(paths[0]); toast('Packing…');
-    const r = await fs.call('exec', dir, `tar cz ${paths.map(p => sh('./' + baseOf(p))).join(' ')} 2>/dev/null`, { onpart: d => parts.push(d.slice()) }); if (+r.text) throw new Error('Packing failed');
-    save((paths.length === 1 ? baseOf(paths[0]) : baseOf(dir) === '/' ? 'files' : baseOf(dir)) + '.tar.gz', parts);
-  })());
-}
-const extractCmd = f => /\.(zip|whl|war|ear)$/i.test(f) ? `unzip -o -q ${sh(f)}` : /\.(tar(\.\w+)?|tgz|txz|tbz|tzst|apk)$/i.test(f) ? `tar xf ${sh(f)}` : { gz: `gunzip -k -f ${sh(f)}`, xz: `unxz -k -f ${sh(f)}`, bz2: `bunzip2 -k -f ${sh(f)}`, zst: `unzstd -q -f ${sh(f)}` }[extOf(f)];
-async function extract(path) {
-  const n = baseOf(path), cmd = extractCmd(path); if (!cmd) return toast(`${n}: this kind of archive cannot be opened`, true);
-  const stem = n.replace(/\.(tar\.\w+|\w+)$/i, ''), one = !/tar|unzip/.test(cmd), dir = dirOf(path);
-  // into a folder of its own, unless there is only one thing in it
-  await guard(jobs.run('Extracting ' + n, 'exec', dir, one ? cmd : `t=$(mktemp -d ./.extract-XXXXXX) && cd "$t" && ${cmd} || { r=$?; cd ..; rm -rf "$t"; exit $r; }; set -- $(ls -A | head -2 | wc -l); cd ..; if [ $1 = 1 ]; then f=$(ls -A "$t"); [ -e "$f" ] || { mv "$t/$f" . && rmdir "$t"; exit; }; fi; d=${sh(stem)}; k=2; while [ -e "$d" ]; do d=${sh(stem)}" ($k)"; k=$((k+1)); done; chmod 755 "$t"; mv "$t" "$d"`).then(r => { if (+r.text) throw new Error(dec.decode(r.data).trim().split('\n').slice(-3).join('\n') || 'It could not be extracted'); }));
-}
-async function compress(paths) {
-  const dir = dirOf(paths[0]), r = await ask({ title: 'Compress', fields: [{ name: 'n', label: 'Name', value: paths.length === 1 ? baseOf(paths[0]) : baseOf(dir) === '/' ? 'files' : baseOf(dir) }, { name: 'k', label: 'Kind', options: [['.tar.gz', '.tar.gz'], ['.zip', '.zip'], ['.tar.xz', '.tar.xz (small, slow)'], ['.tar.zst', '.tar.zst (fast)'], ['.tar', '.tar']] }], buttons: ['Cancel', 'Compress'] });
-  if (!r) return; const out = r.values.n + r.values.k, names = paths.map(p => sh('./' + baseOf(p))).join(' ');
-  await guard(jobs.run('Compressing', 'exec', dir, r.values.k === '.zip' ? `python3 -m zipfile -c ${sh(out)} ${paths.map(p => sh(baseOf(p))).join(' ')}` : `tar c${{ '.tar.gz': 'z', '.tar.xz': 'J', '.tar.zst': '', '.tar': '' }[r.values.k]}${r.values.k === '.tar.zst' ? ' --zstd -' : ''}f ${sh(out)} ${names}`).then(x => { if (+x.text) throw new Error(dec.decode(x.data).trim().slice(-300)); }));
-}
-
 // ------------------------------------------------------------- opening
 function openPath(path, e, view) {
   if (e.type === 'd') { if (view && view.go) view.go(path); else openFiles(path); return; }
@@ -153,6 +98,7 @@ function openPath(path, e, view) {
   if (how === 'edit') return e.mode & 0o111 && (k === 'script' || k === 'py') ? runOrEdit(path) : openEditor(path);
   if (how === 'view') return openViewer(path, view);
   if (how === 'extract') return extract(path);
+  if (k === 'exe' && typeof runWindows === 'function') return runWindows(path);
   if (how === 'run') return launch(k === 'jar' ? `java -jar ${sh(path)}` : k === 'appimage' ? `appimage ${sh(path)}` : `wine ${sh(path)}`, n.replace(/\.appimage$/i, ''), dirOf(path));
   if (how === 'sqlite') return newShell(`sqlite3 ${sh(path)}`, n);
   if (how === 'bin') return fs.read(path, 4).then(d => d[0] === 127 ? inTerminal(`${sh(path)}; exec bash`, n, dirOf(path)) : d[0] === 35 && d[1] === 33 ? runOrEdit(path) : openEditor(path));
@@ -171,17 +117,19 @@ async function openWith(path) {
 
 // ------------------------------------------------------------- one folder, as icons or as a list
 const DND = 'application/x-vesper-files';
-const cols = { name: ['Name', (a, b) => collate(a.name, b.name)], size: ['Size', (a, b) => a.size - b.size], type: ['Type', (a, b) => collate(typeName(a), typeName(b))], mtime: ['Changed', (a, b) => a.mtime - b.mtime], mode: ['Permissions', (a, b) => a.mode - b.mode], user: ['Owner', (a, b) => collate(a.user, b.user)] };
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }), collate = (a, b) => collator.compare(a, b);
+const cols = { name: ['Name', (a, b) => collate(a.name, b.name)], size: ['Size', (a, b) => a.size - b.size], type: ['Type', (a, b) => collate(typeName(a), typeName(b))], mtime: ['Changed', (a, b) => a.mtime - b.mtime], mode: ['Permissions', (a, b) => a.mode - b.mode], user: ['Owner', (a, b) => collate(a.user, b.user)] };
+let views = 0;
+const MANY = 300;                      // a folder with more than that has elements only for what can be seen, and rows of one height
 class FileView {
   constructor(o) {                     // { el, go, changed, desktop }
-    Object.assign(this, { path: null, entries: [], byName: new Map(), sel: new Set(), shown: [], nodes: [], rows: new Map(), marked: new Set(), find: '', asked: 0, going: 0, got: 0 }, o);
-    const b = this.el; b.classList.add('fileview'); b.tabIndex = 0;
-    b.addEventListener('pointerdown', e => this.down(e)); 
-    // Twice on the same name.  The browser's own dblclick wants the same element, and the list may be drawn anew in between
+    Object.assign(this, { path: null, entries: [], byName: new Map(), sel: new Set(), shown: [], drawn: new Map(), rows: new Map(), geo: null, find: '', asked: 0, going: 0, got: 0 }, o);
+    const b = this.el; b.classList.add('fileview'); b.tabIndex = 0; b.setAttribute('role', 'listbox'); b.setAttribute('aria-multiselectable', 'true'); this.id = 'files' + ++views;
+    b.addEventListener('pointerdown', e => this.down(e));
+    // Twice on the same name.  The browser's own dblclick wants the same element, and the list may be drawn anew in between, or be another folder
     let last = null; b.addEventListener('click', e => {
-      const i = this.itemOf(document.elementFromPoint(e.clientX, e.clientY) || e.target), n = i && i.dataset.n, twice = last && n && last.n === n && (e.detail > 1 || e.timeStamp - last.t < 500) && !e.ctrlKey && !e.shiftKey && !e.metaKey;
-      last = twice || !n ? null : { n, t: e.timeStamp }; if (twice) this.open(n);
+      const i = this.itemOf(document.elementFromPoint(e.clientX, e.clientY) || e.target), n = i && i.dataset.n, twice = last && n && last.n === n && last.at === this.path && (e.detail > 1 || e.timeStamp - last.t < 500) && !e.ctrlKey && !e.shiftKey && !e.metaKey;
+      last = twice || !n || e.ctrlKey || e.shiftKey || e.metaKey ? null : { n, t: e.timeStamp, at: this.path }; if (twice) this.open(n);
     });
     b.addEventListener('contextmenu', e => { e.preventDefault(); const i = this.itemOf(e.target); if (i && !this.sel.has(i.dataset.n)) this.select([i.dataset.n]); else if (!i) this.select([]); this.menu(e.clientX, e.clientY, !!i); });
     b.addEventListener('keydown', e => this.key(e));
@@ -192,62 +140,98 @@ class FileView {
       const n = this.sel.size, g = el('div', { class: 'dragpic', html: `<img alt="" src="${$('img', i).src}">` }, n > 1 ? el('b', {}, n) : null); document.body.append(g); e.dataTransfer.setDragImage(g, 24, 24); setTimeout(() => g.remove());
     });
     dropTarget(b, ev => { const i = this.itemOf(ev.target), e = i && this.get(i.dataset.n); if (e && e.type === 'd' && !this.sel.has(e.name)) return [this.pathOf(e.name), i]; return this.path ? [this.path, b] : null; });
+    if (this.desktop) return;
+    b.addEventListener('scroll', () => this.window());
+    b.addEventListener('wheel', e => { if (e.ctrlKey) { e.preventDefault(); zoomFiles(e.deltaY < 0 ? 1 : -1); } else if (b.dataset.view === 'compact' && !e.deltaX) b.scrollLeft += e.deltaY; }, { passive: false });
+    this.ro = new ResizeObserver(() => { const g = this.geo; if (!g || !b.clientWidth || g.w === b.clientWidth && g.h === b.clientHeight) return; const i = Math.floor((g.sideways ? b.scrollLeft : b.scrollTop) / g.step) * g.per; this.measure(); this.window(true, Math.floor(i / this.geo.per) * this.geo.step); }); this.ro.observe(b);
   }
   get(n) { return this.byName.get(n); }
   pathOf(n) { return this.special && this.special[n] || join(this.path, n); }
   paths() { return [...this.sel].map(n => this.pathOf(n)); }
   itemOf(t) { return t.closest && t.closest('.item'); }
-  items() { return this.nodes; }
   async load(path, keep) {               // keep: only look again.  -> false if the answer came too late to matter
-    const at = keep ? this.el.scrollTop : 0, me = ++this.asked; if (!keep) this.going = me;
+    const top = keep ? this.el.scrollTop : 0, left = keep ? this.el.scrollLeft : 0, me = ++this.asked; if (!keep) this.going = me;
     const r = await fs.list(path); if (keep ? path !== this.path || me < this.got : me !== this.going) return false;
     this.got = me;
-    if (this.path !== r.path) { if (this.unwatch) this.unwatch(); this.unwatch = null; this.path = r.path; this.sel.clear(); if (!this.dead) this.unwatch = fs.watch(r.path, () => this.load(r.path, true).catch(() => { if (this.go && this.path === r.path && r.path !== '/') this.go(dirOf(r.path)); })); }
+    if (this.path !== r.path) { if (this.unwatch) this.unwatch(); this.unwatch = null; this.path = r.path; this.sel.clear(); this.was = null; if (!this.dead) this.unwatch = fs.watch(r.path, () => this.look()); }
+    if (path === TRASH) fs.call('trashed').then(t => { const l = dec.decode(t.data).split('\0'); this.was = new Map(); for (let i = 0; i + 2 < l.length; i += 3) this.was.set(l[i], l[i + 1]); }, () => {});
     this.entries = r.entries; this.byName.clear();
     for (const e of r.entries) this.byName.set(e.name, e);
     for (const n of this.sel) if (!this.get(n)) this.sel.delete(n);
-    this.draw(); this.el.scrollTop = at; return true;
+    this.draw(top, left); return true;
   }
-  close() { this.dead = true; if (this.io) this.io.disconnect(); if (this.unwatch) this.unwatch(); }
-  draw() {
-    const v = this.desktop ? 'icons' : cfg.view, f = cols[cfg.sort][1], s = cfg.down && !this.desktop ? -1 : 1, find = this.find.toLowerCase();
+  // something changed in here.  A large folder is not read again all the time while a program fills it
+  async look() {
+    if (this.looking) { this.looking = 2; return; } this.looking = 1; const path = this.path, t = performance.now();
+    try { await this.load(path, true); } catch { if (this.go && this.path === path && path !== '/') this.go(dirOf(path)); }
+    const took = performance.now() - t; if (took > 60) await wait(Math.min(3000, took * 4)); const more = this.looking === 2; this.looking = 0; if (more && !this.dead) this.look();
+  }
+  close() { this.dead = true; if (this.io) this.io.disconnect(); if (this.ro) this.ro.disconnect(); if (this.unwatch) this.unwatch(); }
+  draw(top = this.el.scrollTop, left = this.el.scrollLeft) {
+    const v = this.desktop ? 'icons' : cfg.view, f = cols[cfg.sort][1], s = cfg.down && !this.desktop ? -1 : 1, find = this.find.toLowerCase(), b = this.el;
     let l = this.entries.filter(e => (cfg.hidden && !this.desktop || e.name[0] !== '.') && (!find || e.name.toLowerCase().includes(find)));
     l.sort((a, b) => (b.type === 'd') - (a.type === 'd') || s * f(a, b) || collate(a.name, b.name));
     if (this.pinned) l = [...this.pinned, ...l];
-    this.shown = l; this.el.dataset.view = v === 'thumbs' ? 'icons' : v; this.el.style.setProperty('--ic', (v === 'thumbs' ? [80, 96, 128, 160, 192] : v === 'compact' ? [16, 18, 20, 24, 32] : [32, 40, 48, 64, 96])[cfg.zoom] + 'px');
+    this.shown = l; b.dataset.view = v === 'thumbs' ? 'icons' : v; this.ic = (v === 'thumbs' ? [80, 96, 128, 160, 192] : v === 'compact' ? [16, 18, 20, 24, 32] : [32, 40, 48, 64, 96])[cfg.zoom]; b.style.setProperty('--ic', this.ic + 'px');
     if (this.io) this.io.disconnect();
-    const cut = clip.mode === 'move' ? new Set(clip.paths) : null;
-    const cell = e => { const p = this.pathOf(e.name), i = el('img', { alt: '', draggable: false, loading: 'lazy', src: picOf(e, p) }); if (kindOf(e) === 'image') this.seen(i, p, e); return el('span', { class: 'ico' + (e.link !== null ? ' link' : '') + (cut && cut.has(p) ? ' cut' : '') }, i); };
-    const label = e => this.desktop && e.name.endsWith('.desktop') ? e.name.slice(0, -8) : e.name;
-    if (v === 'list') {
-      const when = fileDates();
-      this.el.replaceChildren(el('div', { class: 'row head', role: 'row' }, Object.entries(cols).map(([k, [n]]) => el('button', { class: 'c-' + k, onclick: () => { cfg.down = cfg.sort === k ? !cfg.down : false; cfg.sort = k; saveCfg(); redrawFiles(); } }, n, cfg.sort === k ? (cfg.down ? ' ▾' : ' ▴') : ''))),
-        ...l.map(e => el('div', { class: 'item row', draggable: true, 'data-n': e.name }, el('span', { class: 'c-name' }, cell(e), el('span', { class: 'n' }, e.name)), el('span', { class: 'c-size' }, e.type === 'd' ? '' : mb(e.size)), el('span', { class: 'c-type' }, typeName(e)), el('span', { class: 'c-mtime' }, when(e.mtime)), el('span', { class: 'c-mode' }, rwx(e.mode)), el('span', { class: 'c-user' }, e.user))));
-    } else this.el.replaceChildren(...l.map(e => el('div', { class: 'item', draggable: true, 'data-n': e.name, title: e.name.length > 24 ? e.name : '' }, cell(e), el('span', { class: 'n' }, label(e)))));
-    if (!l.length && !this.desktop) this.el.append(el('p', { class: 'empty' }, find ? 'Nothing with this name here.' : this.path === TRASH ? 'The trash is empty.' : 'This folder is empty.'));
-    this.nodes = [...this.el.querySelectorAll('.item')];
-    this.marked.clear(); this.rows.clear();
+    this.cut = clip.mode === 'move' ? new Set(clip.paths) : null; this.when = v === 'list' && fileDates(); this.drawn.clear(); this.rows.clear();
     for (let i = 0; i < l.length; i++) this.rows.set(l[i].name, i);
+    if (this.at && !this.rows.has(this.at) && l.length) this.at = l[Math.min(this.atRow || 0, l.length - 1)].name; this.atRow = this.rows.get(this.at);        // the keyboard goes on where something was
+    b.replaceChildren(...(v === 'list' ? [el('div', { class: 'row head', role: 'row' }, Object.entries(cols).map(([k, [n]]) => el('button', { class: 'c-' + k, onclick: () => { cfg.down = cfg.sort === k ? !cfg.down : false; cfg.sort = k; saveCfg(); redrawFiles(); } }, n, cfg.sort === k ? (cfg.down ? ' ▾' : ' ▴') : '')))] : []), this.above = el('div', { class: 'room', hidden: true }), this.below = el('div', { class: 'room', hidden: true }));
+    const old = this.geo, row = old && Math.floor((old.sideways ? left : top) / old.step) * old.per; this.geo = null; for (const k of ['gridAutoRows', 'gridTemplateRows', 'gridAutoColumns', 'gridTemplateColumns']) b.style[k] = '';
+    const many = !this.desktop && l.length > MANY; b.classList.toggle('many', many); if (many) { this.measure(); const g = this.geo; if (old && ['per', 'step', 'sideways'].some(k => old[k] !== g[k])) { top = left = Math.floor(row / g.per) * g.step; b.scrollLeft = 0; } }        // another view, or larger icons: the same names stay in sight
+    this.window(true, v === 'compact' ? left : top); if (!many) { b.scrollTop = top; b.scrollLeft = left; }
+    if (!l.length && !this.desktop) b.append(el('p', { class: 'empty' }, find ? 'Nothing with this name here.' : this.path === TRASH ? 'The trash is empty.' : 'This folder is empty.'));
     this.mark();
+  }
+  item(e) {
+    const p = this.pathOf(e.name), i = el('img', { alt: '', draggable: false, src: picOf(e, p) }), ico = el('span', { class: 'ico' + (e.link !== null ? ' link' : '') + (this.cut && this.cut.has(p) ? ' cut' : '') }, i); if (kindOf(e) === 'image' || kindOf(e) === 'exe' && typeof runWindows === 'function') this.seen(i, p, e);
+    if (this.when) return el('div', { class: 'item row', draggable: true, 'data-n': e.name }, el('span', { class: 'c-name' }, ico, el('span', { class: 'n' }, e.name)), el('span', { class: 'c-size' }, e.type === 'd' ? '' : mb(e.size)), el('span', { class: 'c-type' }, typeName(e)), el('span', { class: 'c-mtime' }, this.when(e.mtime)), el('span', { class: 'c-mode' }, rwx(e.mode)), el('span', { class: 'c-user' }, e.user));
+    return el('div', { class: 'item', draggable: true, 'data-n': e.name, title: e.name.length > 24 ? e.name : '' }, ico, el('span', { class: 'n' }, this.desktop && e.name.endsWith('.desktop') ? e.name.slice(0, -8) : e.name));
+  }
+  // Where everything is in a large folder.  per: how many side by side (compact: one below the other); step: from one row (column) to the next; at: where the first one begins
+  measure() {
+    const b = this.el, v = b.dataset.view, long = this.shown.reduce((n, e) => Math.max(n, e.name.length), 1), s = b.style, w = b.clientWidth, h = b.clientHeight, ic = this.ic;
+    if (v === 'list') this.geo = { per: 1, step: 28, at: 28, size: w, across: 0, list: true };
+    else if (v === 'compact') { const per = Math.max(1, Math.floor((h - 11) / 27)), size = Math.ceil(Math.max(150, Math.min(260, long * 7.2) + ic + 20)); s.gridAutoColumns = size + 'px'; s.gridTemplateRows = `repeat(${per}, 26px)`; this.geo = { per, step: size + 10, at: 6, size: 26, across: 27, sideways: true }; }
+    else { const per = Math.max(1, Math.floor((w - 16) / (ic + 54))), size = (w - 20 + 4) / per - 4, high = Math.ceil(ic + 18 + clamp(Math.ceil(long * 7.2 / (size - 10)), 1, 3) * 15.7); s.gridAutoRows = high + 'px'; s.gridTemplateColumns = `repeat(${per}, minmax(0, 1fr))`; this.geo = { per, step: high + 4, at: 10, size, across: size + 4 }; }
+    Object.assign(this.geo, { w, h, first: 0, last: 0 });
+  }
+  box(i) {                             // where the item is in the list: { l, t, r, b }
+    const g = this.geo; if (!g) { const n = this.drawn.get(i); return { l: n.offsetLeft, t: n.offsetTop, r: n.offsetLeft + n.offsetWidth, b: n.offsetTop + n.offsetHeight }; }
+    const along = g.at + Math.floor(i / g.per) * g.step, across = (g.list ? 0 : g.sideways ? 6 : 10) + i % g.per * g.across;
+    return g.sideways ? { l: along, t: across, r: along + g.step - 10, b: across + g.size } : { l: across, t: along, r: across + g.size, b: along + g.step - (g.list ? 0 : 4) };
+  }
+  // makes the elements for what can be seen, and for some more around it
+  window(anew, to) {
+    const l = this.shown, b = this.el, g = this.geo; let first = 0, last = l.length;
+    if (g) {
+      const room = g.sideways ? b.clientWidth : b.clientHeight, at = to ?? (g.sideways ? b.scrollLeft : b.scrollTop), a = Math.floor(at / g.step), z = Math.ceil((at + room) / g.step), spare = Math.ceil(room / g.step) + 2, all = Math.ceil(l.length / g.per);
+      if (!anew && (a >= g.first / g.per + 2 || !g.first) && (z <= g.last / g.per - 2 || g.last >= l.length)) return;
+      const f = clamp(a - spare, 0, all), t = clamp(z + spare, 0, all); first = f * g.per; last = Math.min(l.length, t * g.per); g.first = first; g.last = last;
+      // Two empty elements take the room of what is not there.  Not padding: that would make the list itself so large, and then everything can be seen
+      const gap = g.list ? 0 : g.sideways ? 10 : 4, side = g.sideways ? 'width' : 'height'; for (const [e, n] of [[this.above, f], [this.below, all - t]]) { e.hidden = !n; e.style[side] = n * g.step - gap + 'px'; }
+      if (!g.list) b.style[g.sideways ? 'gridTemplateColumns' : 'gridTemplateRows'] = f ? f * g.step - gap + 'px' : '';
+    } else if (!anew) return;
+    for (const [i, n] of this.drawn) if (i < first || i >= last || l[i].name !== n.dataset.n) { n.remove(); this.drawn.delete(i); }
+    let next = this.above.nextSibling;
+    for (let i = first; i < last; i++) { let n = this.drawn.get(i); if (n) next = n.nextSibling; else { n = this.item(l[i]); if (this.sel.has(l[i].name)) n.classList.add('sel'); n.id = `${this.id}-${i}`; n.setAttribute('role', 'option'); n.setAttribute('aria-setsize', l.length); n.setAttribute('aria-posinset', i + 1); this.drawn.set(i, n); b.insertBefore(n, next); } }
+    if (g && to !== undefined) if (g.sideways) b.scrollLeft = to; else b.scrollTop = to;
+  }
+  scrollTo(i) {
+    if (!(i >= 0)) return; if (!this.geo) { this.drawn.get(i)?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); return; }
+    const b = this.el, x = this.box(i), top = this.geo.list ? 28 : 4;
+    if (this.geo.sideways) b.scrollLeft = x.l < b.scrollLeft ? x.l - 6 : x.r > b.scrollLeft + b.clientWidth ? x.r + 6 - b.clientWidth : b.scrollLeft; else b.scrollTop = x.t - top < b.scrollTop ? x.t - top : x.b > b.scrollTop + b.clientHeight ? x.b + 4 - b.clientHeight : b.scrollTop;
+    this.window();
   }
   seen(img, p, e) { if (!this.io) this.io = new IntersectionObserver(l => { for (const x of l) if (x.isIntersecting) { this.io.unobserve(x.target); thumb(x.target, x.target.path, x.target.entry); } }, { root: this.el, rootMargin: '100px' }); img.path = p; img.entry = e; this.io.observe(img); }
   mark() {
-    // Pinned desktop icons may share a name with a file. Folder names are unique.
-    if (this.pinned) for (const i of this.nodes) i.classList.toggle('sel', this.sel.has(i.dataset.n));
-    else {
-      for (const n of this.marked) if (!this.sel.has(n)) this.nodes[this.rows.get(n)]?.classList.remove('sel');
-      for (const n of this.sel) if (!this.marked.has(n)) this.nodes[this.rows.get(n)]?.classList.add('sel');
-      this.marked = new Set(this.sel);
-    }
-    if (this.changed) this.changed(this);
-  }
+    for (const n of this.drawn.values()) { const s = this.sel.has(n.dataset.n); n.classList.toggle('sel', s); n.setAttribute('aria-selected', s); }
+    const i = this.sel.size ? this.rows.get(this.at) : undefined; if (this.drawn.has(i)) this.el.setAttribute('aria-activedescendant', `${this.id}-${i}`); else this.el.removeAttribute('aria-activedescendant');
+    if (this.changed) this.changed(this); }
   select(names, scroll) {
     this.sel = new Set(names); this.mark(); if (names.length === 1) this.at = names[0];
-    if (scroll) {
-      let first = Infinity;
-      for (const n of this.sel) first = Math.min(first, this.rows.get(n) ?? Infinity);
-      this.nodes[first]?.scrollIntoView({ block: 'nearest' });
-    }
+    if (scroll) { let first = Infinity; for (const n of this.sel) first = Math.min(first, this.rows.get(n) ?? Infinity); if (first < Infinity) this.scrollTo(first); }
   }
   open(n) { const e = this.get(n) || (this.pinned || []).find(x => x.name === n); if (e) openPath(this.pathOf(n), e, this); }
   down(e) {
@@ -264,13 +248,13 @@ class FileView {
       this.at = n; return;
     }
     // a rubber band
-    const old = e.ctrlKey ? new Set(this.sel) : new Set(), r0 = this.el.getBoundingClientRect(), x0 = e.clientX - r0.left, y0 = e.clientY - r0.top + this.el.scrollTop; this.select([...old]);
-    if (e.clientX > r0.right - 14 && this.el.scrollHeight > this.el.clientHeight || e.pointerType === 'touch') return;
-    const band = el('div', { class: 'band' }), list = this.items().map(x => ({ n: x.dataset.n, l: x.offsetLeft, t: x.offsetTop, r: x.offsetLeft + x.offsetWidth, b: x.offsetTop + x.offsetHeight }));
+    const old = e.ctrlKey ? new Set(this.sel) : new Set(), r0 = this.el.getBoundingClientRect(), x0 = e.clientX - r0.left, y0 = e.clientY - r0.top + this.el.scrollTop, left = this.el.scrollLeft, bars = [r0.left + this.el.clientWidth, r0.top + this.el.clientHeight]; this.select([...old]);
+    if (e.clientX > bars[0] || e.clientY > bars[1] || e.pointerType === 'touch') return;
+    const band = el('div', { class: 'band' }), list = this.shown.map((x, i) => ({ n: x.name, ...this.box(i) }));
     this.el.append(band);
     track(e, ev => {
-      const r = this.el.getBoundingClientRect(); if (ev.clientY > r.bottom - 20) this.el.scrollTop += 14; else if (ev.clientY < r.top + 20) this.el.scrollTop -= 14;
-      const x = ev.clientX - r.left, y = ev.clientY - r.top + this.el.scrollTop, b = { l: Math.max(0, Math.min(x, x0)), t: Math.max(0, Math.min(y, y0)), r: Math.max(x, x0), b: Math.max(y, y0) };
+      const r = this.el.getBoundingClientRect(), wide = this.el.dataset.view === 'compact'; if (!this.desktop) if (wide) { if (ev.clientX > r.right - 20) this.el.scrollLeft += 14; else if (ev.clientX < r.left + 20) this.el.scrollLeft -= 14; } else if (ev.clientY > r.bottom - 20) this.el.scrollTop += 14; else if (ev.clientY < r.top + 20) this.el.scrollTop -= 14;
+      const x = ev.clientX - r.left + this.el.scrollLeft, y = ev.clientY - r.top + this.el.scrollTop, b = { l: Math.max(0, Math.min(x, x0 + left)), t: Math.max(0, Math.min(y, y0)), r: Math.max(x, x0 + left), b: Math.max(y, y0) };
       band.style.cssText = `left:${b.l}px;top:${b.t}px;width:${b.r - b.l}px;height:${b.b - b.t}px`;
       this.sel = new Set([...old, ...list.filter(i => i.l < b.r && i.r > b.l && i.t < b.b && i.b > b.t).map(i => i.n)]); this.mark();
     }, () => { band.remove(); this.el.focus({ preventScroll: true }); });
@@ -280,22 +264,27 @@ class FileView {
     if (e.target !== this.el) return;
     const c = e.ctrlKey || e.metaKey, l = this.shown, k = e.key, one = this.sel.size === 1 ? [...this.sel][0] : null;
     const move = d => { const i = this.rows.get(this.at) ?? -1, j = clamp(i < 0 ? 0 : i + d, 0, l.length - 1); if (!l[j]) return; if (e.shiftKey) { this.sel.add(l[j].name); this.at = l[j].name; this.mark(); } else this.select([l[j].name], true); };
-    const across = () => { const it = this.items(); if (cfg.view === 'list' && !this.desktop || !it[0]) return 1; const t = it[0].offsetTop, n = it.findIndex(x => x.offsetTop !== t); return n < 0 ? it.length : n; };
-    const acts = { ArrowDown: () => move(across()), ArrowUp: () => e.altKey ? this.up() : move(-across()), ArrowRight: () => move(1), ArrowLeft: () => e.altKey ? this.back && this.back() : move(-1), Home: () => move(-1e6), End: () => move(1e6), PageDown: () => move(across() * 5), PageUp: () => move(-across() * 5),
-      Enter: () => { if (e.altKey) this.act('props'); else for (const n of [...this.sel].slice(0, 8)) this.open(n); }, Backspace: () => this.up(), F2: () => this.act('rename'), Delete: () => this.act(e.shiftKey ? 'delete' : 'trash'), F5: () => this.load(this.path, true), F4: () => termAt(this.path), Escape: () => { clip.mode = null; this.select([]); this.draw(); }, ContextMenu: () => { const i = this.items().find(x => x.dataset.n === one), r = (i || this.el).getBoundingClientRect(); this.menu(r.left + 40, r.top + 40, !!i); } };
-    if (c && !e.altKey) { const f = { a: () => this.select(l.map(x => x.name)), c: () => this.act('copy'), x: () => this.act('cut'), v: () => this.act('paste'), h: () => { cfg.hidden = !cfg.hidden; saveCfg(); redrawFiles(); }, l: () => this.editPath && this.editPath(), f: () => this.filter && this.filter(), i: () => this.act('invert'), '+': () => zoomFiles(1), '=': () => zoomFiles(1), '-': () => zoomFiles(-1), 0: () => zoomFiles(0) }[k.toLowerCase()]; if (f) { e.preventDefault(); f(); } return; }
+    // how many are side by side; where they go on from top to bottom, one below the other
+    const down = this.desktop || this.el.dataset.view === 'compact', side = () => { if (this.geo) return this.geo.per; if (cfg.view === 'list' && !this.desktop || !l.length) return 1; const k = down ? 'offsetLeft' : 'offsetTop', a = this.drawn.get(0)[k]; for (let i = 1; i < l.length; i++) if (this.drawn.get(i)[k] !== a) return i; return l.length; };
+    const page = () => Math.max(1, Math.floor(this.el.clientHeight / (this.geo && !down ? this.geo.step : this.when ? 28 : this.ic + 40)) - 1) * (down ? 5 : side());
+    const acts = { ArrowDown: () => move(down ? 1 : side()), ArrowUp: () => e.altKey ? this.up() : move(down ? -1 : -side()), ArrowRight: () => e.altKey ? this.forward && this.forward() : move(down ? side() : 1), ArrowLeft: () => e.altKey ? this.back && this.back() : move(down ? -side() : -1), Home: () => move(-1e9), End: () => move(1e9), PageDown: () => move(page()), PageUp: () => move(-page()),
+      Enter: () => { if (e.altKey) this.act('props'); else this.openAll(8); }, Backspace: () => this.up(), F2: () => this.act('rename'), Delete: () => this.act(e.shiftKey ? 'delete' : 'trash'), F5: () => this.load(this.path, true), F4: () => termAt(this.path), Escape: () => { clip.mode = null; this.select([]); this.draw(); }, ContextMenu: () => { if (one) this.scrollTo(this.rows.get(one)); const i = one && this.drawn.get(this.rows.get(one)), r = (i || this.el).getBoundingClientRect(); this.menu(r.left + 40, r.top + 40, !!i); } };
+    if (c && !e.altKey) { const f = { a: () => this.select(l.map(x => x.name)), c: () => this.act('copy'), x: () => this.act('cut'), v: () => this.act('paste'), h: () => { cfg.hidden = !cfg.hidden; saveCfg(); redrawFiles(); }, l: () => this.editPath && this.editPath(), f: () => e.shiftKey ? this.search && this.search() : this.filter && this.filter(), i: () => this.act('invert'), z: () => guard(e.shiftKey ? past.redo() : past.undo()), y: () => guard(past.redo()), '+': () => zoomFiles(1), '=': () => zoomFiles(1), '-': () => zoomFiles(-1), 0: () => zoomFiles(0) }[k.toLowerCase()]; if (f) { e.preventDefault(); f(); } return; }
     if (acts[k]) { e.preventDefault(); acts[k](); return; }
     if (k.length === 1 && !c && !e.altKey) {       // typing goes to the first name that starts like this
       e.preventDefault(); const t = Date.now(); this.typed = t - (this.typedAt || 0) < 900 ? this.typed + k : k; this.typedAt = t;
       const prefix = this.typed.toLowerCase(), x = l.find(x => x.name.toLowerCase().startsWith(prefix)); if (x) this.select([x.name], true);
     }
   }
+  openAll(most) {
+    const l = [...this.sel]; if (l.length > 1 && typeof openPlayer === 'function' && l.every(n => ['audio', 'video'].includes(kindOf(this.get(n) || { type: 'd' })))) openPlayer(this.paths(), 0); else for (const n of l.slice(0, most)) this.open(n);
+  }
   up() { if (this.go && this.path !== '/') { const from = baseOf(this.path); Promise.resolve(this.go(dirOf(this.path))).then(() => this.select([from], true)); } }
   act(what) {
     const p = this.paths(), dir = this.path, one = p.length === 1 && this.get([...this.sel][0]);
     const f = {
       copy: () => { if (p.length) { Object.assign(clip, { mode: 'copy', paths: p }); navigator.clipboard.writeText(p.join('\n')).catch(() => {}); redrawFiles(); } }, cut: () => { if (p.length) { Object.assign(clip, { mode: 'move', paths: p }); redrawFiles(); } },
-      paste: () => paste(dir), link: () => { if (clip.paths.length) guard(transfer('link', clip.paths, dir)); }, trash: () => { if (p.length) toTrash(p); }, delete: () => { if (p.length) guard(remove(p)); }, duplicate: () => guard(jobs.run('Copying', 'copy', 'r', dir, ...p)),
+      paste: () => paste(dir), link: () => { if (clip.paths.length) guard(transfer('link', clip.paths, dir)); }, trash: () => { if (p.length) toTrash(p); }, delete: () => { if (p.length) guard(remove(p)); }, duplicate: () => { if (p.length) duplicate(p); },
       invert: () => this.select(this.shown.filter(x => !this.sel.has(x.name)).map(x => x.name)), props: () => properties(p.length ? p : [dir]), rename: () => p.length > 1 ? renameMany(p) : one && this.rename(one), dir: () => this.create('mkdir', 'New folder', 'New Folder'), file: () => this.create('new', 'New document', 'New Document.txt'),
     }[what]; if (f) f();
   }
@@ -303,20 +292,21 @@ class FileView {
     const dot = e.type === 'd' ? 0 : e.name.replace(/\.tar\.\w+$/, '').lastIndexOf('.'), n = e.name.replace(/\.tar\.\w+$/, '').length;
     const r = await ask({ title: 'Rename', fields: [{ name: 'n', label: `A new name for “${e.name}”`, value: e.name }], buttons: ['Cancel', 'Rename'], select: dot > 0 ? dot : n });
     const to = r && r.values.n; if (!to || to === e.name) return; if (to.includes('/')) return toast('A name cannot contain “/”.', true);
-    await guard(fs.call('rename', join(this.path, e.name), join(this.path, to)).then(() => this.load(this.path, true)).then(() => this.select([to], true)));
+    await guard(act(`Renaming “${e.name}”`, 'renames', this.path, e.name, to).then(() => this.load(this.path, true)).then(() => this.select([to], true)));
   }
   async create(op, title, name, text = '') {
     const taken = new Set(this.entries.map(e => e.name)); let n = name, k = 2; const [, stem, ext] = /^(.*?)(\.\w+)?$/.exec(name); while (taken.has(n)) n = `${stem} (${k++})${ext || ''}`;
     const r = await ask({ title, fields: [{ name: 'n', label: 'Name', value: n }], buttons: ['Cancel', 'Create'], select: op === 'new' ? n.lastIndexOf('.') : undefined }); if (!r || !r.values.n) return;
     if (r.values.n.includes('/')) return toast('A name cannot contain “/”.', true);
-    await guard(fs.call(op, join(this.path, r.values.n), ...(text ? [text] : [])).then(() => this.load(this.path, true)).then(() => this.select([r.values.n], true)));
+    const p = join(this.path, r.values.n);
+    await guard(fs.call(op, p, ...(text ? [text] : [])).then(() => { past.add({ label: `Creating “${r.values.n}”`, back: () => fs.call('trash', p), again: () => fs.call(op, p, ...(text ? [text] : [])) }); return this.load(this.path, true); }).then(() => this.select([r.values.n], true)));
   }
   fileMenu() {
     const names = [...this.sel], p = this.paths(), e = names.length === 1 && (this.get(names[0]) || (this.pinned || []).find(x => x.name === names[0])), dir = e && e.type === 'd', path = p[0], inTrash = this.path === TRASH, k = e && kindOf(e), pinned = this.special && this.special[names[0]];
     if (pinned) return [{ label: 'Open', run: () => this.open(names[0]) }, path === TRASH ? { label: 'Empty the trash', icon: 'trash', run: emptyTrash } : { label: 'Open a terminal here', icon: 'terminal', run: () => termAt(path) }, '-', { label: 'Properties', icon: 'info', run: () => properties([path]) }];
-    if (inTrash) return [{ label: 'Restore', icon: 'reload', run: () => guard(jobs.run('Restoring', 'restore', ...names)) }, { label: 'Delete for good', icon: 'x', key: 'Del', danger: true, run: () => this.act('delete') }, '-', { label: 'Properties', icon: 'info', run: () => this.act('props') }];
-    const withs = () => [{ label: 'Text Editor', icon: 'pen', run: () => openEditor(path) }, ...(['image', 'audio', 'video', 'pdf', 'html'].includes(k) ? [{ label: 'Viewer', icon: 'image', run: () => openViewer(path, this) }] : []), ...(k === 'exe' ? [{ label: 'Wine', icon: 'glass', run: () => launch(`wine ${sh(path)}`, e.name, this.path) }] : []), ...(k === 'jar' ? [{ label: 'Java', icon: 'cup', run: () => launch(`java -jar ${sh(path)}`, e.name, this.path) }] : []), ...(k === 'html' ? [{ label: 'Dillo', icon: 'globe', run: () => launch(`dillo ${sh(path)}`, 'Dillo') }] : []), ...appsFor(path).map(a => ({ label: a.n, icon: a.pic || 'window', run: () => runApp(a, [path]) })), '-', { label: 'Another program…', run: () => openWith(path) }];
-    return [{ label: names.length > 1 ? `Open ${names.length} items` : 'Open', key: '↵', run: () => names.slice(0, 12).forEach(n => this.open(n)) },
+    if (inTrash) return [{ label: 'Put back', icon: 'reload', run: () => restore(names) }, { label: 'Delete for good', icon: 'x', key: 'Del', danger: true, run: () => this.act('delete') }, '-', { label: 'Properties', icon: 'info', run: () => this.act('props') }];
+    const withs = () => [{ label: 'Text Editor', icon: 'pen', run: () => openEditor(path) }, ...(['image', 'audio', 'video', 'pdf', 'html'].includes(k) ? [{ label: typeof openPlayer === 'function' && (k === 'audio' || k === 'video') ? 'Media Player' : 'Viewer', icon: k === 'audio' ? 'note' : k === 'video' ? 'film' : 'image', run: () => openViewer(path, this) }] : []), ...(k === 'exe' ? [{ label: 'Wine', icon: 'glass', run: () => launch(`wine ${sh(path)}`, e.name, this.path) }] : []), ...(k === 'jar' ? [{ label: 'Java', icon: 'cup', run: () => launch(`java -jar ${sh(path)}`, e.name, this.path) }] : []), ...(k === 'html' ? [{ label: 'Dillo', icon: 'globe', run: () => launch(`dillo ${sh(path)}`, 'Dillo') }] : []), ...appsFor(path).map(a => ({ label: a.n, icon: a.pic || 'window', run: () => runApp(a, [path]) })), '-', { label: 'Another program…', run: () => openWith(path) }];
+    return [{ label: names.length > 1 ? `Open ${names.length} items` : 'Open', key: '↵', run: () => this.openAll(12) },
       dir && this.newTab && { label: 'Open in a new tab', icon: 'plus', run: () => this.newTab(path) }, dir && { label: 'Open in a new window', icon: 'window', run: () => openFiles(path) }, dir && { label: 'Open a terminal here', icon: 'terminal', run: () => termAt(path) },
       e && !dir && { label: 'Open with', sub: withs }, (k === 'bin' || k === 'script' || k === 'py') && { label: 'Run in a terminal', icon: 'terminal', run: () => inTerminal(`${k === 'py' && !(e.mode & 0o111) ? 'python3 ' : k === 'script' && !(e.mode & 0o111) ? 'bash ' : ''}${sh(path)}; exec bash`, e.name, this.path) }, e && k === 'zip' && { label: 'Extract here', icon: 'zip', run: () => extract(path) }, e && k === 'appimage' && { label: 'Add to the menu', icon: 'plus', run: () => guard(fs.sh(`appimage --add ${sh(path)} 2>&1`).then(() => { loadApps(); toast(`${e.name} is in the menu`); })) },
       '-', { label: 'Cut', icon: 'cut', key: 'Ctrl+X', run: () => this.act('cut') }, { label: 'Copy', icon: 'copy', key: 'Ctrl+C', run: () => this.act('copy') }, dir && { label: 'Paste into the folder', icon: 'paste', off: !clip.mode, run: () => paste(path) },
@@ -327,7 +317,7 @@ class FileView {
   spaceMenu() {
     if (this.path === TRASH) return [{ label: 'Empty the trash', icon: 'trash', run: emptyTrash }, { label: 'Select all', key: 'Ctrl+A', run: () => this.select(this.shown.map(x => x.name)) }];
     return [{ label: 'New folder…', icon: 'folder', run: () => this.act('dir') }, { label: 'New document', icon: 'page', sub: () => [{ label: 'Empty file…', run: () => this.act('file') }, { label: 'Shell script…', run: () => this.create('new', 'New shell script', 'script.sh', '#!/bin/sh\n') }, { label: 'Python program…', run: () => this.create('new', 'New Python program', 'program.py', '#!/usr/bin/env python3\n') }, { label: 'Web page…', run: () => this.create('new', 'New web page', 'page.html', '<!DOCTYPE html>\n<meta charset="utf-8">\n<title>Page</title>\n<h1>Hello</h1>\n') }, has.java && { label: 'Java program…', run: () => this.create('new', 'New Java program', 'Main.java', 'public class Main {\n    public static void main(String[] args) {\n        System.out.println("Hello");\n    }\n}\n') }].filter(Boolean) },
-      '-', { label: 'Paste', icon: 'paste', key: 'Ctrl+V', off: !clip.mode, run: () => this.act('paste') }, { label: 'Paste as links', icon: 'link', off: !clip.mode, run: () => this.act('link') }, { label: 'Upload from your computer…', icon: 'upload', run: () => pickUpload(this.path) }, '-', { label: 'Select all', key: 'Ctrl+A', run: () => this.select(this.shown.map(x => x.name)) }, { label: 'Open a terminal here', icon: 'terminal', run: () => termAt(this.path) },
+      '-', { label: 'Paste', icon: 'paste', key: 'Ctrl+V', off: !clip.mode, run: () => this.act('paste') }, { label: 'Paste as links', icon: 'link', off: !clip.mode, run: () => this.act('link') }, { label: 'Upload from your computer', icon: 'upload', sub: () => uploadMenu(this.path) }, '-', { label: 'Select all', key: 'Ctrl+A', run: () => this.select(this.shown.map(x => x.name)) }, { label: 'Open a terminal here', icon: 'terminal', run: () => termAt(this.path) },
       ...(this.desktop ? ['-', { label: 'Change the wallpaper…', icon: 'image', run: () => openSettings('look') }] : ['-', { label: 'Arrange by', sub: () => sortMenu() }, { label: 'Hidden files', key: 'Ctrl+H', check: cfg.hidden, run: () => { cfg.hidden = !cfg.hidden; saveCfg(); redrawFiles(); } }, { label: 'Properties…', icon: 'info', run: () => properties([this.path]) }])];
   }
   menu(x, y, item) { popup(item ? this.fileMenu() : this.spaceMenu(), x, y); }
@@ -335,7 +325,6 @@ class FileView {
 const sortMenu = () => [...Object.entries(cols).map(([k, [n]]) => ({ label: n, check: cfg.sort === k, run: () => { cfg.sort = k; saveCfg(); redrawFiles(); } })), '-', { label: 'The other way round', check: cfg.down, run: () => { cfg.down = !cfg.down; saveCfg(); redrawFiles(); } }];
 const zoomFiles = d => { cfg.zoom = d ? clamp(cfg.zoom + d, 0, 4) : 2; saveCfg(); redrawFiles(); };
 const termAt = path => newShell(null, baseOf(path), { cwd: path });
-const pickUpload = dir => { const i = el('input', { type: 'file', multiple: true, onchange: () => upload([...i.files].map(f => ({ file: f, path: join(dir, f.name) }))) }); i.click(); };
 
 // things that can be dropped on; at(e) -> [folder, element to light up]
 function dropTarget(e, at) {
@@ -349,24 +338,15 @@ function dropTarget(e, at) {
     if (d) { const p = JSON.parse(d).filter(x => x !== t[0]), how = ev.ctrlKey && ev.shiftKey || ev.altKey ? 'link' : ev.ctrlKey ? 'copy' : 'move'; if (t[0] === TRASH && how === 'move') toTrash(p); else guard(transfer(how, p, t[0])); } else takeDrop(ev.dataTransfer, t[0]);
   });
 }
-async function takeDrop(dt, dir) {       // from outside, folders too
-  const items = [...dt.items].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean), out = [];
-  if (!items.length) return upload([...dt.files].map(f => ({ file: f, path: join(dir, f.name) })));
-  const walk = async (x, at) => {
-    if (x.isFile) { out.push({ file: await new Promise((ok, no) => x.file(ok, no)), path: join(at, x.name) }); return; }
-    const r = x.createReader(); out.push({ dir: join(at, x.name) });
-    for (;;) { const l = await new Promise((ok, no) => r.readEntries(ok, no)); if (!l.length) break; for (const y of l) await walk(y, join(at, x.name)); }
-  };
-  for (const x of items) await guard(walk(x, dir));
-  upload(out);
-}
 
 // ------------------------------------------------------------- the window
 const fileWins = new Set();
-const redrawFiles = () => { for (const w of fileWins) if (w.view && w.view.path) { w.view.draw(); w.tools(); } if (deskView && deskView.path) deskView.draw(); };
+const redrawFiles = () => { for (const w of fileWins) { for (const t of w.tabs) t.stale = t !== w.view; if (w.view && w.view.path) { w.view.draw(); w.tools(); } } if (deskView && deskView.path) deskView.draw(); };
 const places = () => { try { return JSON.parse(localStorage.getItem('vesper-places') || '[]'); } catch { return []; } };
 const savePlaces = l => { try { localStorage.setItem('vesper-places', JSON.stringify(l)); } catch {} for (const w of fileWins) w.drawSide(); };
 const addPlace = p => { const l = places(); if (!l.includes(p)) savePlaces([...l, p]); };
+const extraPlaces = () => typeof sharePlaces === 'function' ? sharePlaces() : [];        // folders of this computer (web/share.js)
+addEventListener('vesper-shares', () => { for (const w of fileWins) w.drawSide(); });
 const placeName = p => p === HOME ? 'Home' : p === TRASH ? 'Trash' : p === '/' ? 'File System' : baseOf(p);
 class FileWin {
   constructor(path) {
@@ -382,11 +362,11 @@ class FileWin {
     this.drawSide(); this.newTab(path); this.win.show();
   }
   newTab(path) {
-    const v = new FileView({ el: el('div', { role: 'listbox', 'aria-label': 'Files' }), hist: [], h: -1, go: (p, how) => this.go(p, how, v), back: () => this.hist(-1), newTab: p => this.newTab(p), editPath: () => this.editPath(), filter: () => this.showFilter(true), changed: () => { if (this.view === v) this.count(); } });
+    const v = new FileView({ el: el('div', { role: 'listbox', 'aria-label': 'Files' }), hist: [], h: -1, go: (p, how) => this.go(p, how, v), back: () => this.hist(-1), forward: () => this.hist(1), newTab: p => this.newTab(p), editPath: () => this.editPath(), filter: () => this.showFilter(true), search: () => this.askSearch(), changed: () => { if (this.view === v) this.count(); } });
     this.tabs.push(v); this.stack.append(v.el); this.show(v); this.go(path, null, v);
   }
   showFilter(on) { this.filter.hidden = !on; if (on) { this.find.focus(); this.find.select(); } else { this.find.value = this.view.find = ''; this.view.draw(); this.view.el.focus({ preventScroll: true }); } }
-  show(v) { this.view = v; for (const t of this.tabs) t.el.hidden = t !== v; this.find.value = v.find; this.filter.hidden = !v.find; this.drawTabs(); this.tools(); if (v.path) this.count(); v.el.focus({ preventScroll: true }); }
+  show(v) { this.view = v; for (const t of this.tabs) t.el.hidden = t !== v; if (v.stale && v.path) v.draw(); v.stale = false; this.find.value = v.find; this.filter.hidden = !v.find; this.drawTabs(); this.tools(); if (v.path) this.count(); v.el.focus({ preventScroll: true }); }
   closeTab(v) { if (this.tabs.length === 1) return this.win.close(); const i = this.tabs.indexOf(v); v.close(); v.el.remove(); this.tabs.splice(i, 1); if (this.view === v) this.show(this.tabs[Math.max(0, i - 1)]); else this.drawTabs(); }
   drawTabs() { this.tabbar.hidden = this.tabs.length < 2; this.tabbar.replaceChildren(...this.tabs.map(t => el('div', { class: 'ftab', role: 'tab', 'aria-selected': t === this.view, tabIndex: 0, onclick: () => this.show(t), onauxclick: e => { if (e.button === 1) this.closeTab(t); } }, el('span', {}, t.path ? placeName(t.path) : '…'), el('button', { class: 'wb', 'aria-label': 'Close tab', html: icon('x'), onclick: e => { e.stopPropagation(); this.closeTab(t); } })))); }
   async go(path, how, v = this.view) {
@@ -416,26 +396,27 @@ class FileWin {
   editPath() { if (cfg.crumbs) this.bar.replaceChildren(this.typed = this.pathField()); this.typed.focus(); this.typed.select(); }
   async count() {
     const v = this.view, l = v.shown, s = v.sel.size ? [...v.sel].map(n => l[v.rows.get(n)]).filter(Boolean) : l, files = s.filter(e => e.type !== 'd'), size = files.reduce((n, e) => n + e.size, 0);
-    const what = s.length === 1 && v.sel.size ? `“${s[0].name}” ${s[0].type === 'd' ? typeName(s[0]) : `(${mb(s[0].size)}) ${typeName(s[0])}`}` : v.sel.size ? `${s.length} items selected${files.length ? ` (${mb(size)})` : ''}` : `${l.length} item${l.length === 1 ? '' : 's'}${v.entries.length > l.length && !v.find ? ` (${v.entries.length - l.length} hidden)` : ''}${files.length ? `, ${mb(size)}` : ''}`;
+    const what = s.length === 1 && v.sel.size ? `“${s[0].name}” ${s[0].type === 'd' ? typeName(s[0]) : `(${mb(s[0].size)}) ${typeName(s[0])}`}${v.path === TRASH && v.was && v.was.has(s[0].name) ? `, was in ${dirOf(v.was.get(s[0].name))}` : ''}` : v.sel.size ? `${s.length} items selected${files.length ? ` (${mb(size)})` : ''}` : `${l.length} item${l.length === 1 ? '' : 's'}${v.entries.length > l.length && !v.find ? ` (${v.entries.length - l.length} hidden)` : ''}${files.length ? `, ${mb(size)}` : ''}`;
     this.stat1.textContent = what; this.stat2.textContent = v.free ? `Free space: ${mb(v.free)}${v.all ? ` (Total: ${mb(v.all)})` : ''}` : '';
     if (v.freeOf !== v.path) { v.freeOf = v.path; try { [v.free, v.all] = (await fs.call('space', v.path)).text.split(' ').map(Number); if (this.view === v) this.count(); } catch {} }
   }
   drawSide() {
     const here = this.view && this.view.path, row = (p, ic, name, more) => { const b = el('button', { class: 'place' + (p === here ? ' on' : ''), title: p, onclick: () => this.go(p), onauxclick: e => { if (e.button === 1) this.newTab(p); }, oncontextmenu: e => { e.preventDefault(); popup([{ label: 'Open', run: () => this.go(p) }, { label: 'Open in a new tab', run: () => this.newTab(p) }, { label: 'Open in a new window', run: () => openFiles(p) }, ...(more || [])], e.clientX, e.clientY); }, html: icon(ic) }); b.append(el('span', {}, name)); dropTarget(b, () => [p, b]); return b; };
     this.side.replaceChildren(row(HOME, 'home', 'Home'), row(DESKTOP, 'screen', 'Desktop'), row(TRASH, 'trash', 'Trash', ['-', { label: 'Empty the trash', run: emptyTrash }]), row('/', 'db', 'File System'), ...(has.wine ? [row(HOME + '/.wine/drive_c', 'glass', 'Drive C:')] : []),
-      ...(places().length ? [el('hr')] : []), ...places().map(p => row(p, 'folder', baseOf(p), ['-', { label: 'Remove from the bookmarks', run: () => savePlaces(places().filter(x => x !== p)) }])));
+      ...(places().length ? [el('hr')] : []), ...places().map(p => row(p, 'folder', baseOf(p), ['-', { label: 'Remove from the bookmarks', run: () => savePlaces(places().filter(x => x !== p)) }])), ...extraPlaces().map(p => { const b = row(p.path, p.icon, p.name, p.menu); if (p.off) { b.classList.add('off'); b.addEventListener('click', e => { e.stopImmediatePropagation(); p.run(); }, true); } return b; }));
   }
-  async search(q) {
-    q = q.trim(); if (!q) return; const v = this.view, w = new Win({ title: `Search: ${q}`, icon: tile('search', 'sea'), w: 560, h: 380, parent: this.win, content: el('div', { class: 'results' }, el('p', { class: 'empty' }, 'Searching…')) }), box = w.content;
+  async askSearch() { const r = await ask({ title: 'Find files', text: `Everything below “${placeName(this.view.path)}” that has all of this:`, fields: [{ name: 'q', label: 'In its name, for example photo or *.jpg', value: '' }, { name: 't', label: 'In its text', value: '' }], buttons: ['Cancel', 'Find'] }); if (r) this.search(r.values.q, r.values.t); }
+  async search(q, text = '') {
+    q = q.trim(); if (!q && !text) return; const v = this.view, dir = v.path, what = [q && `“${q}”`, text && `“${text}” inside`].filter(Boolean).join(' with '); let id, n = 0;
+    const list = el('div', { class: 'results' }), says = el('span', {}, 'Searching…'), stop = el('button', { class: 'btn', onclick: () => fs.cancel(id) }, 'Stop'), w = new Win({ title: `Search: ${q || text}`, icon: tile('search', 'sea'), w: 560, h: 400, parent: this.win, content: el('div', { class: 'files' }, el('div', { class: 'searchhead' }, says, stop), list), ondestroy: () => fs.cancel(id) });
+    const row = e => { const p = join(dir, e.name), at = e.name; e.name = baseOf(p); return el('button', { class: 'result', title: p, ondblclick: () => openPath(p, e), onclick: ev => { if (ev.detail === 1) this.go(dirOf(p), null, v).then(() => v.select([baseOf(p)], true)); } }, el('img', { alt: '', src: picOf(e, p) }), el('span', {}, e.name, el('small', {}, at.includes('/') ? dirOf(p) : dir), e.more ? el('small', { class: 'line' }, e.more) : null)); };
     try {
-      const out = dec.decode((await fs.call('exec', v.path, `find . -iname ${sh('*' + q.replace(/[[\]\\*?]/g, '\\$&') + '*')} -not -path './proc/*' -not -path './sys/*' 2>/dev/null | head -500`)).data).split('\n').filter(Boolean).map(x => join(v.path, x.slice(2)));
-      if (w.gone) return; if (!out.length) { box.replaceChildren(el('p', { class: 'empty' }, `Nothing below ${v.path} has “${q}” in its name.`)); return; }
-      const st = []; for (let i = 0; i < out.length; i += 200) st.push(...await fs.stat(...out.slice(i, i + 200)));
-      box.replaceChildren(...st.map(e => { const p = e.name; e.name = baseOf(p); return el('button', { class: 'result', ondblclick: () => openPath(p, e), onclick: ev => { if (ev.detail === 1) this.go(dirOf(p), null, v).then(() => v.select([baseOf(p)], true)); } }, el('img', { alt: '', src: picOf(e, p) }), el('span', {}, e.name, el('small', {}, dirOf(p)))); })); w.setTitle(`Search: ${q} (${st.length}${out.length === 500 ? '+' : ''})`);
-    } catch (e) { box.replaceChildren(el('p', { class: 'empty' }, e.message)); }
+      const r = await fs.call('search', dir, 1000, cfg.hidden ? 1 : 0, q.toLowerCase(), q.toUpperCase(), text.toLowerCase(), text.toUpperCase(), { id: i => { id = i; }, onpart: d => { const l = fs.parse(d, 0, 4); n += l.length; list.append(...l.map(row)); }, onprogress: (d, a, at, k) => { says.textContent = `${n} found, ${k.toLocaleString()} looked at: ${at}`; } });
+      says.textContent = !n ? `Nothing below ${dir} has ${what}.` : r.text.endsWith(' 1') ? `The first ${n.toLocaleString()}. There may be more.` : `${n.toLocaleString()} found below ${dir}`;
+    } catch (e) { says.textContent = e.message === 'Stopped' ? `${n} found, then stopped` : e.message; } stop.remove();
   }
   menuFile() { const v = this.view; return [{ label: 'New tab', icon: 'plus', run: () => this.newTab(v.path) }, { label: 'New window', icon: 'window', run: () => openFiles(v.path) }, '-', ...(v.path === TRASH ? [] : [{ label: 'New folder…', icon: 'folder', run: () => v.act('dir') }, { label: 'New document…', icon: 'page', run: () => v.act('file') }, '-']), ...(v.sel.size ? v.fileMenu().filter(x => x && !['Cut', 'Copy', 'Rename…', 'Duplicate'].includes(x.label)) : [{ label: 'Open a terminal here', icon: 'terminal', run: () => termAt(v.path) }, { label: 'Properties…', icon: 'info', run: () => properties([v.path]) }]), '-', { label: 'Empty the trash', icon: 'trash', run: emptyTrash }, { label: 'Close the window', icon: 'x', run: () => this.win.close() }]; }
-  menuEdit() { const v = this.view, n = v.sel.size; return [{ label: 'Cut', icon: 'cut', key: 'Ctrl+X', off: !n, run: () => v.act('cut') }, { label: 'Copy', icon: 'copy', key: 'Ctrl+C', off: !n, run: () => v.act('copy') }, { label: 'Paste', icon: 'paste', key: 'Ctrl+V', off: !clip.mode, run: () => v.act('paste') }, { label: 'Paste as links', icon: 'link', off: !clip.mode, run: () => v.act('link') }, '-', { label: 'Select all', key: 'Ctrl+A', run: () => v.select(v.shown.map(x => x.name)) }, { label: 'Select by pattern…', run: async () => { const r = await ask({ title: 'Select by pattern', fields: [{ name: 'p', label: 'Names like', value: '*.txt' }], buttons: ['Cancel', 'Select'] }); if (r) { const x = new RegExp('^' + r.values.p.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$', 'i'); v.select(v.shown.filter(e => x.test(e.name)).map(e => e.name), true); } } }, { label: 'Invert the selection', key: 'Ctrl+I', run: () => v.act('invert') }, '-', { label: 'Rename…', icon: 'pen', key: 'F2', off: !n, run: () => v.act('rename') }, { label: 'Duplicate', off: !n, run: () => v.act('duplicate') }]; }
+  menuEdit() { const v = this.view, n = v.sel.size, u = past.done.at(-1), r = past.undone.at(-1); return [{ label: u ? `Undo: ${u.label}` : 'Undo', icon: 'left', key: 'Ctrl+Z', off: !u, run: () => guard(past.undo()) }, { label: r ? `Again: ${r.label}` : 'Do again', icon: 'right', key: 'Ctrl+Y', off: !r, run: () => guard(past.redo()) }, '-', { label: 'Cut', icon: 'cut', key: 'Ctrl+X', off: !n, run: () => v.act('cut') }, { label: 'Copy', icon: 'copy', key: 'Ctrl+C', off: !n, run: () => v.act('copy') }, { label: 'Paste', icon: 'paste', key: 'Ctrl+V', off: !clip.mode, run: () => v.act('paste') }, { label: 'Paste as links', icon: 'link', off: !clip.mode, run: () => v.act('link') }, '-', { label: 'Select all', key: 'Ctrl+A', run: () => v.select(v.shown.map(x => x.name)) }, { label: 'Select by pattern…', run: async () => { const r = await ask({ title: 'Select by pattern', fields: [{ name: 'p', label: 'Names like', value: '*.txt' }], buttons: ['Cancel', 'Select'] }); if (r) { const x = new RegExp('^' + r.values.p.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$', 'i'); v.select(v.shown.filter(e => x.test(e.name)).map(e => e.name), true); } } }, { label: 'Invert the selection', key: 'Ctrl+I', run: () => v.act('invert') }, '-', { label: 'Rename…', icon: 'pen', key: 'F2', off: !n, run: () => v.act('rename') }, { label: 'Duplicate', off: !n, run: () => v.act('duplicate') }]; }
   menuView() {
     const view = (k, n) => ({ label: n, check: cfg.view === k, run: () => { cfg.view = k; saveCfg(); redrawFiles(); } });
     return [{ label: 'Reload', icon: 'reload', key: 'F5', run: () => this.view.load(this.view.path, true) }, '-', view('icons', 'Icon view'), view('compact', 'Compact view'), view('thumbs', 'Thumbnail view'), view('list', 'Detailed list view'), '-', { label: 'Arrange by', sub: sortMenu }, { label: 'Show hidden', key: 'Ctrl+H', check: cfg.hidden, run: () => { cfg.hidden = !cfg.hidden; saveCfg(); redrawFiles(); } }, { label: 'Filter…', key: 'Ctrl+F', run: () => this.showFilter(true) }, '-', { label: 'Larger', key: 'Ctrl++', run: () => zoomFiles(1) }, { label: 'Smaller', key: 'Ctrl+-', run: () => zoomFiles(-1) }, { label: 'Normal size', key: 'Ctrl+0', run: () => zoomFiles(0) }, '-',
@@ -443,7 +424,7 @@ class FileWin {
   }
   menuMarks() { const p = this.view.path; return [{ label: 'Add to the bookmarks', icon: 'star', off: places().includes(p), run: () => addPlace(p) }, '-', ...places().map(x => ({ label: baseOf(x), icon: 'folder', title: x, run: () => this.go(x) }))]; }
   menuTools() {
-    const v = this.view; return [{ label: 'Open the folder in a terminal', icon: 'terminal', key: 'F4', run: () => termAt(v.path) }, { label: 'Find files…', icon: 'search', run: async () => { const r = await ask({ title: 'Find files', fields: [{ name: 'q', label: `Names below “${placeName(v.path)}” that have`, value: '' }], buttons: ['Cancel', 'Find'] }); if (r) this.search(r.values.q); } }, '-', { label: 'Upload from your computer…', icon: 'upload', run: () => pickUpload(v.path) }, { label: 'Download to your computer', icon: 'download', run: () => download(v.sel.size ? v.paths() : [v.path]) }];
+    const v = this.view; return [{ label: 'Open the folder in a terminal', icon: 'terminal', key: 'F4', run: () => termAt(v.path) }, { label: 'Find files…', icon: 'search', key: 'Ctrl+Shift+F', run: () => this.askSearch() }, '-', { label: 'Upload from your computer', icon: 'upload', sub: () => uploadMenu(v.path) }, { label: 'Download to your computer', icon: 'download', run: () => download(v.sel.size ? v.paths() : [v.path]) }];
   }
   menuGo() { const v = this.view; return [{ label: 'Back', icon: 'left', key: 'Alt+←', off: v.h < 1, run: () => this.hist(-1) }, { label: 'Forward', icon: 'right', off: v.h >= v.hist.length - 1, run: () => this.hist(1) }, { label: 'Up', icon: 'up', key: 'Alt+↑', off: v.path === '/', run: () => v.up() }, '-', { label: 'Home', icon: 'home', run: () => this.go(HOME) }, { label: 'Desktop', icon: 'screen', run: () => this.go(DESKTOP) }, { label: 'Trash', icon: 'trash', run: () => this.go(TRASH) }, { label: 'File System', icon: 'chip', run: () => this.go('/') }, '-', { label: 'Location…', key: 'Ctrl+L', run: () => this.editPath() }]; }
 }
@@ -461,9 +442,8 @@ async function properties(paths) {
   const exec = el('input', { type: 'checkbox', checked: !!(e.mode & 0o111) }), deep = el('input', { type: 'checkbox' }), dir = st.some(x => x.type === 'd');
   const panes = [el('div', {}, el('div', { class: 'prophead' }, el('img', { alt: '', src: one ? picOf(e, path) : picOf({ type: '-', name: 'x' }) }), el('b', {}, one ? name : `${st.length} items`)), general),
     el('div', { hidden: true }, perm, el('label', { class: 'check' }, exec, el('span', {}, dir ? 'May be entered (folders) or run (files)' : 'May be run as a program')), dir ? el('label', { class: 'check' }, deep, el('span', {}, 'Everything inside as well')) : null, el('p', { class: 'note' }, `Now: ${rwx(e.mode)} (${(e.mode & 0o7777).toString(8)})`), el('div', { class: 'btns end' }, el('button', { class: 'btn main', onclick: async () => {
-      const x = exec.checked ? 1 : 0, oct = [6, 3, 0].map(s => { const v = +who[s].value; return v | (x && v & 4 ? 1 : 0); }).join(''), R = deep.checked ? '-R ' : '', q = paths.map(sh).join(' '), u = $('[data-k=user]', perm).value.trim(), g = $('[data-k=group]', perm).value.trim();
-      const sym = `u=${'rw'.split('').filter((_, i) => +who[6].value & (4 >> i)).join('')},g=${'rw'.split('').filter((_, i) => +who[3].value & (4 >> i)).join('')},o=${'rw'.split('').filter((_, i) => +who[0].value & (4 >> i)).join('')}`;
-      try { await fs.sh(`${u !== e.user || g !== e.group ? `chown -h ${R}${sh(u + ':' + g)} ${q} && ` : ''}${deep.checked ? `chmod -R ${sh(sym + ',a+X')} ${q}` : `chmod ${oct} ${q}`}`); w.destroy(); redrawAll(); } catch (er) { toast(er.message, true); }
+      const u = $('[data-k=user]', perm).value.trim(), g = $('[data-k=group]', perm).value.trim(), rw = [6, 3, 0].map(s => who[s].value === access(e.mode, s) && !deep.checked && one ? '-' : who[s].value).join('');
+      try { await act(`Permissions of ${some(paths)}`, 'perm', rw, exec.checked === !!(e.mode & 0o111) ? '-' : exec.checked ? 1 : 0, u === e.user ? '' : u, g === e.group ? '' : g, deep.checked ? 1 : 0, ...paths); w.destroy(); redrawAll(); } catch (er) { if (er.message !== 'Stopped') toast(er.message, true); }
     } }, 'Apply')))];
   const tabs = ['General', 'Permissions'].map((n, i) => el('button', { class: 'ptab' + (i ? '' : ' on'), onclick: () => { panes.forEach((p, j) => { p.hidden = i !== j; }); tabs.forEach((t, j) => t.classList.toggle('on', i === j)); } }, n));
   const w = new Win({ title: 'Properties', icon: tile('info', 'sea'), w: 400, h: 390, resizable: false, parent: Win.active, content: el('div', { class: 'props' }, el('div', { class: 'ptabs' }, tabs), panes) });
@@ -475,7 +455,7 @@ async function renameMany(paths) {
   const names = paths.map(baseOf), find = el('input', { type: 'text', spellcheck: false }), by = el('input', { type: 'text', spellcheck: false }), mode = el('select', {}, [['r', 'Find and replace'], ['n', 'Numbered: name 01, name 02, …'], ['l', 'lowercase'], ['u', 'UPPERCASE'], ['s', 'Spaces to underscores'], ['p', 'Put in front'], ['a', 'Put behind']].map(([v, t]) => el('option', { value: v }, t))), list = el('div', { class: 'renames' });
   const make = (n, i) => { const x = extOf(n) ? '.' + n.split('.').pop() : '', s = x ? n.slice(0, -x.length) : n, w = String(names.length).length < 2 ? 2 : String(names.length).length; return ({ r: () => find.value ? n.split(find.value).join(by.value) : n, n: () => `${by.value || 'File'} ${String(i + 1).padStart(w, '0')}${x}`, l: () => n.toLowerCase(), u: () => s.toUpperCase() + x, s: () => n.replace(/ +/g, '_'), p: () => by.value + n, a: () => s + by.value + x })[mode.value](); };
   const draw = () => { find.parentNode.hidden = mode.value !== 'r'; by.parentNode.hidden = 'lus'.includes(mode.value); by.previousSibling.textContent = mode.value === 'r' ? 'Replace with' : 'Text'; const to = names.map(make); list.replaceChildren(...names.slice(0, 200).map((n, i) => el('div', { class: to.indexOf(to[i]) !== i || !to[i] || to[i].includes('/') ? 'bad' : '' }, el('span', {}, n), el('span', {}, to[i])))); ok.disabled = new Set(to).size !== to.length || to.some(x => !x || x.includes('/')); };
-  const ok = el('button', { class: 'btn main', onclick: async () => { const dir = dirOf(paths[0]), to = names.map(make); w.destroy(); await guard((async () => { const m = names.map((n, i) => [n, to[i]]).filter(([a, b]) => a !== b); for (const [a] of m) await fs.call('rename', join(dir, a), join(dir, '.renaming-' + a)); for (const [a, b] of m) await fs.call('rename', join(dir, '.renaming-' + a), join(dir, b)).catch(async e => { await fs.call('rename', join(dir, '.renaming-' + a), join(dir, a)); throw e; }); })()); redrawAll(); } }, 'Rename');
+  const ok = el('button', { class: 'btn main', onclick: async () => { const dir = dirOf(paths[0]), to = names.map(make); w.destroy(); const m = names.flatMap((n, i) => n === to[i] ? [] : [n, to[i]]); if (m.length) await guard(act(`Renaming ${m.length / 2} items`, 'renames', dir, ...m)); redrawAll(); } }, 'Rename');
   const w = new Win({ title: `Rename ${names.length} items`, icon: tile('pen', 'sea'), w: 520, h: 420, parent: Win.active, content: el('div', { class: 'props' }, el('label', { class: 'row' }, 'How', mode), el('label', { class: 'row' }, 'Find', find), el('label', { class: 'row' }, 'Replace with', by), list, el('div', { class: 'btns end' }, el('button', { class: 'btn', onclick: () => w.destroy() }, 'Cancel'), ok)) });
   for (const i of [find, by, mode]) i.addEventListener('input', draw); draw(); find.focus();
 }
