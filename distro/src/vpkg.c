@@ -237,7 +237,7 @@ static struct xfer *ended(CURLcode *res, bool wait)
 	CURLMsg *m;
 	struct xfer *x;
 
-	for (;;) {
+	while (multi) {			/* there is none as long as the page did it all */
 		curl_multi_perform(multi, &running);
 		while ((m = curl_multi_info_read(multi, &left)))
 			if (m->msg == CURLMSG_DONE) {
@@ -250,6 +250,7 @@ static struct xfer *ended(CURLcode *res, bool wait)
 			return NULL;
 		curl_multi_poll(multi, NULL, 0, 1000, NULL);
 	}
+	return NULL;
 }
 static void drop(struct xfer *x)
 {

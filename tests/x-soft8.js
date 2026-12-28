@@ -1,0 +1,1 @@
+process.env.DIRECT = process.env.SERVE = 1; process.env.PROGRAMS = 'mupdf; hexchat; teeworlds; netsurf-browser=netsurf-gtk3; gnucash; firefox; thunderbird'; process.env.REMOVE = 1; process.env.LOOK = 20; require('./x-try.js');

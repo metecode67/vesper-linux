@@ -3,11 +3,11 @@
 // They also look up what a program consists of: HASH+HASH.closure is the descriptions of these parts and of all that they need,
 // and HASH.ls the list of the files in one.
 const unpackWorker = () => {
-  const PATIENCE = 120e3, sleep = ms => new Promise(f => setTimeout(f, ms)), over = (e, status) => Object.assign(e, { over: true, status });
+  const sleep = ms => new Promise(f => setTimeout(f, ms)), over = (e, status) => Object.assign(e, { over: true, status });
   // What is at an address, piece by piece.  A connection that breaks or falls silent is made again, and goes on where it was; only two
   // minutes without anything new are the end, and the time that the machine takes to write it does not count.  Not every browser lets a page ask for the rest of a file: then what is known is skipped.
   async function* load(url, go = () => {}, part = true) {          // part: false where the server may pack the answer, because then it counts other bytes
-    const parts = part; let at = 0, wait = 250, last = Date.now(), all = 0;
+    const parts = part, patience = part ? 120e3 : 30e3; let at = 0, wait = 250, last = Date.now(), all = 0;
     for (;;) {
       const stop = new AbortController(); let timer = 0, from = null, first = true; const soon = () => { clearTimeout(timer); timer = setTimeout(() => stop.abort(), 30e3); };
       try {
@@ -19,7 +19,7 @@ const unpackWorker = () => {
           if (done) { if (!r.headers.get('content-encoding') && at < all) throw new Error('it was cut off'); return; }
           first = false; if (skip >= value.length) { skip -= value.length; continue; } const v = value.subarray(skip); skip = 0; at += v.length; last = Date.now(); wait = 250; yield v; last = Date.now();
         }
-      } catch (e) { if (e.over || Date.now() - last > PATIENCE) throw e; if (first && at) part = parts && !part; } finally { clearTimeout(timer); if (from) from.cancel().catch(() => {}); }
+      } catch (e) { if (e.over || Date.now() - last > patience) throw e; if (first && at) part = parts && !part; } finally { clearTimeout(timer); if (from) from.cancel().catch(() => {}); }
       await sleep(wait); wait = Math.min(wait * 2, 8000); go();
     }
   }
