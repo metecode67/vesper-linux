@@ -10,7 +10,10 @@ const fs = {
   },
   // a request that is too long for one message goes in pieces
   send(...a) {
-    const one = a => { const b = enc.encode(a.join('\0') + '\0'); if (this.up) post({ t: 'ctl', ch: 2, b }, [b.buffer]); else this.queue.push(b); };
+    const one = a => {
+      const b = enc.encode(a.join('\0') + '\0'), c = this.calls.get(a[0]); if (b.length > 65536) { this.calls.delete(a[0]); if (c) c.no(new Error('That is too long')); return; }      // the machine takes no more at once
+      if (this.up) post({ t: 'ctl', ch: 2, b }, [b.buffer]); else this.queue.push(b);
+    };
     if (a.length < 100 || a.reduce((n, s) => n + s.length + 1, 0) < 16000) return one(a);
     const id = a[0]; let l = [], n = 0; for (const s of a.slice(1)) { l.push(s); n += s.length + 1; if (n > 15000) { one([id, '+', ...l]); l = []; n = 0; } } one([id, '.', ...l]);
   },
