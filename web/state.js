@@ -18,6 +18,8 @@ async function pageState() {
   };
 }
 function restorePage(s) {
+  // the windows of the editor from before: a machine that has slept here brings the same ones, and one from a file its own.  Unsaved text of another machine stays
+  for (const e of [...editors]) if (e.aside || !e.docs.some(d => d.dirty)) e.quit(); for (const [, d] of allDocs()) Object.assign(d, { id: draftId(), drafts: [] });
   const jobs = [], later = (g, f) => jobs.push([g ? g.z : 0, g, f]);
   const terminal = termRestorer(); for (const t of s.terms) later(t.geo, () => terminal(t));
   // windows of programs, as their messages would come; what belongs to another window comes after it
@@ -68,11 +70,21 @@ const sleepDB = f => new Promise((ok, no) => {
 const forgetSleep = () => sleepDB(o => o.delete('state')).catch(() => {});
 // The first block has the time of the last mount: if that is another one, the disk was used without the programs that slept
 const firstBlock = async () => { const b = (await store.range(0, 0))[0]; return b ? b[1] : new Uint8Array(0); };
+// Texts that were not saved yet, in the editor of a machine that cannot go on.  They are offered like those that a closed page has left (lostDrafts() in editor.js)
+const slept = [];
+function rescue({ page, when = 0 }) {
+  for (const e of page && page.editors || []) for (const { path, draft: d } of e.tabs || [e]) if (d && typeof d.text === 'string') {
+    if (d.id) { slept.push({ ...d, when }); continue; }
+    // Vesper 3.0 kept the text, what was saved of it, and which line ends it had
+    const eol = d.crlf ? '\r\n' : '\n', saved = encodeText(String(d.saved || '').split('\n').join(eol), 'utf-8'); slept.push({ path: path || null, id: draftId(), eol, code: 'utf-8', mtime: 0, size: path ? saved.length : -1, hash: hashOf(saved), when, files: [], text: d.text });
+  }
+  return slept.length > 0;
+}
 async function asleep() {
   let s; try { s = await sleepDB(o => o.get('state')); } catch { return null; } if (!s) return null;
   const b = await firstBlock(), same = b.length === s.first.length && b.every((x, i) => x === s.first[i]);
   if (same && s.head.machine === MACHINE) return s;
-  await forgetSleep(); toast(same ? 'Vesper has been updated since it went to sleep, so the programs that were open could not go on. Your files are all there.' : 'The disk was used while Vesper slept, so the programs that were open could not go on.', true); return null;
+  if (!rescue(s.head)) await forgetSleep(); toast(same ? 'Vesper has been updated since it went to sleep, so the programs that were open could not go on. Your files are all there.' : 'The disk was used while Vesper slept, so the programs that were open could not go on.', true); return null;
 }
 async function sleep() {
   if (!canSave()) return; if (!keeping) { toast('Nothing is kept in this browser at the moment, so Vesper cannot sleep. You can save the running machine as a file.', true); return; }
@@ -80,7 +92,7 @@ async function sleep() {
   try {
     const s = await takeState(false), room = await browserRoom(); if (s.blocks.length) throw new Error('the browser does not store everything at the moment');
     if (room.left < s.mem.size + s.aux.size) { await askRoom(); if ((await browserRoom()).left < s.mem.size + s.aux.size) throw new Error(`that needs ${mb(s.mem.size + s.aux.size)}, and this browser lets the page store only ${mb(room.left)} more`); }
-    const first = await firstBlock(); await sleepDB(o => o.put({ head: s.head, mem: s.mem, aux: s.aux, first }, 'state')); stop(true);
-    cover('Vesper is asleep', 'You can close this tab. Your programs go on where they were as soon as you come back.', [['Wake up', () => { cover(); start(); }, true], ['Shut down instead', async () => { await forgetSleep(); powerOff(); }]]);
+    const first = await firstBlock(); await sleepDB(o => o.put({ head: s.head, mem: s.mem, aux: s.aux, first }, 'state')); stop(true); for (const e of editors) e.aside = true;      // they are in what sleeps
+    cover('Vesper is asleep', 'You can close this tab. Your programs go on where they were as soon as you come back.', [['Wake up', () => { cover(); start(); }, true], ['Shut down instead', async () => { for (const e of editors) e.aside = false; await forgetSleep(); powerOff(); }]]);
   } catch (e) { await forgetSleep(); post({ t: 'goon' }); post({ t: 'settled' }); cover(); stateFailed(e); } finally { exporting = false; }
 }
