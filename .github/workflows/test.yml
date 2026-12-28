@@ -10,10 +10,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-concurrency: { group: 'test-${{ github.head_ref || github.ref_name }}', cancel-in-progress: true }
+concurrency: { group: 'test-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}', cancel-in-progress: true }
 env: { NODE: node }
 jobs:
   build:
+    if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'claude/')      # those have run for the push
     runs-on: ubuntu-24.04
     outputs: { matrix: '${{ steps.which.outputs.matrix }}' }
     timeout-minutes: 90
