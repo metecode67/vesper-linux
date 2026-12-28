@@ -31,6 +31,7 @@ struct thread_struct {
 	u8		started;	/* has its own wasm stack already */
 	u8		again;		/* in a loaded machine: on its first way to user mode, see state.c */
 	u8		keep_stack;	/* something on the stack is linked from elsewhere */
+	u8		v3;		/* CPUID tells of AVX, see x86_v3() */
 	struct x86_fpu_state fpu;
 };
 #define INIT_THREAD { .started = 1, }

@@ -31,6 +31,7 @@ vpkg info nodejs	what it is, how large, and where it comes from	n
 pip install rich	packages for Python; npm comes with nodejs	n
 apk add lynx	packages of Alpine Linux, which the system is made of	n
 chmod +x program	make a downloaded Linux program ready to run, then: `./program`. AppImages and 32-bit programs, too	x
+v3 ./program	the same for one that says it needs AVX2 or x86-64-v3: it is told that the processor has them	x
 
 =windows	Programs for Windows
 wine notepad	a small one that is there already, like `winemine` and `winefile`	w

@@ -25,10 +25,21 @@ static int slice = 200000;		/* instructions per emulator slice */
 static_assert(sizeof(struct x86_fpu) <= sizeof(struct x86_fpu_state));
 static_assert(offsetof(struct pt_regs, ip) == offsetof(struct x86_cpu, rip));
 
-static void save_owner(struct task_struct *t)
+/* The upper halves of the 256-bit registers are only copied when there is something in them. */
+static __always_inline void save_owner(struct task_struct *t)
 {
-	memcpy(&t->thread.fpu, &x86.fpu, sizeof(x86.fpu));
+	memcpy(&t->thread.fpu, &x86.fpu, offsetof(struct x86_fpu, ymmh));
+	if (unlikely(x86.fpu.upper))
+		memcpy(((struct x86_fpu *)&t->thread.fpu)->ymmh, x86.fpu.ymmh, sizeof(x86.fpu.ymmh));
 	memcpy(t->thread.sel, x86.sel, sizeof(x86.sel));
+}
+static __always_inline void load_fpu(const struct x86_fpu *f)
+{
+	if (unlikely(f->upper))
+		memcpy(x86.fpu.ymmh, f->ymmh, sizeof(f->ymmh));
+	else
+		x86_upper_zero(&x86.fpu);
+	memcpy(&x86.fpu, f, offsetof(struct x86_fpu, ymmh));
 }
 /* FP registers and segment selectors -> thread_struct */
 void x86_fpu_sync(struct task_struct *t)
@@ -151,7 +162,7 @@ static __always_inline int run_user(struct pt_regs *regs)
 	if (unlikely(fpu_owner != t)) {
 		if (fpu_owner)
 			save_owner(fpu_owner);
-		memcpy(&x86.fpu, &t->thread.fpu, sizeof(x86.fpu));
+		load_fpu((struct x86_fpu *)&t->thread.fpu);
 		memcpy(x86.sel, t->thread.sel, sizeof(x86.sel));
 		memcpy(x86.tls_base, t->thread.tls_base, sizeof(x86.tls_base));
 		x86.tls_used = t->thread.tls_used;

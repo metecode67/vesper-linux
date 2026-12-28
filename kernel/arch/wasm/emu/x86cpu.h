@@ -130,7 +130,7 @@ struct x86_fpu {
 	union {
 		u8 b[16]; u16 w[8]; u32 d[4]; u64 q[2];
 		float ps[4]; double pd[2];
-	} xmm[16] __attribute__((aligned(16)));	/* 256 */
+	} xmm[16 + 3] __attribute__((aligned(16)));	/* the last ones only exist during an instruction: see avx.c */
 	struct fp80 st[8];			/* 128: physical registers */
 	u32 mxcsr;
 	u16 fcw;
@@ -141,9 +141,19 @@ struct x86_fpu {
 	u64 fip, fdp;
 	double fv[8];				/* value of st[k] if it is not a NaN; else st[k] holds it */
 	u32 fvs, pad1;				/* 0: fv has nothing but NaNs */
-	u32 pad[4];
+	u32 pad[3];
+	u32 upper;				/* 0: the rest is zero, and need not be copied */
+	u64 ymmh[16][2] __attribute__((aligned(16)));	/* upper halves of the 256-bit registers */
 };
 void x86_fpu_plain(struct x86_fpu *f);		/* everything to st[] */
+
+static inline void x86_upper_zero(struct x86_fpu *f)
+{
+	if (f->upper) {
+		f->upper = 0;
+		__builtin_memset(f->ymmh, 0, sizeof(f->ymmh));
+	}
+}
 
 /* gen has JC_TB set if fn is the address of a block to interpret */
 struct x86_jc { u64 rip; u32 fn; u16 entry, gen; };
@@ -225,6 +235,12 @@ static inline void x86_set_eflags(struct x86_cpu *c, u64 fl)
 void x86_fxsave(struct x86_fpu *f, void *buf512);
 void x86_fxrstor(struct x86_fpu *f, const void *buf512);
 void x86_fpu_init_state(struct x86_fpu *f);
+/* The XSAVE image: FXSAVE, a header, upper halves of the 256-bit registers. */
+#define X86_XSAVE_SIZE 832
+#define X86_XFEATURES 7ULL			/* x87, SSE, AVX */
+void x86_xsave(struct x86_fpu *f, void *buf832, u32 what);
+void x86_xrstor(struct x86_fpu *f, const void *buf832, u32 what);
+bool x86_v3(void);				/* may this program know that there is AVX? */
 void x86_forget_code(u32 pages);
 void x86_ask_simd(void);
 void x86_code_flush_page(u64 pfn);	/* drop translations of one page */
@@ -286,6 +302,11 @@ void x86_fpu_forget(struct task_struct *t);
 void x86_clear_sel(int seg);
 void x86_fpu_reset(struct task_struct *t);
 void x86_fpu_reload(struct task_struct *t);	/* thread_struct changed */
+/* The FP state in the frame of a signal: an FXSAVE image, and more behind it for programs that use AVX or were told of it. */
+#define X86_FRAME_MAX (X86_XSAVE_SIZE + 4)
+u32 x86_frame_size(void);			/* after x86_fpu_sync(): 512 or X86_FRAME_MAX */
+void x86_frame_save(void *buf, u32 size);
+void x86_frame_upper(const void *fx, const void __user *from);	/* fx: the first 512 bytes */
 void __attribute__((noreturn)) x86_user_loop(bool from_fork);
 void x86_show_cpuinfo(struct seq_file *m);
 #endif
