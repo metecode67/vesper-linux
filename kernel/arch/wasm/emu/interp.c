@@ -1915,16 +1915,42 @@ void x86_jc_flush(struct x86_cpu *c)
 	jc_new_gen(c);
 }
 
+static void ctx_forget_code(struct x86_ctx *t)
+{
+	u64 b;
+	int k;
+
+	for (k = 0; k < XPAGES / 64; k++) {
+		for (b = t->xsum[k]; b; b &= b - 1)
+			t->xpages[k * 64 + __builtin_ctzll(b)] = 0;
+		t->xsum[k] = 0;
+	}
+}
+/* Empty the entries of a context from word k on, up to word n; c is NULL if it is not loaded. */
+static void ctx_drop_tlb(struct x86_cpu *c, struct x86_ctx *t, int k, int n)
+{
+	u64 b;
+
+	for (; k < n; k++) {
+		for (b = t->used[k]; b; b &= b - 1) {
+			u32 i = k * 64 + __builtin_ctzll(b);
+
+			t->tlb[i].tag = TLB_INVALID;
+			if (c)
+				c->tlb_r[i].tag = TLB_INVALID;
+		}
+		t->used[k] = 0;
+	}
+}
+
 /* Load another address space.  *slot is where its owner remembers the context, 0 for none. */
 void x86_ctx_switch(struct x86_cpu *c, const void *owner, u8 *slot)
 {
-	struct x86_ctx *t = c->ctx;
+	struct x86_ctx *t, *from = c->ctx;
 	int k;
 	STAT(8);
 	_Static_assert(offsetof(struct x86_cpu, tlb_x) + sizeof(c->tlb_x) - offsetof(struct x86_cpu, tlb_r) == sizeof(t->tlb), "TLB layout");
-	__builtin_memcpy(t->tlb, c->tlb_r, sizeof(t->tlb));
-	t->tlb_ok = true;
-	t->jc_gen = c->jc_gen;
+	from->jc_gen = c->jc_gen;
 	if (*slot && ctxs[*slot - 1].owner == owner) {
 		t = &ctxs[*slot - 1];
 	} else {
@@ -1937,17 +1963,26 @@ void x86_ctx_switch(struct x86_cpu *c, const void *owner, u8 *slot)
 	STAT(9);
 		t->owner = owner;
 		t->jc_gen = 0;
-		t->tlb_ok = false;
-		__builtin_memset(t->xpages, 0, sizeof(t->xpages));
+		ctx_drop_tlb(NULL, t, 0, TLB_ALL / 64);
+		ctx_forget_code(t);
 		*slot = t - ctxs + 1;
 	}
 	c->ctx = t;
 	t->stamp = ++ctx_stamp;
-	if (t->tlb_ok)
-		__builtin_memcpy(c->tlb_r, t->tlb, sizeof(t->tlb));
-	else
-		for (k = 0; k < TLB_SIZE * 2 + TLB_SIZE / 4; k++)
-			c->tlb_r[k].tag = TLB_INVALID;
+	for (k = 0; k < TLB_ALL / 64; k++) {
+		struct x86_tlbe *to = c->tlb_r + k * 64;
+		const struct x86_tlbe *tlb = t->tlb + k * 64;
+		u64 b = t->used[k], gone = from->used[k] & ~b;
+
+		if (__builtin_popcountll(b | gone) > 24) {
+			__builtin_memcpy(to, tlb, 64 * sizeof(*to));
+			continue;
+		}
+		for (; b; b &= b - 1)
+			to[__builtin_ctzll(b)] = tlb[__builtin_ctzll(b)];
+		for (; gone; gone &= gone - 1)
+			to[__builtin_ctzll(gone)].tag = TLB_INVALID;
+	}
 	if (t->jc_gen)
 		c->jc_gen = t->jc_gen;
 	else
@@ -1960,8 +1995,8 @@ void x86_ctx_forget(struct x86_cpu *c, const void *owner, u8 slot)
 	if (!slot || t->owner != owner || t == c->ctx)
 		return;
 	t->jc_gen = 0;
-	t->tlb_ok = false;
-	__builtin_memset(t->xpages, 0, sizeof(t->xpages));
+	ctx_drop_tlb(NULL, t, 0, TLB_ALL / 64);
+	ctx_forget_code(t);
 }
 
 /*
@@ -2158,6 +2193,7 @@ struct x86_codepage *x86_get_codepage(struct x86_cpu *c, u32 pfn)
 {
 	struct x86_codepage *cp = (void *)(unsigned long)x86_code_map[pfn];
 	int k, n;
+	u64 b;
 
 	if (likely(cp)) {
 		cp->used = true;
@@ -2173,17 +2209,18 @@ struct x86_codepage *x86_get_codepage(struct x86_cpu *c, u32 pfn)
 	x86_code_pages++;
 	lru_front(cp);
 	/* writes to this page must be seen from now on */
-	for (k = 0; k < TLB_SIZE; k++)
-		if (c->tlb_w[k].tag + c->tlb_w[k].add == (u64)pfn << 12)
-			c->tlb_w[k].tag = TLB_INVALID;
-	for (n = 0; n < X86_CTXS; n++) {
-		struct x86_tlbe *w = ctxs[n].tlb + TLB_SIZE;
+	for (n = 0; n < X86_CTXS; n++)
+		for (k = TLB_SIZE / 64; k < TLB_SIZE * 2 / 64; k++)
+			for (b = ctxs[n].used[k]; b; b &= b - 1) {
+				u32 i = k * 64 + __builtin_ctzll(b);
+				struct x86_tlbe *w = &ctxs[n].tlb[i];
 
-		if (ctxs[n].tlb_ok && &ctxs[n] != c->ctx)
-			for (k = 0; k < TLB_SIZE; k++)
-				if (w[k].tag + w[k].add == (u64)pfn << 12)
-					w[k].tag = TLB_INVALID;
-	}
+				if (likely(w->tag + w->add != (u64)pfn << 12))
+					continue;
+				w->tag = TLB_INVALID;
+				if (&ctxs[n] == c->ctx)
+					c->tlb_r[i].tag = TLB_INVALID;
+			}
 	return cp;
 }
 
@@ -2702,21 +2739,21 @@ next:
 
 void x86_code_moved(struct x86_cpu *c)
 {
-	int k;
 	STAT(7);
-	for (k = 0; k < TLB_SIZE / 4; k++)
-		c->tlb_x[k].tag = TLB_INVALID;
-	__builtin_memset(c->ctx->xpages, 0, sizeof(c->ctx->xpages));
+	ctx_drop_tlb(c, c->ctx, TLB_SIZE * 2 / 64, TLB_ALL / 64);
+	ctx_forget_code(c->ctx);
 	jc_new_gen(c);
 }
 
 void x86_tlb_clear(struct x86_cpu *c)
 {
-	int k;
-
-	for (k = 0; k < TLB_SIZE; k++)
-		c->tlb_r[k].tag = c->tlb_w[k].tag = TLB_INVALID;
+	ctx_drop_tlb(c, c->ctx, 0, TLB_SIZE * 2 / 64);
 	x86_code_moved(c);
+}
+
+void x86_tlb_clear_w(struct x86_cpu *c)
+{
+	ctx_drop_tlb(c, c->ctx, TLB_SIZE / 64, TLB_SIZE * 2 / 64);
 }
 
 void x86_tlb_flush_range(struct x86_cpu *c, u64 start, u64 end)
@@ -2724,20 +2761,24 @@ void x86_tlb_flush_range(struct x86_cpu *c, u64 start, u64 end)
 	u64 n = (end - start) >> 12, va;
 	int k;
 
-	if (n < TLB_SIZE) {
+	if (n < TLB_SIZE / 4) {
 		for (va = start; va < end; va += 4096) {
 			k = va >> 12 & (TLB_SIZE - 1);
 			if (c->tlb_r[k].tag == va)
-				c->tlb_r[k].tag = TLB_INVALID;
+				x86_tlb_drop(c, &c->tlb_r[k]);
 			if (c->tlb_w[k].tag == va)
-				c->tlb_w[k].tag = TLB_INVALID;
+				x86_tlb_drop(c, &c->tlb_w[k]);
 		}
 	} else {
-		for (k = 0; k < TLB_SIZE; k++) {
-			if (c->tlb_r[k].tag - start < end - start)
-				c->tlb_r[k].tag = TLB_INVALID;
-			if (c->tlb_w[k].tag - start < end - start)
-				c->tlb_w[k].tag = TLB_INVALID;
+		for (k = 0; k < TLB_SIZE * 2 / 64; k++) {
+			u64 b;
+
+			for (b = c->ctx->used[k]; b; b &= b - 1) {
+				struct x86_tlbe *t = &c->tlb_r[k * 64 + __builtin_ctzll(b)];
+
+				if (t->tag - start < end - start)
+					x86_tlb_drop(c, t);
+			}
 		}
 	}
 	/* what is known about code only has to go if there was some */
@@ -2760,11 +2801,15 @@ void x86_tlb_flush_range(struct x86_cpu *c, u64 start, u64 end)
 
 void x86_cpu_reset(struct x86_cpu *c)
 {
+	int k;
+
 	__builtin_memset(c, 0, sizeof(*c));
 	c->ctx = &ctxs[0];
 	x86_fpu_init_state(&c->fpu);
 	x86_set_eflags(c, 0);
 	c->sel[SEG_SS] = X86_DS;
+	for (k = 0; k < TLB_ALL; k++)
+		c->tlb_r[k].tag = TLB_INVALID;
 	x86_tlb_clear(c);
 }
 
@@ -2773,7 +2818,12 @@ extern unsigned int x86_elf_hwcap;
 #endif
 void x86_init(void)
 {
+	int k, n;
+
 	lru.lru_next = lru.lru_prev = &lru;
+	for (n = 0; n < X86_CTXS; n++)		/* an entry that is not in use never fits */
+		for (k = 0; k < TLB_ALL; k++)
+			ctxs[n].tlb[k].tag = TLB_INVALID;
 	x86_cpu_reset(&x86);
 #ifdef __KERNEL__
 	x86_elf_hwcap = CPUID_1_EDX;

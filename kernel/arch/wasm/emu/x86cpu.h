@@ -159,17 +159,21 @@ struct x86_jc { u64 rip; u32 fn; u16 entry, gen; };
 /*
  * What is known about an address space stays while others run, in one of a few
  * slots, like the ASIDs of real processors: programs that talk to a server
- * (Wine, X) switch thousands of times a second.  TLB entries are copied, those
- * in the jump cache carry the generation number of their address space.
+ * (Wine, X) switch thousands of times a second.  The slot of the address space
+ * that is loaded has a copy of its TLB, too, so a switch only loads the entries
+ * that are in use; those in the jump cache carry the generation number of their
+ * address space.
  */
 #define X86_CTXS 12
+#define TLB_ALL (TLB_SIZE * 2 + TLB_SIZE / 4)
 struct x86_ctx {
 	const void *owner;
 	u32 jc_gen;		/* 0: nothing in the jump cache */
 	u32 stamp;
-	bool tlb_ok;
+	u64 xsum[XPAGES / 64];	/* a bit for each word of xpages that is not 0 */
 	u64 xpages[XPAGES];	/* the pages code has run in, exact within a window of 1 GiB */
-	struct x86_tlbe tlb[TLB_SIZE * 2 + TLB_SIZE / 4];	/* r, w, x as in struct x86_cpu */
+	u64 used[TLB_ALL / 64];	/* a bit for each entry of tlb that may be valid */
+	struct x86_tlbe tlb[TLB_ALL];	/* r, w, x as in struct x86_cpu */
 };
 
 struct x86_cpu {
@@ -236,12 +240,30 @@ void x86_forget_code(u32 pages);
 void x86_ask_simd(void);
 void x86_code_flush_page(u64 pfn);	/* drop translations of one page */
 bool x86_code_write(struct x86_cpu *c, u64 pfn, u32 off);	/* c->wlen bytes; true: watch the next write, too */
+/* The only way to fill an entry, and to empty one: t is in tlb_r, tlb_w or tlb_x. */
+static inline void x86_tlb_set(struct x86_cpu *c, struct x86_tlbe *t, u64 page, u64 host)
+{
+	u32 k = t - c->tlb_r;
+
+	t->tag = page;
+	t->add = host - page;
+	c->ctx->tlb[k] = *t;
+	c->ctx->used[k / 64] |= 1ULL << (k & 63);
+}
+static inline void x86_tlb_drop(struct x86_cpu *c, struct x86_tlbe *t)
+{
+	c->ctx->tlb[t - c->tlb_r].tag = t->tag = TLB_INVALID;
+}
 void x86_tlb_clear(struct x86_cpu *c);
+void x86_tlb_clear_w(struct x86_cpu *c);	/* only what may be written: fork() */
 void x86_tlb_flush_range(struct x86_cpu *c, u64 start, u64 end);
 /* A page of code was mapped at va; must be told when that changes. */
 static inline void x86_note_code(struct x86_cpu *c, u64 va)
 {
-	c->ctx->xpages[va >> 18 & (XPAGES - 1)] |= 1ULL << (va >> 12 & 63);
+	u32 k = va >> 18 & (XPAGES - 1);
+
+	c->ctx->xpages[k] |= 1ULL << (va >> 12 & 63);
+	c->ctx->xsum[k / 64] |= 1ULL << (k & 63);
 }
 void x86_code_moved(struct x86_cpu *c);
 void x86_ctx_switch(struct x86_cpu *c, const void *owner, u8 *slot);

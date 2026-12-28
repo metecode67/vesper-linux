@@ -36,8 +36,7 @@ void *x86_walk(struct x86_cpu *c, u64 va, u32 acc)
 	}
 	t = acc & PF_INSTR ? &c->tlb_x[(va >> 12) & (TLB_SIZE / 4 - 1)] :
 	    acc & PF_WRITE ? &c->tlb_w[(va >> 12) & (TLB_SIZE - 1)] : &c->tlb_r[(va >> 12) & (TLB_SIZE - 1)];
-	t->tag = pg;
-	t->add = (u64)h - pg;
+	x86_tlb_set(c, t, pg, (u64)h);
 	return h + (va & 4095);
 }
 void *x86_alloc(u32 size)		/* addresses of 32 bits, never given back */
