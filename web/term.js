@@ -36,7 +36,7 @@ class TermWin {
     this.at = t; t.tab.classList.remove('news');
     for (const x of this.tabs) { x.view.hidden = x !== t; x.tab.setAttribute('aria-selected', x === t); if (x !== t && x.gl) { x.gl.dispose(); x.gl = null; } }
     if (!t.gl) try { const g = new WebglAddon.WebglAddon(); g.onContextLoss(() => { g.dispose(); if (t.gl === g) t.gl = null; }); t.term.loadAddon(g); t.gl = g; } catch {}     // browsers allow a page only a few of these
-    this.win.setIcon(t.icon); t.name1(); t.size(); if (Win.active === this.win) t.term.focus(); if (this.find && !this.find.bar.hidden) this.find.look();
+    t.tab.scrollIntoView({ block: 'nearest', inline: 'nearest' }); this.win.setIcon(t.icon); t.name1(); t.size(); if (Win.active === this.win) t.term.focus(); if (this.find && !this.find.bar.hidden) this.find.look();
   }
   step(n) { const l = this.tabs, t = l[(l.indexOf(this.at) + n + l.length) % l.length]; if (t !== this.at) this.show(t); }
   // the terminal leaves this window
