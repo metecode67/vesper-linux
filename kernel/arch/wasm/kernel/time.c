@@ -13,6 +13,7 @@ static double next_event = 1e300;
 static double last_yield;
 /* Give the host's event loop a turn at least this often. */
 #define YIELD_MS 8.0
+#define YIELD_DISK_MS 2.0
 
 static u64 now_ns(void) { return (u64)(host_now_ms() * 1e6); }
 
@@ -32,7 +33,8 @@ void wasm_idle_wait(void)
 	last_yield = now;
 }
 
-bool wasm_should_yield(void) { return host_now_ms() - last_yield > YIELD_MS; }
+/* What the browser fetched for the disk comes only when it gets a turn. */
+bool wasm_should_yield(void) { return host_now_ms() - last_yield > (wasm_disk_busy() ? YIELD_DISK_MS : YIELD_MS); }
 void wasm_yield(void)
 {
 	host_idle(0);

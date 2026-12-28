@@ -134,6 +134,14 @@ static noinline void run_real(void)
 	asm volatile(".globl enter_insn, after_insn\nenter_insn: ud2\nafter_insn:\n" ::: "memory", "cc");
 }
 
+/* Is there anything at this address in the tester itself?  Its memory lies somewhere else in each run. */
+static bool mapped(u64 va)
+{
+	unsigned char v;
+
+	return !mincore((void *)(va & PG_MASK), 4096, &v);
+}
+
 static u8 code[32];
 static int codelen;
 static struct x86_insn ins;
@@ -491,6 +499,8 @@ int main(int argc, char **argv)
 		if (csig == SIGSEGV && esig == SIGTRAP && (kind == G_SSE || kind == G_AVX) && !ins.mod3 && (off & 31)) {
 			continue;		/* alignment checks are not modelled */
 		}
+		if (x86.exc == EXIT_PF && mapped(x86.cr2))
+			continue;		/* an address that leads out of the test met memory of the tester */
 		if (len > 0 && amd_avx(code, &ins, csig == SIGSEGV && esig == SIGSEGV))
 			continue;
 		if (csig == SIGSEGV && esig == SIGTRAP && op == V1(0xf7))
