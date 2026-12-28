@@ -8,9 +8,7 @@ config WASM
 	select ARCH_NO_PREEMPT
 	select ARCH_USE_BUILTIN_BSWAP
 	select ARCH_WANT_DEFAULT_TOPDOWN_MMAP_LAYOUT
-	select ARCH_WANT_OLD_COMPAT_IPC
 	select BINFMT_ELF
-	select COMPAT_OLD_SIGACTION
 	select GENERIC_ATOMIC64 if !64BIT
 	select GENERIC_CLOCKEVENTS
 	select GENERIC_CPU_DEVICES
@@ -18,7 +16,6 @@ config WASM
 	select GENERIC_IRQ_SHOW
 	select HAVE_ARCH_AUDITSYSCALL
 	select HAVE_ARCH_MMAP_RND_BITS
-	select HAVE_ARCH_MMAP_RND_COMPAT_BITS
 	select HAVE_ARCH_SECCOMP_FILTER
 	select HAVE_ARCH_TRACEHOOK
 	select HAVE_GENERIC_TIF_BITS
@@ -26,11 +23,9 @@ config WASM
 	select HAVE_REGS_AND_STACK_ACCESS_API
 	select HAVE_RSEQ
 	select HAVE_SYSCALL_TRACEPOINTS
-	select HAVE_UID16
 	select LOCK_MM_AND_FIND_VMA
 	select MODULES_USE_ELF_RELA
 	select NO_IOPORT_MAP
-	select OLD_SIGSUSPEND3
 	select THREAD_INFO_IN_TASK
 	select TTY
 	select HVC_DRIVER
@@ -38,16 +33,9 @@ config WASM
 	help
 	  Linux compiled to WebAssembly.  The kernel itself is native wasm code;
 	  user mode is an emulated x86_64 processor with a software MMU, so
-	  unmodified x86_64 Linux binaries are the native userland.  Those of
-	  i386 run, too.
+	  unmodified x86_64 Linux binaries are the native userland.
 
 config 64BIT
-	def_bool y
-config COMPAT
-	def_bool y
-	help
-	  Programs for i386, see kernel/ia32.c.
-config COMPAT_FOR_U64_ALIGNMENT
 	def_bool y
 config MMU
 	def_bool y
@@ -73,10 +61,6 @@ config ARCH_MMAP_RND_BITS_MIN
 	default 28
 config ARCH_MMAP_RND_BITS_MAX
 	default 32
-config ARCH_MMAP_RND_COMPAT_BITS_MIN
-	default 8
-config ARCH_MMAP_RND_COMPAT_BITS_MAX
-	default 16
 config ARCH_FLATMEM_ENABLE
 	def_bool y
 config ARCH_FORCE_MAX_ORDER

@@ -130,14 +130,3 @@
  	val->bufferram = nr_blockdev_pages();
  	val->totalhigh = totalhigh_pages();
  	val->freehigh = nr_free_highpages();
---- a/net/ethtool/ioctl.c
-+++ b/net/ethtool/ioctl.c
-@@ -854,7 +854,7 @@
- 	 * fs.ring_cookie and at the end of fs, but nowhere else.
- 	 * On non-x86, no conversion should be needed.
- 	 */
--	BUILD_BUG_ON(!IS_ENABLED(CONFIG_X86_64) &&
-+	BUILD_BUG_ON(!IS_ENABLED(CONFIG_X86_64) && !IS_ENABLED(CONFIG_WASM) &&
- 		     sizeof(struct compat_ethtool_rxnfc) !=
- 		     sizeof(struct ethtool_rxnfc));
- 	BUILD_BUG_ON(offsetof(struct compat_ethtool_rxnfc, fs.m_ext) +
