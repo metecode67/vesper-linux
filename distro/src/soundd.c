@@ -419,7 +419,7 @@ static int card_setup(struct stream *s)
 	s->abuf = tl < min ? min : tl > max ? max : tl;
 	while (s->abuf * s->afs > 262144)
 		s->abuf /= 2;
-	s->period = s->abuf / 4;
+	s->period = s->abuf < 4 ? 1 : s->abuf / 4;	/* less than 100 Hz: the card says no */
 	s->abuf = s->period * 4;
 	r = card_open(s);
 	if (r)

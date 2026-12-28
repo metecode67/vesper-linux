@@ -55,6 +55,7 @@ async function browser() {
     const r = (await sh(`vpkg install ${id} 2>&1`)).replace(/\x1b\[[\d;]*[mK]|\r/g, '').split('\n').pop(); await c.unroute(url); check(`${id}: ${r.slice(0, 150)}`, n && says.test(r) && await sh(`vpkg list | grep -c '^\\S*${id}'; ls /nix/store | grep -c -- '-${id}-[0-9]'`) === '0\n0', `${n} changed; ${await sh('vpkg list; ls /nix/store | grep ' + id)}`);
   };
   await strange('abiword', '**/*.narinfo', b => { const t = b.toString(), u = t.replace(/^(StorePath: \S+-abiword-[^]*?^NarSize: )(\d+)$/m, (m, x, n) => x + (+n + 1)); return { body: u, changed: u !== t }; }, /is not signed by cache\.nixos\.org-1/);
+  await strange('gnumeric', '**/*.narinfo', b => { const t = b.toString(), u = t.replace(/^(StorePath: \S+-gnumeric-[^]*?^NarHash: )(\S+)$/m, (m, x) => x + 'A'.repeat(200000)); return { body: u, changed: u !== t }; }, /is not signed by cache\.nixos\.org-1/);        // it once wrote past its memory
   const other = (open, pack) => b => { const plain = open(b); let i = plain.indexOf('Copyright'); if (i < 0) i = plain.indexOf('GLIBC_'); if (i < 0) return { body: b }; plain[i] ^= 1; return { body: pack(plain), changed: true }; };
   await strange('mupdf', '**/*.nar.xz', other(b => execFileSync('xz', ['-dc'], { input: b, maxBuffer: 1e9 }), b => execFileSync('xz', ['-1c'], { input: b, maxBuffer: 1e9 })), /arrived with the wrong contents/);
   await strange('netsurf-browser', '**/*.nar.zst', other(zlib.zstdDecompressSync, zlib.zstdCompressSync), /arrived with the wrong contents/);

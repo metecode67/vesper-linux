@@ -52,7 +52,7 @@ const scriptParts = function () {
       if (c === '=' && src[i] === '>') { i++; older = old; old = last; last = '=>'; continue; } if (c === '?' && src[i] === '.' && !/\d/.test(src[i + 1] || '')) { i++; older = old; old = last; last = '?.'; continue; } if (c === '.' && src[i] === '.' && src[i + 1] === '.') { i += 2; older = old; old = last; last = '...'; continue; }
       if ((c === '+' || c === '-') && src[i] === c) { i++; value = old !== '' && /[\w$)\]]$/.test(last); } older = old; old = last; last = c;
     }
-    if (!bound) out.push(...bare.filter(x => !own.some(([a, b]) => x.s >= a && x.e <= b))); return out.sort((a, b) => a.s - b.s);
+    if (!bound) { own.sort((a, b) => a[0] - b[0]); let k = 0, end = -1; for (const x of bare) { while (k < own.length && own[k][0] <= x.s) end = Math.max(end, own[k++][1]); if (x.e > end) out.push(x); } } return out.sort((a, b) => a.s - b.s);
   };
   let start = -1;
   // what a script says about its address goes to the page's; "import" of a script that is no module, too.  own: the text of its own address
