@@ -23,15 +23,15 @@ function wakeAudio() {
 // -> a function that gives the mixer its way to the machine
 async function makeMixer() {
   try {
-    const code = URL.createObjectURL(new Blob([`'use strict'; ${Mixer}
+    const code = `'use strict'; ${Mixer}
       registerProcessor('vesper', class extends AudioWorkletProcessor {
         constructor() {
           super(); let to = null; this.mixer = new Mixer(sampleRate, m => { if (to) to.postMessage(m); });
           this.port.onmessage = e => { if (to) to.onmessage = null; to = e.data; to.onmessage = e => this.mixer.message(e.data); };
         }
         process(_, [[l, r]]) { this.mixer.mix(l, r, l.length); return true; }
-      });`], { type: 'text/javascript' }));
-    await audio.audioWorklet.addModule(code); URL.revokeObjectURL(code);
+      });`;
+    await audio.audioWorklet.addModule('data:text/javascript,' + encodeURIComponent(code));      // a blob is refused where the page is a file
     const node = new AudioWorkletNode(audio, 'vesper', { numberOfInputs: 0, outputChannelCount: [2] }); node.connect(gain); return port => node.port.postMessage(port, [port]);
   } catch {              // not from http:// addresses: then the page itself mixes, and breaks off when it is busy
     let to = null; const m = new Mixer(audio.sampleRate, x => { if (to) to.postMessage(x); }), node = audio.createScriptProcessor(2048, 0, 2); node.connect(gain); audio.node = node;

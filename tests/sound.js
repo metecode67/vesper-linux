@@ -11,7 +11,7 @@ const recorder = () => {
   })`;
   AudioNode.prototype.connect = function (to, ...a) {
     if (to instanceof AudioDestinationNode && !tap.ctx) {
-      tap.ctx = this.context; tap.ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))).then(() => {
+      tap.ctx = this.context; tap.ctx.audioWorklet.addModule('data:text/javascript,' + encodeURIComponent(code)).then(() => {
         const n = tap.node = new AudioWorkletNode(tap.ctx, 'tap', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 2, channelCountMode: 'explicit' }); n.port.onmessage = e => { tap.blocks.push(e.data); tap.n += e.data.length; }; connect.call(this, n); connect.call(n, tap.ctx.destination);
       });
     }
@@ -51,20 +51,19 @@ echo ${MP3} | base64 -d > a.mp3`);
   { const { x, text } = await heard('(aplay -q a.wav & sleep .4; aplay -q b.wav; wait) 2>&1'), l = [440, 660].map(hz => strength(x.subarray(rate, 2.5 * rate), hz, rate)); check('two programs at the same time', l[0] > .4 && l[1] > .4 && !text, text || l); }
   { const { x, text } = await heard('aplay -q a.wav 2>&1', async () => { await wait(900); await js(() => { for (const e = performance.now() + 1200; performance.now() < e;); }); }), t = tone(x, 440, rate); check('no gap while the page is busy', whole(t, 3) && !text, text || t); }
   { const { x, text } = await heard('(python3 -c "sum(range(6000000))" & aplay -q a.wav; wait) 2>&1'), t = tone(x, 440, rate); check('no gap while the machine is busy', whole(t, 3) && !text, text || t); }
-  if (process.env.SHORT) { console.log(bad ? `${bad} FAILED` : 'all good'); await b.close(); process.exit(bad ? 1 : 0); }
   {
     await play(); const full = await loud(440); await p.click('#t-snd'); await p.locator('.vol input').fill('50'); const half = await loud(440); if (SHOT) await p.screenshot({ path: SHOT + '-volume.jpg' });
     await p.locator('.vol button').click(); const off = await loud(440), says = await button(), guest = await sh('amixer sget Master | tail -1'); await p.locator('.vol button').click(); const on = await loud(440); await p.keyboard.press('Escape');
     check('volume and mute in the panel', full > .4 && Math.abs(half / full - .25) < .03 && off < .001 && Math.abs(on / half - 1) < .1 && /muted/.test(says) && /50%.*off/.test(guest), [full, half, off, on, says, guest]);
     await sh('amixer -q sset Master 100%'); const l = await loud(440); check('and a program in the machine sets it', l > .4 && /100%/.test(await button()), [l, await button()]);
   }
-  {       // put to sleep and woken, the program is still playing
-    await js(() => { vesper.sleep(); }); check('asleep', await until(() => /is asleep/.test(document.querySelector('#cover').textContent), null, 90000)); await b.close(); await open(); check('awake', await ready()); const alive = await sh('pgrep aplay'); await click(); const l = await loud(440); check('after waking, the program is heard again', alive && l > .4, [alive, l]); await end();
-  }
   {       // a program that speaks only PulseAudio, from Nixpkgs
-    const t0 = Date.now(), log = await sh('vpkg install pulseaudio 2>&1 | tail -4; du -sh /nix/store | cut -f1'), before = await sh('pidof soundd'); console.log('      ', ((Date.now() - t0) / 1000).toFixed(), 's:', log.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '').slice(-300));
+    const t0 = Date.now(), log = await sh('(vpkg install pulseaudio || { sleep 5; vpkg install pulseaudio; }) 2>&1 | tail -4; du -sh /nix/store | cut -f1'), before = await sh('pidof soundd'); console.log('      ', ((Date.now() - t0) / 1000).toFixed(), 's:', log.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '').slice(-300));
     const run = '. /etc/profile; paplay a.wav 2>&1', first = await heard(run), { x, text } = await heard(run), t = tone(x, 440, rate); check('paplay of PulseAudio', !before && Math.abs(t.hz - 440) < 1 && !t.jumps && Math.abs(t.len - 3) < .02 && !text, [before, first.text, text, tone(first.x, 440, rate), t]);
     const { x: y } = await heard('. /etc/profile; (paplay a.wav & sleep .4; aplay -q b.wav; wait) 2>&1'), l = [440, 660].map(hz => strength(y.subarray(rate, 2.5 * rate), hz, rate)); check('at the same time as aplay', l[0] > .4 && l[1] > .4, l);
+  }
+  {       // put to sleep and woken, the program is still playing
+    await js(() => { vesper.sleep(); }); check('asleep', await until(() => /is asleep/.test(document.querySelector('#cover').textContent), null, 90000)); await b.close(); await open(); check('awake', await ready()); const alive = await sh('pgrep aplay'); await click(); const l = await loud(440); check('after waking, the program is heard again', alive && l > .4, [alive, l]); await end();
   }
   {
     const a = await mark(); await js(() => { vesper.launch('doom', 'DOOM'); }); let e = 0, n = 0; for (; n < 60 && e < .002; n++) { await wait(500); const x = await since(Math.max(a, await mark() - rate)); e = Math.sqrt(x.reduce((s, v) => s + v * v, 0) / x.length); } check('DOOM', e > .002, { loud: e, after: n / 2 }); if (SHOT) await p.screenshot({ path: SHOT + '-doom.jpg' }); await sh('pkill doom');

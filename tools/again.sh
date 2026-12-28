@@ -10,12 +10,13 @@ CC="tools/mcc -std=gnu2x -Wall -Wno-unused-result"
 $CC -static distro/src/vesper.c -o build/vesper; cp build/vesper $R/usr/lib/vesper/vesper
 $CC -static distro/src/filesd.c -o $R/usr/lib/vesper/filesd
 $CC -static distro/src/soundd.c -o $R/usr/lib/vesper/soundd
+[ ! -e $R/usr/bin/wineserver ] || $CC -static distro/src/winapp.c -o $R/usr/lib/vesper/winapp
 $CC distro/src/webd.c -lcurl -o $R/usr/lib/vesper/webd
 $CC distro/src/vpkg.c -lcurl -llzma -lcrypto -lzstd -o $R/usr/bin/vpkg
 [ ! -d build/dbus/usr ] || $CC -Ibuild/dbus/usr/include/dbus-1.0 -Ibuild/dbus/usr/lib/dbus-1.0/include distro/src/notify.c -Lbuild/dbus/usr/lib -ldbus-1 -o $R/usr/lib/vesper/notify
 cp -a distro/files/. $R/
 install -m 755 distro/minecraft/minecraft $R/usr/bin/minecraft; install -m 755 distro/minecraft/xrandr $R/usr/lib/vesper/minecraft/bin/xrandr; cp distro/minecraft/{log4j2.xml,alsoft.conf} $R/usr/lib/vesper/minecraft/
-install -m 755 distro/wine/wine $R/usr/bin/wine; for b in javac jshell; do install -m 755 distro/java/$b $R/usr/bin/$b; done
+install -m 755 distro/wine/wine $R/usr/bin/wine; install -m 644 distro/wine/vesper.reg $R/usr/share/vesper/wine.reg; for b in javac jshell; do install -m 755 distro/java/$b $R/usr/bin/$b; done
 rm -rf $R/usr/src/vesper; mkdir -p $R/usr/src/vesper; cp README.md build.sh run.sh $R/usr/src/vesper/
 tar cf - --exclude='*.o' --exclude='*.a' --exclude='*.cmd' --exclude='generated' --exclude='asm-offsets.s' --exclude=modules.order --exclude=__pycache__ kernel distro tools web tests | tar xf - -C $R/usr/src/vesper
 sed -i "s/@VERSION@/$V/g" $R/etc/os-release $R/etc/issue; echo vesper > $R/etc/hostname
