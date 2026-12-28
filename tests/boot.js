@@ -39,7 +39,7 @@ function emuStats() {
 }
 function done(c, why) { emuStats(); console.error(`\n[${why || 'done'}: ${((performance.now() - t0) / 1000).toFixed(2)}s`, JSON.stringify(m.stats), ']'); process.exit(c); }
 if (opt.net) {
-  const net = m.o.net = new Network({ toGuest: f => m.netInput(f), log: s => console.error('[net: ' + s + ']') });
+  const net = m.o.net = new Network({ toGuest: (f, raw) => m.netInput(f, raw), big: true, log: s => console.error('[net: ' + s + ']') });
   net.caPem().then(pem => { const t = setInterval(() => { if (m.ctlInput(Buffer.from('C' + pem))) clearInterval(t); }, 50); });
   if (opt.get) setTimeout(() => net.get(+opt.get, '/').then(r => console.error('\n[GET ' + r.status + ' ' + JSON.stringify(r.headers) + ' ' + Buffer.from(r.body).toString().slice(0, 300) + ']'), e => console.error('[GET failed ' + e.message + ']')), +(opt.getat || 3) * 1000);
 }

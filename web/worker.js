@@ -159,7 +159,7 @@ const handlers = {
     } catch (e) { if (!st && d.start && d.memory > 512) { d.memory -= 512; continue; } send({ t: 'crash', s: `${d.memory} MB of memory could not be allocated: ${e.message}` }); return; }
     send({ t: 'gpu', name: m.gpu ? m.gpu.name : '', why: Gpu.why }); if (m.gpu) m.gpu.onreset = () => send({ t: 'gpureset' });
     d.sizes.forEach((s, i) => { if (s) m.sizes[i] = s; });
-    net = m.o.net = new Network({ toGuest: (f, raw) => m.netInput(f, raw), relay: d.relay, wisp: d.wisp, corsProxy: d.corsProxy, online: on => send({ t: 'relay', on }), blocked: (host, port) => send({ t: 'blocked', host, port }), saved: st && st.dev.net, log: s => send({ t: 'netlog', s }) });
+    net = m.o.net = new Network({ toGuest: (f, raw) => m.netInput(f, raw), big: true, relay: d.relay, wisp: d.wisp, corsProxy: d.corsProxy, online: (on, why, wait) => send({ t: 'relay', on, why, wait }), blocked: (host, port, why) => send({ t: 'blocked', host, port, why }), saved: st && st.dev.net, log: s => send({ t: 'netlog', s }) });
     // Compile as the kernel inflates, while opening the disk and unpacking initramfs.
     const [mod, initrd] = await Promise.all([
       compileKernel(d.kernel),
@@ -183,7 +183,7 @@ const handlers = {
   input(d) { m && m.input(d.dev, d.ev); kick(); },
   canvas(d) { screen = d.canvas; if (fb) { screen.width = fb.w; screen.height = fb.h; } ctx = screen.getContext('2d', { alpha: false, desynchronized: true }); prev = null; kick(); },
   show(d) { visible = d.on; prev = null; kick(); },
-  relay(d) { if (net) net.setWisp(d.url); },
+  relay(d) { if (net && d.again) net.shaken(); else if (net) net.setWisp(d.url); },
   pic(d) {
     const p = pics.get(d.id), old = p && p.x && p.c; if (!p) return;
     p.c = d.canvas; p.x = p.b = null; if (p.res) win.res(d.id, p.res.res, p.res.opaque); else if (old) win.soft(p, d.id).drawImage(old, 0, 0);
@@ -203,3 +203,4 @@ handlers.folder = async d => {
 };
 onmessageerror = () => { send({ t: 'folder', what: 'refused' }); };
 onmessage = e => { const f = handlers[e.data.t]; if (f) f(e.data); };
+addEventListener('online', () => { if (net) net.shaken(); });
