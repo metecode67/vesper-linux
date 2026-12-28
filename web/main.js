@@ -4,7 +4,7 @@ const guest = {
   r() {
     guestReady = true; const tz = Intl.DateTimeFormat().resolvedOptions().timeZone; if (tz) ctl('T', tz);
     fs.call('exec', '/', 'mkdir -p ' + TRASH + '; for p in java wine; do command -v $p; done').then(r => { has = {}; for (const l of dec.decode(r.data).split('\n')) if (l) has[l.split('/').pop()] = true; loadApps(); }).catch(() => {});
-    deskIcons(); lostDrafts(); document.body.dataset.ready = '1'; post({ t: 'settled' });
+    deskIcons(); lostDrafts(); document.body.dataset.ready = '1'; post({ t: 'settled' }); if (REMOTE) remote.offline().catch(() => {});
     if (asked) { const w = asked; asked = 0; fs.call('space', '/').then(r => { const n = Math.ceil(+r.text.split(' ')[1] / GIB); if (n !== w) toast(`The disk has ${n} GB, not ${w}: ${n > w ? 'what is on it needs more room than that' : 'it could not be made larger'}.`, true); }).catch(() => {}); }
   },
   x(b) { closeShell(b[0], true); },
@@ -87,7 +87,7 @@ const hardReset = () => { stop(); start(); };
 const restart = () => guestReady && running ? turnOff('B') : hardReset();
 const wipeAll = () => cover('Wipe all storage?', `Everything that Vesper stored in this browser is deleted for good: your files, installed programs and settings${location.protocol === 'file:' ? ', also those of copies made with “Save as HTML” and opened here' : ''}${REMOTE ? '. The system will be loaded again' : ''}.`, [['Cancel', () => cover()], ['Wipe everything', async () => {
   let done = false;
-  cover('Wiping…', 'This takes a moment.', []); stop(); store.close(); if (REMOTE) remote.wipe(); await wait(100);
+  cover('Wiping…', 'This takes a moment.', []); stop(); store.close(); if (REMOTE) await remote.wipe(); await wait(100);
   try {
     const names = indexedDB.databases ? (await indexedDB.databases()).map(d => d.name).filter(n => /^vesper(-|$)/.test(n)) : [diskName, diskName + '-state', 'vesper-system'];
     await Promise.all(names.map(n => new Promise((ok, no) => { const r = indexedDB.deleteDatabase(n); r.onsuccess = ok; r.onerror = () => no(r.error); r.onblocked = () => setTimeout(() => done || cover('Close the other tab', 'Vesper is open in another tab. Its storage is wiped as soon as that tab is closed.', []), 1500); })));
@@ -119,10 +119,10 @@ const onworker = {
   rom(d) { const w = worker; if (!guestReady && !firstPieces.has(d.i)) late.push(d.i); pushing.delete(d.i); piece(d.i).then(v => sendPiece(w, d.i, v), broken); },
   compiled() {}, log(d) { console.log('machine:', d.s); }, netlog(d) { console.info('net:', d.s); },
   fb(d) { fbSize = [d.w, d.h]; },
-  snd(d) { if (d.on) { sndRate = d.rate; sndCh = d.ch; sndAt = 0; } }, pcm(d) { pcm(d.b); },
+  snd(d) { soundPlays(d.n); }, volume(d) { cfg.volume = d.v; cfg.mute = !d.on; saveCfg(); setVolume(true); },
   ctl(d) { if (d.ch === 1) return duskMessage(d.b); if (d.ch === 2) return fs.message(d.b); const f = guest[String.fromCharCode(d.b[0])]; if (f) f(d.b.subarray(1)); },
   gpu(d) { gpuName = d.name; gpuWhy = d.why || ''; },
-  relay(d) { relayUp = d.on; if (d.on) blockedHosts.clear(); relayShown(); }, blocked(d) { blocked(d.host, d.port); },
+  relay(d) { relayChanged(d); }, blocked(d) { blocked(d.host, d.port, d.why); },
   gpureset() { toast('This computer reset its graphics card. If a program shows wrong pictures now, start it again.'); },
   picnew(d) { const old = dusk.pics.get(d.id); if (!old) return; const c = newPic(d.id); c.className = old.className; c.style.cssText = old.style.cssText; old.replaceWith(c); },
   picgone(d) { const c = dusk.pics.get(d.id); if (c) { c.remove(); dusk.pics.delete(d.id); } },
@@ -208,7 +208,7 @@ async function start() {
   worker = new Worker(blob); URL.revokeObjectURL(blob); pushFirst(worker).catch(broken);
   worker.onmessage = e => { const f = onworker[e.data.t]; if (f) f(e.data); };
   worker.onerror = e => { onworker.crash({ s: `${e.message} (${e.lineno}:${e.colno})` }); };
-  keeping = false; upgradedDisk = false; let st = given, fresh = false; given = null;
+  playing = 0; setVolume(); connectSound(); keeping = false; upgradedDisk = false; let st = given, fresh = false; given = null;
   let blocks = null;
   const kernel = payload('kernel'), initrd = payload('initrd'), shipped = async f => unpackDisk(new Blob([await payload('disk')]), f);
   if (cfg.keep) try {

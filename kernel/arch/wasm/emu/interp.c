@@ -9,10 +9,10 @@
 
 unsigned long x86_code_pages;
 #ifndef JIT_THRESHOLD		/* translating an instruction costs as much as interpreting it that often */
-#define JIT_THRESHOLD 6000
+#define JIT_THRESHOLD 3000
 #endif
 struct x86_itarget x86_itargets[8192];
-unsigned int x86_jit_enabled = 1, x86_jit_threshold = JIT_THRESHOLD, x86_jit_warm = JIT_THRESHOLD / 20 + 1;
+unsigned int x86_jit_enabled = 1, x86_jit_threshold = JIT_THRESHOLD, x86_jit_warm = JIT_THRESHOLD / 10 + 1;
 
 /* ------------------------------------------------------------------ flags */
 
@@ -2204,6 +2204,14 @@ struct x86_tb *x86_find_tb(struct x86_codepage *cp, u32 off)
 	return t;
 }
 
+static void link_tb(struct x86_codepage *cp, struct x86_tb *t)
+{
+	u32 *p = &cp->bucket[(t->off ^ t->off >> 6) & (CP_BUCKETS - 1)];
+
+	t->next = *p;
+	*p = (u32)(unsigned long)t;
+}
+
 static void unlink_tb(struct x86_codepage *cp, struct x86_tb *t)
 {
 	u32 *p = &cp->bucket[(t->off ^ t->off >> 6) & (CP_BUCKETS - 1)];
@@ -2264,9 +2272,7 @@ struct x86_tb *x86_make_tb(struct x86_codepage *cp, u32 off, const u8 *page)
 	for (o = 0; o < n; o++)
 		if (f[o].aux == F_SLOW)
 			TB_SLOW(t)[f[o].imm] = buf[o];
-	off = (off ^ off >> 6) & (CP_BUCKETS - 1);
-	t->next = cp->bucket[off];
-	cp->bucket[off] = (u32)(unsigned long)t;
+	link_tb(cp, t);
 	cp->ntb++;
 	return t;
 }
@@ -2644,6 +2650,18 @@ run_fn:
 			struct x86_tb *full = x86_make_tb(cp, x86_rip_off(rip), (const u8 *)((unsigned long)p & PG_MASK));
 
 			if (!full) {
+				/* the first instruction ends on the next page: no block, but a region can begin here */
+				if (!t && x86_jit_enabled && (t = x86_new_tb(0, 0, x86_rip_off(rip))))
+					link_tb(cp, t);
+				if (t && ++t->hits == x86_jit_warm)
+					x86_set_hot(cp, t->off);
+				if (t && t->hits >= x86_jit_threshold) {
+					if (!(t->flags & TBF_NOJIT))
+						x86_jit_compile(c, cp, t, rip);
+					if (t->fn)
+						goto run_fn;
+					t->hits = x86_jit_warm + 1;
+				}
 uncached:
 				c->budget--;
 				exec_uncached(c);

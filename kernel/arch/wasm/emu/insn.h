@@ -128,6 +128,7 @@ int x86_decode(const u8 *p, int avail, struct x86_insn *i, bool m32);
 int x86_exec(struct x86_cpu *c, const struct x86_insn *i);
 int x86_exec_sse(struct x86_cpu *c, const struct x86_insn *i);
 int x86_exec_x87(struct x86_cpu *c, const struct x86_insn *i);
+void x86_jit_fpu_mode(struct x86_cpu *c, u32 region);
 bool x86_insn_ends_block(const struct x86_insn *i);
 
 extern const u8 x86_pfx_ok[256];		/* 0F xx: valid mandatory prefixes */

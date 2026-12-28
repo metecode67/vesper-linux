@@ -12,17 +12,17 @@ function best(dir) {
   const d = temp('best'), l = fs.readdirSync(path.join(dir, 'machine')).filter(f => /^root-/.test(f)).sort((a, b) => a.split('-')[2].localeCompare(b.split('-')[2], 'en', { numeric: true })), img = path.join(d, 'a.sqfs'); for (const f of l) fs.appendFileSync(img, fs.readFileSync(path.join(dir, 'machine', f)));
   const sh = (c, ...a) => execFileSync('sudo', ['-n', c, ...a], { cwd: d, stdio: ['ignore', 'ignore', 'inherit'] }); sh('unsquashfs', '-q', '-n', '-d', 'root', img); execFileSync('sudo', ['-n', 'env', 'START=distro/start.list', 'BS=262144', path.join(R, 'tools/mksq.sh'), path.join(d, 'root'), path.join(d, 'b.sqfs'), '19'], { stdio: ['ignore', 'ignore', 'inherit'] }); return path.relative(R, path.join(d, 'b.sqfs'));
 }
-// dir: what it serves, may be changed; rate: Mbit/s for all requests together, 0 without a limit; delay: ms until an answer starts
+// dir: what it serves, may be changed; other: path -> text in place of a file; age: seconds that a browser may take it from its own cache; rate: Mbit/s for all requests together, 0 without a limit; delay: ms until an answer starts
 class Site {
-  constructor(dir, rate = 0, delay = 0) { Object.assign(this, { dir, rate, delay, log: [], live: new Set(), down: false, broken: null }); this.tick = setInterval(() => this.pump(), 5); this.last = performance.now(); this.open = new Set(); }
+  constructor(dir, rate = 0, delay = 0) { Object.assign(this, { dir, rate, delay, log: [], live: new Set(), down: false, broken: null, other: {}, age: 600 }); this.tick = setInterval(() => this.pump(), 5); this.last = performance.now(); this.open = new Set(); }
   async listen(port = 0) { this.srv = http.createServer((q, s) => this.answer(q, s)); this.srv.on('connection', c => { this.open.add(c); c.on('close', () => this.open.delete(c)); }); await new Promise(ok => this.srv.listen(port, '127.0.0.1', ok)); this.port = this.srv.address().port; this.url = `http://localhost:${this.port}/`; return this; }
   cut() { this.down = true; for (const c of this.open) c.destroy(); this.live.clear(); }       // the connection is gone; down = false brings it back
   async answer(q, s) {
     if (this.down) return q.socket.destroy(); if (this.delay) await new Promise(r => setTimeout(r, this.delay));
     const p = decodeURIComponent(q.url.split('?')[0]).replace(/\/$/, '/index.html'), f = path.join(this.dir, p), entry = { p, from: 0, sent: 0, at: performance.now(), range: q.headers.range || '' }; this.log.push(entry);
-    if (f.indexOf(this.dir) || !fs.existsSync(f) || this.broken && this.broken(p)) { entry.status = this.broken && this.broken(p) || 404; s.writeHead(entry.status, { 'Content-Length': 0 }); return s.end(); }
-    let b = fs.readFileSync(f); const type = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', wasm: 'application/wasm', json: 'application/json', webmanifest: 'application/manifest+json', png: 'image/png', svg: 'image/svg+xml' }[f.split('.').pop()] || 'application/octet-stream';
-    const st = fs.statSync(f), tag = `"${st.size.toString(16)}-${Math.round(st.mtimeMs).toString(16)}"`, h = { 'Content-Type': type, ETag: tag, 'Cache-Control': 'max-age=600', 'Accept-Ranges': 'bytes', 'Access-Control-Allow-Origin': '*' };
+    const own = this.other[p]; if (own === undefined && (f.indexOf(this.dir) || !fs.existsSync(f)) || this.broken && this.broken(p)) { entry.status = this.broken && this.broken(p) || 404; s.writeHead(entry.status, { 'Content-Length': 0 }); return s.end(); }
+    let b = own === undefined ? fs.readFileSync(f) : Buffer.from(own); const type = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', wasm: 'application/wasm', json: 'application/json', webmanifest: 'application/manifest+json', png: 'image/png', svg: 'image/svg+xml' }[f.split('.').pop()] || 'application/octet-stream';
+    const st = own === undefined && fs.statSync(f), tag = st ? `"${st.size.toString(16)}-${Math.round(st.mtimeMs).toString(16)}"` : `"${require('crypto').createHash('sha1').update(b).digest('hex')}"`, h = { 'Content-Type': type, ETag: tag, 'Cache-Control': `max-age=${this.age}`, 'Accept-Ranges': 'bytes', 'Access-Control-Allow-Origin': '*' };
     if (q.headers['if-none-match'] === tag) { entry.status = 304; s.writeHead(304, h); return s.end(); }
     const m = /^bytes=(\d+)-(\d+)$/.exec(q.headers.range || ''); let status = 200;
     if (m) { status = 206; const e = Math.min(+m[2], b.length - 1); h['Content-Range'] = `bytes ${m[1]}-${e}/${b.length}`; entry.from = +m[1]; b = b.subarray(+m[1], e + 1); }

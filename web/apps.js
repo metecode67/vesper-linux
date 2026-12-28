@@ -34,22 +34,6 @@ function openScreen(byGuest) {
   return w;
 }
 
-// ------------------------------------------------------------- sound
-let audio = null, gain = null, sndAt = 0, sndRate = 44100, sndCh = 2;
-const setVolume = () => { if (gain) gain.gain.value = (cfg.volume / 100) ** 2; const b = $('#t-snd'); if (b) b.innerHTML = icon(cfg.volume ? 'sound' : 'mute'); };
-const wakeAudio = () => { if (!audio) { try { audio = new AudioContext({ latencyHint: 'interactive' }); gain = audio.createGain(); gain.connect(audio.destination); setVolume(); } catch { return; } } if (audio.state === 'suspended') audio.resume(); };
-addEventListener('pointerdown', wakeAudio, true); addEventListener('keydown', wakeAudio, true); setVolume();
-function pcm(b) {
-  if (!audio || audio.state !== 'running') return;
-  const s = new Int16Array(b.buffer, 0, b.length >> 1), n = s.length / sndCh | 0; if (!n) return;
-  const buf = audio.createBuffer(sndCh, n, sndRate);
-  for (let c = 0; c < sndCh; c++) { const d = buf.getChannelData(c); for (let i = 0; i < n; i++) d[i] = s[i * sndCh + c] / 32768; }
-  const src = audio.createBufferSource(); src.buffer = buf; src.connect(gain);
-  if (sndAt < audio.currentTime + 0.005) sndAt = audio.currentTime + 0.04;
-  if (sndAt > audio.currentTime + 1.5) return;
-  src.start(sndAt); sndAt += buf.duration;
-}
-
 // ------------------------------------------------------------- files from and to this computer
 let xferId = 0, feeding = false, more = null;
 const downloads = new Map(), uploads = new Map(), feed = [];
@@ -93,13 +77,6 @@ addEventListener('drop', e => { e.preventDefault(); dropped(); if (e.dataTransfe
 // ------------------------------------------------------------- a look at web servers inside the machine
 // ------------------------------------------------------------- settings
 let settingsWin = null, gpuName = '', gpuWhy = '';
-const RELAYPY = /*@wisp*/'';
-let relayUp = false, blockedAt = 0; const blockedHosts = new Set();
-const relayShown = () => { const e = $('#relaystate'); if (!e) return; const s = cfg.relay ? 'on' : !cfg.wisp ? 'off' : relayUp ? 'on' : 'wait'; e.dataset.s = s; e.textContent = cfg.relay ? 'This machine is on the Ethernet relay.' : { off: 'No relay: only sites that allow it can be reached.', on: 'Connected to the Wisp relay.', wait: 'Waiting for the Wisp relay to connect.' }[s]; };
-function blocked(host, port) {         // something in the machine wanted more than a page can do
-  if (cfg.relay || blockedHosts.has(host + port) || Date.now() < blockedAt) return; blockedHosts.add(host + port); blockedAt = Date.now() + 20000;
-  const t = toast([el('b', {}, cfg.wisp ? 'The relay does not answer' : 'This takes a relay'), el('p', {}, `${host}${port === 443 || port === 80 ? ' does not let web pages read it' : `, port ${port}, cannot be reached from a web page`}. With a small program on your computer everything can be reached.`), el('div', { class: 'btns' }, el('button', { class: 'btn main', onclick: () => { t.remove(); openSettings('net'); } }, 'Network settings'), el('button', { class: 'btn', onclick: () => t.remove() }, 'Not now'))], true); t.classList.add('stay');
-}
 function openSettings(page = 'look') {
   if (settingsWin) { settingsWin.focus(); settingsWin.page(page); return; }
   const field = (label, input, note) => el('label', { class: 'row' }, label, input, note ? el('small', {}, note) : null);
@@ -137,14 +114,7 @@ function openSettings(page = 'look') {
         el('h3', {}, 'The whole page'), note('“Save as HTML” puts your machine into a copy of this page: one file that you open anywhere to go on.'), el('div', { class: 'btns' }, b('Save as HTML', () => snapshot('html')))];
       return [el('h3', {}, 'Running machine'), ...files, el('h3', {}, 'In this browser'), check('keep', 'Keep changes in this browser (from the next start on)'), s, el('div', { class: 'btns' }, b('Sleep now', () => sleep())), note('Asleep, the programs that are open are kept in this browser as well. They go on when you come back to this page.'),
         el('h3', {}, 'Start afresh'), note('Erasing the disk removes your files and what you installed. Wiping also removes the settings and everything else that Vesper stored in this browser.'), el('div', { class: 'btns' }, b('Erase the disk', () => eraseDisk(), 'warn'), b('Wipe all storage', () => wipeAll(), 'danger'))]; }],
-    net: ['Network', 'globe', () => {
-      const address = el('input', { type: 'text', value: cfg.wisp, placeholder: 'ws://127.0.0.1:8771/…/', spellcheck: false, onchange: () => { const u = address.value.trim(); if (u && !/^wss?:\/\/[^/]+/.test(u)) { toast('The address of a relay begins with ws:// or wss://', true); return; } cfg.wisp = u; saveCfg(); relayUp = false; post({ t: 'relay', url: u }); relayShown(); } });
-      setTimeout(relayShown);
-      return [el('p', { class: 'relay', id: 'relaystate' }), note(`Vesper uses the public Wisp relay at ${defaults.wisp} by default. The operator can see destinations and unencrypted traffic. You can use your own relay or leave the field empty to use only the browser’s network access.`),
-        field('Relay', address, 'Changes take effect immediately. An Ethernet relay takes precedence while active.'),
-        el('h3', {}, 'Your own relay'), el('ol', { class: 'note' }, el('li', {}, 'Save the relay program. It is one file and needs Python 3.8 or newer. ', el('button', { class: 'btn', onclick: () => save('wisp.py', [RELAYPY], 'text/x-python') }, 'Save wisp.py')), el('li', {}, 'Run it in a terminal of your computer: ', el('code', {}, 'python3 wisp.py')), el('li', {}, 'Paste the address it prints into the Relay field above.')),
-        el('h3', {}, 'Others'), field('Ethernet relay', text('relay', 'wss://relay.example'), 'A server that puts this machine on a real network: tools/relay.py in the source.'), field('CORS proxy', text('corsProxy', 'https://proxy.example/?url={url}'), 'Used when there is no relay and a site refuses the page. The proxy sees everything in those requests.'), note('These two count from the next start on.')];
-    }],
+    net: ['Network', 'globe', () => networkPage(field, text, note)],
     about: ['About', 'star', () => [el('div', { class: 'about', html: LOGO + `<h2>Vesper Linux ${VERSION}</h2><p>Linux ${KERNEL}, compiled to WebAssembly</p>` }), note('A whole computer in one web page: a real Linux kernel, an x86 processor that translates programs to WebAssembly, and a desktop whose windows are part of the page. Nothing is sent anywhere except what programs in it send.'), note('Built from Linux, musl, glibc, BusyBox, wlroots, Xwayland, Mesa, Wine, OpenJDK and many more free programs. Their licences are in ', el('code', {}, '/usr/share/licenses'), ', the source of Vesper itself is in ', el('code', {}, '/usr/src/vesper'), '.')]],
   };
   const body = el('div', { class: 'setbody' }), nav = el('nav', { class: 'places' }), box = el('div', { class: 'settings' }, nav, body);

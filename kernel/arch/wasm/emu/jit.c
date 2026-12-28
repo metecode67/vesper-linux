@@ -36,6 +36,8 @@ struct x86_region {
 	u32 owned;			/* blocks that enter here */
 	u32 chains;			/* exits to other regions until the next attempt */
 	u32 gen;			/* attempts so far */
+	u32 fpu_mode;			/* x87 operations that found another precision set; entries that found another mode of SSE */
+	bool fz;			/* J.fz */
 	u64 root;			/* where translation began */
 	/*
 	 * For instructions left to the interpreter.  The first element is a
@@ -161,8 +163,15 @@ static void insn_flags(const struct x86_insn *i, u32 *use, u32 *def)
 	case M4(0x06) ... M4(0xff):
 	case 0x9c: case 0x9f: case 0xe0: case 0xe1: case 0xcd: case 0xcc: case M1(0x05):
 	case 0xa6: case 0xa7: case 0xae: case 0xaf:	/* rep with a zero count */
-	case 0xda: case 0xdb:
 		*use = B_ALL;
+		return;
+	case 0xda: case 0xdb: case 0xdf:
+		if (i->modrm < 0xc0)
+			return;
+		if (n < 4 && op != 0xdf)		/* fcmov */
+			*use = cond_uses((const u8[]){ 2, 4, 6, 10 }[n]);
+		if ((n == 5 || n == 6) && op != 0xda)	/* fcomi */
+			*def = B_ALL;
 		return;
 	}
 }
@@ -285,6 +294,25 @@ static bool is_hot(struct x86_cpu *c, u64 home, s32 off)
 static u32 n_leaders, w_head, w_tail, n_defer;
 static struct { s32 off; u8 kind; } defer[MAX_BLOCKS * 2];
 
+/*
+ * The first region made from a place leaves out what others have, and code of
+ * other files: it goes on there, and the engine has two thirds less to
+ * compile while a program starts.  One that then keeps leaving is made again
+ * with everything in it, see x86_jit_reopt().
+ */
+static bool first_try;
+static u32 root_pfn;
+static bool elsewhere(s32 off)
+{
+	int k = first_try ? slot_of(off) : -1;
+	struct x86_tb *t;
+
+	if (k < 0)
+		return false;
+	t = x86_find_tb((void *)(unsigned long)x86_code_map[page_pfn[k]], (off & 4095) | J.m32 << 12);
+	return (t && t->fn) || !x86_same_image(page_pfn[k], root_pfn);
+}
+
 static void add_leader(struct x86_cpu *c, u64 home, s32 off, u32 kind)
 {
 	int k = get_slot(c, home, off);
@@ -294,6 +322,8 @@ static void add_leader(struct x86_cpu *c, u64 home, s32 off, u32 kind)
 		return;
 	l = &leader_[k << 12 | (off & 4095)];
 	if (!*l) {
+		if (elsewhere(off))
+			return;
 		if (n_leaders >= MAX_BLOCKS || w_tail >= MAX_BLOCKS * 2)
 			return;
 		n_leaders++;
@@ -438,7 +468,7 @@ static void discover(struct x86_cpu *c, u64 home, s32 start)
 			}
 			if (x86_insn_ends_block(i))
 				break;
-			if (at(off))	/* runs into known code */
+			if (at(off) || elsewhere(off))	/* runs into known code */
 				break;
 		}
 	}
@@ -928,6 +958,8 @@ static void emit_block(u32 b)
 
 	J.ended = false;
 	cur_blk = b;
+	j_x87_start();
+	J.zs = J.zd = J.zps = J.zpd = 0;
 	if (B->pred >= 0 && B->pred < (s16)b) {
 		J.kind = blk[B->pred].kind_out;
 		J.lsz = blk[B->pred].lsz_out;
@@ -943,6 +975,7 @@ static void emit_block(u32 b)
 		J.live = i->aux;
 		off += i->len;
 		if (k == B->n - 1 && is_jcc(i->op)) {
+			j_x87_flush();
 			if (i->op >= 0xe0 && i->op <= 0xe3)
 				j_loop_cond();
 			else
@@ -961,6 +994,7 @@ static void emit_block(u32 b)
 			return;
 		}
 		if (i->op == 0xe9 || i->op == 0xeb) {
+			j_x87_flush();
 			B->kind_out = J.kind;
 			B->lsz_out = J.lsz;
 			if (B->taken != (s16)b + 1)
@@ -975,6 +1009,7 @@ static void emit_block(u32 b)
 		if (x86_insn_ends_block(i) || J.ended)
 			return;		/* j_insn() left the region */
 	}
+	j_x87_flush();
 	B->kind_out = J.kind;
 	B->lsz_out = J.lsz;
 	if (B->fall != (s16)b + 1)
@@ -1037,6 +1072,11 @@ static void emit_level(u32 lo, u32 hi, bool inside, bool top)
 	}
 }
 
+static bool fz_mode(struct x86_cpu *c)	/* flush to zero, and round to nearest */
+{
+	return (c->fpu.mxcsr & 0xe000) == 0x8000;
+}
+
 static u32 main_type;		/* (entry, self), the last of the types */
 static void emit_function(void)
 {
@@ -1047,9 +1087,19 @@ static void emit_function(void)
 	/* prologue */
 	if (J.uses_fp) {
 		ldx32(offsetof(struct x86_cpu, fpu.mxcsr)); c32(0xe040); O(I32_AND);
-		IF();
-		c32(0); c32(EXIT_STEP); O(I32_STORE); O(2); ULEB(X86 + offsetof(struct x86_cpu, exc));
+		if (J.fz)
+			ltee(L_TI);
+		j_hint(0); IF();
+		if (J.fz) {
+			lget(L_TI); c32(0xe000); O(I32_AND); c32(0x8000); O(I32_EQ);
+			IF();
+			j_fz_limits();
+			ELSE();
+		}
+		c32((s32)(unsigned long)region); call(H_FPMODE);
 		O(0x0f);
+		if (J.fz)
+			END();
 		END();
 	}
 	lget(L_ENTRY); lset(L_NEXT);
@@ -1098,6 +1148,18 @@ static void emit_function(void)
 	c32(COUNT_IT); lset(L_NEXT);
 	j_br_exit();
 	j_end();
+	if (j_local_used[L_XD]) {		/* registers of the x87 */
+		u32 k;
+
+		lget(L_XD); O(I64_EQZ); O(I32_EQZ);
+		IF();
+		for (k = 0; k < 8; k++)
+			if (j_local_used[L_F0 + k]) {
+				c32(0); lget(L_F0 + k); O(F64_STORE); O(3); ULEB(X86 + offsetof(struct x86_cpu, xv[k]));
+			}
+		lget(L_XD); lget(L_FT); call(H_XFLUSH);
+		END();
+	}
 	lget(L_PC0); lget(L_FO); O(I64_EXT_S); O(I64_ADD); lset(L_RIP);
 	c32(-1); lset(L_NEXT);			/* do not chain */
 	j_end();
@@ -1224,6 +1286,15 @@ static u32 emit_module(void)
 		[H_NAN64] = { "nan64", 2, { 0x7e, 0x7e }, 0x7e },
 		[H_NAN32] = { "nan32", 2, { 0x7f, 0x7f }, 0x7f },
 		[H_REP]   = { "rep", 4, { 0x7e, 0x7e, 0x7e, 0x7f }, 0x7e },
+		[H_XA]    = { "xa", 4, { 0x7f, 0x7c, 0x7c, 0x7f }, 0x7c },
+		[H_XLDR]  = { "xldr", 2, { 0x7f, 0x7f }, 0x7c },
+		[H_XSTR]  = { "xstr", 2, { 0x7f, 0x7f }, 0 },
+		[H_XCP]   = { "xcp", 1, { 0x7f }, 0 },
+		[H_XLD]   = { "xld", 2, { 0x7e, 0x7f }, 0x7c },
+		[H_XST]   = { "xst", 3, { 0x7e, 0x7f, 0x7c }, 0 },
+		[H_XCMP]  = { "xcmp", 3, { 0x7f, 0x7c, 0x7c }, 0x7c },
+		[H_XFLUSH] = { "xflush", 2, { 0x7e, 0x7f }, 0 },
+		[H_FPMODE] = { "fpmode", 1, { 0x7f }, 0 },
 	};
 	/* own functions: parameters and results */
 	static const struct { u8 np, p[3], nr, r[4]; } own[] = {
@@ -1234,6 +1305,10 @@ static u32 emit_module(void)
 		[W_LDS - H_NR]   = { 2, { 0x7e, 0x7f }, 4, { 0x7e, 0x7e, 0x7f, 0x7f } },
 		[W_STS - H_NR]   = { 3, { 0x7e, 0x7e, 0x7f }, 3, { 0x7e, 0x7f, 0x7f } },
 		[W_STACK - H_NR] = { 1, { 0x7e }, 2, { 0x7e, 0x7f } },
+		[W_XA - H_NR]    = { 3, { 0x7f, 0x7c, 0x7c }, 2, { 0x7c, 0x7f } },
+		[W_XLD - H_NR]   = { 2, { 0x7e, 0x7f }, 2, { 0x7c, 0x7f } },
+		[W_XST - H_NR]   = { 3, { 0x7e, 0x7f, 0x7c }, 1, { 0x7f } },
+		[W_XCMP - H_NR]  = { 3, { 0x7f, 0x7c, 0x7c }, 2, { 0x7c, 0x7f } },
 	};
 	u8 *len, *body, *flen, *fstart, *codesec;
 	u32 k, j, n_imp = 0, n_own = 0, main;
@@ -1243,6 +1318,10 @@ static u32 emit_module(void)
 	j_fn_used[H_LDV] |= j_fn_used[W_LDV];
 	j_fn_used[H_STV] |= j_fn_used[W_STV];
 	j_fn_used[W_STACK] |= j_fn_used[W_LDS] | j_fn_used[W_STS];
+	j_fn_used[H_XA] |= j_fn_used[W_XA];
+	j_fn_used[H_XLD] |= j_fn_used[W_XLD];
+	j_fn_used[H_XST] |= j_fn_used[W_XST];
+	j_fn_used[H_XCMP] |= j_fn_used[W_XCMP];
 	for (k = 0; k < F_NR; k++)
 		if (j_fn_used[k])
 			j_fn[k] = n_imp + n_own, ++*(k < H_NR ? &n_imp : &n_own);
@@ -1309,7 +1388,8 @@ static u32 emit_module(void)
 	SECTION(10);
 	ULEB(n_own + 1);
 	for (k = H_NR; k < F_NR; k++) {
-		static const u8 of[] = { [W_LD - H_NR] = H_LD, [W_ST - H_NR] = H_ST, [W_LDV - H_NR] = H_LDV, [W_STV - H_NR] = H_STV, [W_LDS - H_NR] = H_LD, [W_STS - H_NR] = H_ST };
+		static const u8 of[] = { [W_LD - H_NR] = H_LD, [W_ST - H_NR] = H_ST, [W_LDV - H_NR] = H_LDV, [W_STV - H_NR] = H_STV, [W_LDS - H_NR] = H_LD, [W_STS - H_NR] = H_ST,
+			[W_XA - H_NR] = H_XA, [W_XLD - H_NR] = H_XLD, [W_XST - H_NR] = H_XST, [W_XCMP - H_NR] = H_XCMP };
 
 		if (!j_fn_used[k])
 			continue;
@@ -1322,8 +1402,10 @@ static u32 emit_module(void)
 			ULEB(0);
 			if (k == W_STV)
 				scratch(true);
-			for (j = 0; j < (k == W_ST || k == W_STS ? 3 : 2); j++)
+			for (j = 0; j < (k == W_STV ? 2 : own[k - H_NR].np); j++)
 				O(0x20), O(j);
+			if (k == W_XA)
+				c32((s32)(unsigned long)region);
 			call(of[k - H_NR]);
 			if (k == W_LDV)
 				scratch(false);
@@ -1491,6 +1573,7 @@ void x86_jit_map(struct x86_codepage *cp)
  */
 unsigned int x86_jit_insns = 800;
 static u32 next_gen;
+static bool next_fz;
 void x86_jit_compile(struct x86_cpu *c, struct x86_codepage *cp, struct x86_tb *tb, u64 rip)
 {
 	struct x86_region *r;
@@ -1507,6 +1590,8 @@ void x86_jit_compile(struct x86_cpu *c, struct x86_codepage *cp, struct x86_tb *
 	tb->flags |= TBF_TRIED;
 
 	J.m32 = x86_is32(rip);
+	first_try = !next_gen;
+	root_pfn = cp->pfn;
 	insn_limit = next_gen < 3 ? x86_jit_insns : x86_jit_insns < MAX_INSNS / 6 ? x86_jit_insns * 6 : MAX_INSNS;
 again:
 	n_insns = n_pages = last_page = 0;
@@ -1575,6 +1660,8 @@ again:
 	/* twice: the first pass only finds out which registers are used */
 	J.fail = false;
 	J.uses_fp = false;
+	J.x87pc = c->fpu.fcw >> 8 & 3;
+	J.fz = next_fz || fz_mode(c);
 	J.frame = false;
 	for (k = 0; k < n_insns; k++)
 		if (insns[k].op == 0xc9 || (insns[k].op == 0x89 && insns[k].modrm == 0xe5) || (insns[k].op == 0x8b && insns[k].modrm == 0xec))
@@ -1588,6 +1675,8 @@ again:
 	region = r;
 	r->root = rip;
 	r->gen = next_gen;
+	r->fpu_mode = 0;
+	r->fz = J.fz;
 	r->chains = next_gen < 5 ? REOPT_AFTER << 2 * next_gen : 0;
 	J.used = J.written = J.xused = J.xwritten = 0;
 	for (k = 0; k < N_LOCALS; k++) {
@@ -1598,6 +1687,11 @@ again:
 		j_fn[k] = j_fn_used[k] = 0;
 	emit_module();
 	j_local_used[L_TI] = j_local_used[L_STAG] = j_local_used[L_SADD] = j_fn_used[W_STACK] = 1;	/* prologue of the second pass */
+	if (J.uses_fp) {
+		j_fn_used[H_FPMODE] = 1;
+		if (J.fz)
+			j_local_used[L_ZO] = j_local_used[L_ZR] = j_local_used[L_YO] = j_local_used[L_YR] = 1;
+	}
 	len = J.fail ? 0 : emit_module();
 	if (J.fail || !len)
 		goto fail;
@@ -1698,11 +1792,14 @@ fail:
 void x86_jit_reopt(struct x86_cpu *c)
 {
 	struct x86_region *r = (void *)(unsigned long)c->reopt;
-	const u8 *p = x86_walk_code(c, r->root);
+	const u8 *p;
 	struct x86_codepage *cp;
 	struct x86_tb *t;
 	u32 k;
 
+	if (c->exc)			/* first things first */
+		return;
+	p = x86_walk_code(c, r->root);
 	c->reopt = 0;
 	c->exc = 0;
 	for (k = 0; k < r->n_pages; k++)
@@ -1715,6 +1812,37 @@ void x86_jit_reopt(struct x86_cpu *c)
 	if (!t)
 		return;
 	next_gen = r->gen + 1;
+	next_fz = r->fz;
 	x86_jit_compile(c, cp, t, r->root);
 	next_gen = 0;
+	next_fz = false;
+}
+
+/*
+ * Translated when the x87 rounded to another precision than now, which makes
+ * it slow.  Programs set it once, or never, and Direct3D does; so once more.
+ */
+static void other_mode(struct x86_cpu *c, struct x86_region *r, u32 often)
+{
+	if (++r->fpu_mode % often == 0 && r->gen < 8)
+		c->reopt = (u32)(unsigned long)r;
+}
+void x86_jit_fpu_mode(struct x86_cpu *c, u32 region)
+{
+	other_mode(c, (void *)(unsigned long)region, REOPT_AFTER / 20 + 1);
+}
+/*
+ * A region with SSE arithmetic has been entered in a mode that its code does
+ * not know.  Rounding in other directions is left to the interpreter; flushing
+ * to zero, as audio and graphics do and all of a program built with
+ * -ffast-math, is worth a translation that knows it.
+ */
+#ifdef __wasm__
+__attribute__((export_name("x86_jh_fpmode"), used))
+#endif
+void x86_jh_fpmode(u32 region)
+{
+	x86.exc = EXIT_STEP;
+	if (fz_mode(&x86))
+		other_mode(&x86, (void *)(unsigned long)region, 8);
 }

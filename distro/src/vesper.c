@@ -265,6 +265,13 @@ static pid_t console_pid[2];
 static time_t console_since;
 static volatile sig_atomic_t pending_power;
 
+/*
+ * The service "sound" (soundd) is started when the first program connects to PulseAudio's socket, which waits here, and ends by itself a
+ * while after the last one has left.
+ */
+#define CALL "sound"
+static int call = -1;
+
 static bool disabled(const char *name)
 {
 	char p[128];
@@ -303,6 +310,25 @@ static void reset_signals(void)
 	sigemptyset(&s);
 	sigprocmask(SIG_SETMASK, &s, NULL);
 }
+static bool on_call(struct svc *s) { return !strcmp(s->name, CALL); }
+static void call_listen(bool on)
+{
+	struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = "/run/pulse/native" };
+
+	if (on == (call >= 0))
+		return;
+	unlink(a.sun_path);
+	if (!on) {
+		close(call);
+		call = -1;
+		return;
+	}
+	mkdirs("/run/pulse", 0755); mkdirs("/run/user/0", 0700); mkdir("/run/user/0/pulse", 0700);
+	symlink(a.sun_path, "/run/user/0/pulse/native");
+	call = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+	if (bind(call, (void *)&a, sizeof(a)) || listen(call, 16) || chmod(a.sun_path, 0666))
+		perror(a.sun_path);
+}
 static void svc_start(struct svc *s)
 {
 	char path[128], log[128];
@@ -317,6 +343,8 @@ static void svc_start(struct svc *s)
 	snprintf(log, sizeof(log), "/var/log/%s.log", s->name);
 	close(0);
 	open("/dev/null", O_RDONLY);
+	if (on_call(s))
+		dup2(call, 0);
 	close(1);
 	if (open(log, O_WRONLY | O_CREAT | O_APPEND, 0644) != 1)
 		open("/dev/null", O_WRONLY);
@@ -418,7 +446,7 @@ static void svc_request(int fd)
 			struct svc *s = &svcs[i];
 			size_t l = strlen(out);
 
-			snprintf(out + l, sizeof(out) - l, "%s %d %d %ld %d\n", s->name, s->pid, s->want, (long)(time(NULL) - s->since), !disabled(s->name));
+			snprintf(out + l, sizeof(out) - l, "%s %d %d %ld %d\n", s->name, s->pid, s->want && on_call(s) && !s->fails ? 2 : s->want, (long)(time(NULL) - s->since), !disabled(s->name));
 		}
 		svc_reply(fd, &from, len, "%s", out);
 		return;
@@ -491,7 +519,7 @@ static int init_main(int argc, char **argv)
 	if (!single)
 		svc_scan();
 	for (;;) {
-		struct pollfd pf = { .fd = sock, .events = POLLIN };
+		struct pollfd pf[2] = { { .fd = sock, .events = POLLIN }, { .fd = -1, .events = POLLIN } };
 		struct timespec soon = { .tv_sec = 1 }, *wait = NULL;
 		time_t now = time(NULL);
 		pid_t p;
@@ -499,11 +527,15 @@ static int init_main(int argc, char **argv)
 		for (i = 0; i < n_svcs; i++) {
 			struct svc *s = &svcs[i];
 
+			if (on_call(s))
+				call_listen(s->want);
 			if (s->pid > 0 || !s->want)
 				continue;
 			/* a service that keeps dying is tried less and less often */
 			if (s->fails && now - s->since < (1 << (s->fails > 6 ? 6 : s->fails)))
 				wait = &soon;
+			else if (on_call(s) && poll(&(struct pollfd){ .fd = call, .events = POLLIN }, 1, 0) < 1)
+				pf[1].fd = call;
 			else
 				svc_start(s);
 		}
@@ -511,7 +543,7 @@ static int init_main(int argc, char **argv)
 			console_pid[0] = getty("/dev/hvc0", "xterm-256color"), console_since = now;
 		if (console_pid[1] <= 0 && !single && !access("/dev/tty1", F_OK))
 			console_pid[1] = getty("/dev/tty1", "linux");
-		if (ppoll(&pf, 1, wait, &old) > 0)
+		if (ppoll(pf, 2, wait, &old) > 0 && pf[0].revents)
 			svc_request(sock);
 		if (pending_power && pending_power != SIGCHLD)
 			shut_down(pending_power);
@@ -588,7 +620,7 @@ static int svc_main(int argc, char **argv)
 
 		if (sscanf(l, "%63s %d %d %ld %d", nm, &pid, &want, &since, &en) != 5)
 			continue;
-		printf("%-16s %-10s ", nm, pid ? "running" : want ? "failing" : "stopped");
+		printf("%-16s %-10s ", nm, pid ? "running" : want == 2 ? "on demand" : want ? "failing" : "stopped");
 		if (pid)
 			printf("%7d", pid);
 		else
