@@ -38,21 +38,25 @@
 #define JAR "/root/.config/vesper/cookies.txt"
 enum { REQ = 3, HOST = 4 };
 
+struct msg { struct msg *next; char kind; size_t n; char *at, b[]; };	/* what a page said to a WebSocket and has not left yet */
 struct job {
 	struct job *next;
 	CURL *c;
 	struct curl_slist *send;
 	char id[24], *body, *heads, dir[512], path[1024], page[2048];
-	size_t n_heads;
+	size_t n_heads, waits;
 	FILE *up;
-	int file;
-	bool begun, outside, refused, whole, media, socket, keep;
+	int file, cookies;
+	struct msg *first, **last;
+	const char *why;		/* what we have against it */
+	bool begun, outside, whole, media, socket, keep;
 	long long done;
 	struct timespec said;
 };
 static struct job *jobs;
 static CURLM *multi;
 static CURLSH *share;
+static bool unsaved;			/* the jar has a cookie that its file does not have */
 
 static CURL *handle_for(const char *url)
 {
@@ -155,7 +159,10 @@ static size_t cookies_for(const char *url, const char *page, bool scripts, char 
 		}
 		for (i = 0; i < 7 && t; i++)
 			f[i] = strsep(&t, "\t");
-		if (i < 7 || (!strcmp(f[3], "TRUE") && !tls) || strncmp(path, f[2], strlen(f[2])))
+		if (i < 7 || (!strcmp(f[3], "TRUE") && !tls))
+			continue;
+		i = strlen(f[2]);
+		if (strncmp(path, f[2], i) || (i && f[2][i - 1] != '/' && path[i] && path[i] != '/'))
 			continue;
 		if (strcasecmp(host, f[0] + (*f[0] == '.')) && (strcmp(f[1], "TRUE") || !covers(f[0], strlen(f[0]), host)))
 			continue;
@@ -208,10 +215,9 @@ static void keep_cookie(const char *line, const char *url, const char *page)
 	snprintf(out + n, sizeof(out) - n, "; domain=%s", *domain ? domain : host);
 	k = handle_for(url);
 	curl_easy_setopt(k, CURLOPT_COOKIEFILE, "");
-	curl_easy_setopt(k, CURLOPT_COOKIEJAR, JAR);
 	curl_easy_setopt(k, CURLOPT_COOKIELIST, out);
-	curl_easy_setopt(k, CURLOPT_COOKIELIST, "FLUSH");
 	curl_easy_cleanup(k);
+	unsaved = true;
 }
 
 /* ---- where it goes: a page from elsewhere gets nothing from this machine or from the network it is in, by no name */
@@ -238,16 +244,28 @@ static bool private(const char *ip)
 		return private4((uint32_t)a.s6_addr[2] << 24 | a.s6_addr[3] << 16 | a.s6_addr[4] << 8 | a.s6_addr[5]);
 	return IN6_IS_ADDR_UNSPECIFIED(&a) || IN6_IS_ADDR_LOOPBACK(&a) || IN6_IS_ADDR_LINKLOCAL(&a) || (a.s6_addr[0] & 0xfe) == 0xfc;
 }
-/* Behind a relay a name has an address of Vesper's own, which says nothing: names that only a private network has.  As near() in web/browser.js */
+/*
+ * Behind a relay a name has an address of Vesper's own (198.18.0.0/15, lookup() in web/net.js), which says nothing: names that only a private network
+ * has.  Such an address itself stands for a name that somebody has looked up, perhaps the router's.  "10.0.0.1." with a point at the end is a name to
+ * libcurl, but the relay gets an address.  As near() in web/browser.js
+ */
 static bool private_name(const char *host)
 {
 	static const char *const ends[] = { "localhost", "vesper", "local", "lan", "home", "home.arpa", "internal", "intranet", "private", "corp", "localdomain", "fritz.box" };
 	size_t n = strlen(host), k, i;
+	const char *last;
+	struct in_addr a;
+	char ip[64];
 
 	if (n && host[n - 1] == '.')
 		n--;
-	if (!memchr(host, '.', n))
+	last = memrchr(host, '.', n);
+	if (!last)
 		return !memchr(host, ':', n);
+	if (isdigit((unsigned char)last[1])) {	/* no name ends like that */
+		snprintf(ip, sizeof(ip), "%.*s", (int)n, host);
+		return inet_pton(AF_INET, ip, &a) != 1 || private4(ntohl(a.s_addr)) || ntohl(a.s_addr) >> 17 == 0xc612 >> 1;
+	}
 	for (i = 0; i < sizeof(ends) / sizeof(*ends); i++) {
 		k = strlen(ends[i]);
 		if (n >= k && !strncasecmp(host + n - k, ends[i], k) && (n == k || host[n - k - 1] == '.'))
@@ -255,6 +273,19 @@ static bool private_name(const char *host)
 	}
 	return false;
 }
+static bool closed_port(int p)			/* where something else than web sites listens, mail for example: the list of the Fetch standard, which browsers have, too */
+{
+	static const short l[] = { 0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143,
+		161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061,
+		6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080 };
+	size_t i;
+
+	for (i = 0; i < sizeof(l) / sizeof(*l); i++)
+		if (l[i] == p)
+			return true;
+	return false;
+}
+#define INSIDE "It leads into this machine or your own network"
 static curl_socket_t on_socket(void *u, curlsocktype purpose, struct curl_sockaddr *a)
 {
 	struct job *j = u;
@@ -262,7 +293,7 @@ static curl_socket_t on_socket(void *u, curlsocktype purpose, struct curl_sockad
 
 	inet_ntop(a->family, a->family == AF_INET ? (void *)&((struct sockaddr_in *)&a->addr)->sin_addr : (void *)&((struct sockaddr_in6 *)&a->addr)->sin6_addr, ip, sizeof(ip));
 	if (j->outside && private(ip)) {
-		j->refused = true;
+		j->why = INSIDE;
 		return CURL_SOCKET_BAD;
 	}
 	return socket(a->family, a->socktype | SOCK_CLOEXEC, a->protocol);
@@ -273,8 +304,9 @@ static int on_connected(void *u, char *ip, char *mine, int port, int my_port)	/*
 	char host[256] = "", *url = NULL;
 
 	curl_easy_getinfo(j->c, CURLINFO_EFFECTIVE_URL, &url);	/* also after a redirect */
-	j->refused = j->outside && (private(ip) || !url || !host_of(url, host, sizeof(host)) || private_name(host));
-	return j->refused ? CURL_PREREQFUNC_ABORT : CURL_PREREQFUNC_OK;
+	if (j->outside)
+		j->why = private(ip) || !url || !host_of(url, host, sizeof(host)) || private_name(host) ? INSIDE : closed_port(port) ? "Web pages may not use this port" : NULL;
+	return j->why ? CURL_PREREQFUNC_ABORT : CURL_PREREQFUNC_OK;
 }
 
 /* ---- the answer */
@@ -292,10 +324,16 @@ static size_t on_header(char *b, size_t s, size_t n, void *u)
 	struct job *j = u;
 
 	n *= s;
+	if (n > 16000 && !strncasecmp(b, "location:", 9)) {
+		j->why = "It leads to an address that is too long";
+		return 0;
+	}
 	if (*j->page && n > 13 && !strncasecmp(b, "set-cookie:", 11)) {
 		char *url = NULL, *l;
 		size_t k = n;
 
+		if (j->cookies++ >= 50)			/* as libcurl does it for its own */
+			return n;
 		for (b += 11, k -= 11; k && *b == ' '; b++, k--)
 			;
 		while (k && (b[k - 1] == '\r' || b[k - 1] == '\n'))
@@ -442,6 +480,7 @@ static size_t on_body(char *b, size_t s, size_t n, void *u)
 static void drop(struct job *j)
 {
 	struct job **p;
+	struct msg *m;
 
 	for (p = &jobs; *p != j; p = &(*p)->next)
 		;
@@ -453,6 +492,10 @@ static void drop(struct job *j)
 		fclose(j->up);
 	if (j->file >= 0)
 		close(j->file);
+	while ((m = j->first)) {
+		j->first = m->next;
+		free(m);
+	}
 	free(j->body);
 	free(j->heads);
 	free(j);
@@ -467,7 +510,7 @@ static void finished(struct job *j, CURLcode r)
 	} else {
 		if (j->file >= 0)
 			unlink(j->path);
-		say(j->id, 'x', "%s", j->refused ? "It leads into this machine or your own network" : r == CURLE_WRITE_ERROR ? "There is no room for this file" : curl_easy_strerror(r));
+		say(j->id, 'x', "%s", j->why ? j->why : r == CURLE_WRITE_ERROR ? "There is no room for this file" : curl_easy_strerror(r));
 	}
 	drop(j);
 }
@@ -484,6 +527,7 @@ static void get(char **a, char *body, size_t n)		/* id, -, method, url, headers,
 #define HOW(c) (memchr(how, c, letters) != NULL)
 	snprintf(j->id, sizeof(j->id), "%s", a[0]);
 	j->file = -1;
+	j->last = &j->first;
 	j->c = handle_for(a[3]);
 	j->socket = !strncmp(a[3], "ws", 2);
 	j->outside = HOW('o');
@@ -559,27 +603,43 @@ static struct job *job_of(const char *id)
 		;
 	return j;
 }
+/* Sends what the server takes.  One that takes nothing does not hold up the others. */
+static bool pour(struct job *j)
+{
+	struct msg *m;
+	size_t sent = 0;
+
+	while ((m = j->first)) {
+		int how = m->kind == 'c' ? CURLWS_CLOSE : (tolower(m->kind) == 't' ? CURLWS_TEXT : CURLWS_BINARY) | (isupper(m->kind) ? CURLWS_CONT : 0);
+		CURLcode r = curl_ws_send(j->c, m->at, m->n, &sent, 0, how);
+
+		if (r != CURLE_OK && r != CURLE_AGAIN)
+			return false;
+		m->at += sent;
+		m->n -= sent;
+		j->waits -= sent;
+		if (r == CURLE_AGAIN || m->n)
+			return true;
+		if (!(j->first = m->next))
+			j->last = &j->first;
+		free(m);
+	}
+	return true;
+}
 static void tell(struct job *j, char kind, const char *b, size_t n)	/* a piece of a message to a WebSocket */
 {
-	int how = kind == 'c' ? CURLWS_CLOSE : (tolower(kind) == 't' ? CURLWS_TEXT : CURLWS_BINARY) | (isupper(kind) ? CURLWS_CONT : 0), i;
-	size_t sent;
-	curl_socket_t s = -1;
+	struct msg *m;
 
 	if (!j->begun)
 		return;
-	for (i = 0; i < 100; i++) {
-		CURLcode r = curl_ws_send(j->c, b, n, &sent, 0, how);
-
-		if (r == CURLE_OK || r == CURLE_AGAIN) {
-			b += sent;
-			n -= sent;
-			if (r == CURLE_OK && !n)
-				return;
-		} else
-			break;
-		curl_easy_getinfo(j->c, CURLINFO_ACTIVESOCKET, &s);
-		poll(&(struct pollfd){ .fd = s, .events = POLLOUT }, 1, 100);
-	}
+	m = malloc(sizeof(*m) + n);
+	*m = (struct msg){ .kind = kind, .n = n, .at = m->b };
+	memcpy(m->b, b, n);
+	*j->last = m;
+	j->last = &m->next;
+	j->waits += n;
+	if (j->waits < 64 << 20 && pour(j))
+		return;
 	say(j->id, 'x', "The connection was lost");
 	drop(j);
 }
@@ -641,7 +701,7 @@ static void request(char *m, size_t n)
 int main(void)
 {
 	static char m[65537];
-	struct curl_waitfd w = { .fd = REQ, .events = CURL_WAIT_POLLIN };
+	struct curl_waitfd w[16] = { { .fd = REQ, .events = CURL_WAIT_POLLIN } };
 	CURL *jar;
 	ssize_t n;
 	int left;
@@ -654,12 +714,14 @@ int main(void)
 	curl_share_setopt(share, CURLSHOPT_SHARE, CURL_LOCK_DATA_COOKIE);
 	jar = handle_for("http://x/");			/* stays, so that the jar does */
 	curl_easy_setopt(jar, CURLOPT_COOKIEFILE, JAR);
+	curl_easy_setopt(jar, CURLOPT_COOKIEJAR, JAR);
 	curl_easy_setopt(jar, CURLOPT_COOKIELIST, "RELOAD");
 	multi = curl_multi_init();
 	curl_multi_setopt(multi, CURLMOPT_MAX_HOST_CONNECTIONS, 6L);
 	for (;;) {
+		struct job *j, *then;
 		CURLMsg *e;
-		int k;
+		int k, l = 1;
 
 		while ((n = recv(REQ, m, sizeof(m) - 1, MSG_DONTWAIT)) > 0)
 			request(m, n);
@@ -668,11 +730,24 @@ int main(void)
 		curl_multi_perform(multi, &left);
 		while ((e = curl_multi_info_read(multi, &k)))
 			if (e->msg == CURLMSG_DONE) {
-				struct job *j;
-
 				curl_easy_getinfo(e->easy_handle, CURLINFO_PRIVATE, &j);
 				finished(j, e->data.result);
 			}
-		curl_multi_poll(multi, &w, 1, 60000, NULL);
+		if (unsaved)
+			curl_easy_setopt(jar, CURLOPT_COOKIELIST, "FLUSH");
+		unsaved = false;
+		for (j = jobs; j; j = then) {
+			curl_socket_t s = -1;
+
+			then = j->next;
+			if (!j->first)
+				continue;
+			if (!pour(j)) {
+				say(j->id, 'x', "The connection was lost");
+				drop(j);
+			} else if (j->first && l < 16 && !curl_easy_getinfo(j->c, CURLINFO_ACTIVESOCKET, &s) && s >= 0)
+				w[l++] = (struct curl_waitfd){ .fd = s, .events = CURL_WAIT_POLLOUT };
+		}
+		curl_multi_poll(multi, w, l, 60000, NULL);
 	}
 }
