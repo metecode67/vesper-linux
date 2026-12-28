@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tests/webd.py ROOT: distro/src/webd.c on this computer, in a chroot of the unpacked image (build/root after tools/again.sh),
 against small servers of this test: cookies and who gets them, redirects, ranges, WebSockets, and what must stay out of reach."""
-import base64, hashlib, http.server, os, socket, struct, subprocess, sys, threading
+import base64, hashlib, http.server, os, socket, struct, subprocess, sys, threading, time
 
 bad = 0
 def check(name, ok, more=''):
@@ -26,6 +26,8 @@ class H(http.server.BaseHTTPRequestHandler):
         elif p.startswith('/forge'):
             line = {'1': b'X-A: 1\r\n vesper-inside: forged', '2': b'\x0bvesper-inside: forged', '3': b'\xc2\xa0vesper-file: /etc/passwd', '4': b'vesper-inside : forged', '5': b'x: 1\rvesper-inside: forged', '6': b'VESPER-File: /etc/passwd'}[p[-1]]
             self.wfile.write(b'HTTP/1.1 200 OK\r\nContent-Length: 1\r\n' + line + b'\r\nX-End: 1\r\n\r\nx')
+        elif p == '/flood': self.wfile.write(b'HTTP/1.1 200 OK\r\nContent-Length: 1\r\n' + b''.join(b'Set-Cookie: f%d=1; Path=/\r\n' % i for i in range(4000)) + b'\r\nx')
+        elif p == '/far-away': say(b'', 302, ('Location', '/' + 'x' * 70000))
         elif p == '/film.mp4':
             d = bytes(range(256)) * 4000; r = self.headers.get('range')
             if r: a, b = r[6:].split('-'); b = int(b or len(d) - 1); say(d[int(a):b + 1], 206, ('Content-Type', 'video/mp4'), ('Content-Range', f'bytes {a}-{b}/{len(d)}'))
@@ -33,6 +35,7 @@ class H(http.server.BaseHTTPRequestHandler):
         elif p == '/ws':
             k = base64.b64encode(hashlib.sha1((self.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
             self.wfile.write(f'HTTP/1.1 101 x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {k}\r\n\r\n'.encode())
+            if self.headers.get('x-deaf'): time.sleep(8); self.close_connection = True; return
             self.frame(9, b'ping'); self.frame(1, b'he', False); self.frame(0, 'llö'.encode()); parts = b''
             while True:
                 a, b = self.rfile.read(2); n = b & 127
@@ -56,7 +59,7 @@ except (OSError, AttributeError) as e: far = False; print('names behind a relay 
 
 srv = http.server.ThreadingHTTPServer(('0.0.0.0', 0), H); port = srv.server_address[1]; threading.Thread(target=srv.serve_forever, daemon=True).start()
 root = sys.argv[1]; mine, his = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET); out, his2 = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-hosts = os.path.join(root, 'etc/hosts'); old = open(hosts).read(); open(hosts, 'a').write('\n127.0.0.1 www.site.test api.site.test evil.test sly.test\n')
+hosts = os.path.join(root, 'etc/hosts'); old = open(hosts).read(); open(hosts, 'a').write('\n127.0.0.1 www.site.test api.site.test evil.test sly.test flood.test\n')
 jar = os.path.join(root, 'root/.config/vesper/cookies.txt')
 def start():
     os.dup2(his.fileno(), 3); os.dup2(his2.fileno(), 4); os.chroot(root); os.chdir('/')
@@ -88,6 +91,10 @@ try:
     r = web(at('www.site.test', '/sly')); check('what only Vesper says cannot come from a site', '/etc/passwd' not in r[1] and 'vesper-inside: 0' not in r[1].lower() and 'vesper-inside: 1' in r[1], r)
     for i in '123456':
         import re; r = web(at('www.site.test', '/forge' + i)); l = [re.match(rb'([\w-]+):\s*(.*?)\s*$', x, re.S) for x in r[1].encode().split(b'\n')[1:]]; own = [x.groups() for x in l if x and x[1].lower().startswith(b'vesper-')]; check(f'nor by a trick ({i})', r[0] == 0 or own == [(b'vesper-inside', b'1')], r)
+    take(send('cookie', ';' * 7800 + 'a=1', at('www.site.test', '/'))); take(send('cookie', ('a=' + 'b;' * 3900)[:7800], at('www.site.test', '/'))); check('a cookie of thousands of pieces', 'wide=3' in c('api.site.test'), c('api.site.test'))
+    t = time.time(); r = web(at('flood.test', '/flood'), 'mp ' + at('evil.test', '/'), 'POST', kind='b', body=b'a'); k = c('flood.test').count('f'); check('an answer with 4000 cookies does not stop everything', r[2] == b'x' and k == 50 and time.time() - t < 5, (k, time.time() - t)); check('and they are in the file', open(jar).read().count('flood.test') == 50)
+    take(send('cookie', 'deep=1; path=/a/b', at('www.site.test', '/a/b/c'))); cp = lambda p: 'deep=1' in take(send('cookies', at('www.site.test', p)))[0][1].decode(); check('the path of a cookie', [cp(x) for x in ('/a/b', '/a/b/c', '/a/bc', '/a')] == [True, True, False, False])
+    r = web(at('www.site.test', '/far-away')); check('an address that is too long', r[3] == 'x' and 'too long' in r[4], r[3:])
     jars = lambda *h: {x: c(x) for x in h}
     for l in ('x1=domain=.site.test; domain=.evil.test', 'x2=1; Domain = evil.test', 'x3=1;domain=.site.test;domain=.evil.test', 'x4=1\tdomain=.evil.test', 'x5=1; domain=.evil.test; domain=.www.site.test', 'x6=1; path=/; DOMAIN=co.uk'): take(send('cookie', l, at('www.site.test', '/')))
     x = jars('evil.test', 'www.bank.co.uk'); check('a cookie cannot be slipped to another site', not any(x.values()), x)
@@ -100,8 +107,9 @@ try:
     for h in ('www.site.test', 'localhost', '127.0.0.1', '[::ffff:7f00:1]', '[::1]', '[64:ff9b::7f00:1]', '[2002:7f00:1::]', '0.0.0.0', 'x.localhost', 'localhost.'): r = web(at(h, '/secret'), 'o'); check(f'a page from outside does not get to {h}', r[0] == 0 and r[3] == 'x' and len(seen) == k, r)
     web(at('sly.test', '/x')); k = len(seen); r = web(at('sly.test', '/secret'), 'o'); check('nor over a connection that is open', r[3] == 'x' and len(seen) == k, r)
     if far:
-        open(hosts, 'w').write(old + '\n127.0.0.1 www.site.test api.site.test\n198.18.77.1 far.example router.lan Box.Local nas x.home.arpa\n'); r = web(at('far.example', '/x'), 'o'); check('a name behind a relay', r[0] == 200 and 'inside' not in r[1], r); k = len(seen)
-        for h in ('router.lan', 'Box.Local', 'nas', 'x.home.arpa'): r = web(at(h, '/secret'), 'o'); check(f'none of a private network: {h}', r[3] == 'x' and 'own network' in r[4] and len(seen) == k, r)
+        open(hosts, 'w').write(old + '\n127.0.0.1 www.site.test api.site.test\n198.18.77.1 far.example router.lan Box.Local nas x.home.arpa 10.9.8.7. 10.9.8.7\n'); r = web(at('far.example', '/x'), 'o'); check('a name behind a relay', r[0] == 200 and 'inside' not in r[1], r); k = len(seen)
+        for h in ('router.lan', 'Box.Local', 'nas', 'x.home.arpa', '10.9.8.7.', '198.18.77.1', '0xc6.18.77.1', '3323088129'): r = web(at(h, '/secret'), 'o'); check(f'none of a private network: {h}', r[3] == 'x' and 'own network' in r[4] and len(seen) == k, r)
+        mail = http.server.ThreadingHTTPServer(('0.0.0.0', 6667), H); threading.Thread(target=mail.serve_forever, daemon=True).start(); r = web('http://far.example:6667/', 'o', 'POST', kind='b', body=b'HELO'); check('nor what is no web site', r[3] == 'x' and 'port' in r[4] and len(seen) == k, r)
         r = web(at('far.example', '/to-lan'), 'o'); check('nor by a redirect', r[3] == 'x' and seen[-1][1] == '/to-lan', r); r = web(at('router.lan', '/x')); check('but when the person goes there', r[0] == 200, r)
     i = send('websock', at('www.site.test', '/ws').replace('http', 'ws'), 'Origin: http://www.site.test', '1'); l = take(i, lambda l: len(l) > 2)
     check('a WebSocket opens with the cookies', l[0][1].startswith(b'101') and seen[-1][2]['origin'] == 'http://www.site.test' and 'h=2' in seen[-1][2]['cookie'], l); msg = b''.join(x[1][1:] for x in l[1:]); kinds = ''.join(chr(x[1][0]) for x in l[1:]); check('a message in pieces', msg == 'hellö'.encode() and kinds in ('Tt', 'TTt'), l)
@@ -111,6 +119,7 @@ try:
         l = take(i, lambda l: len(l) > k and l[-1][1][:1] in b'tb')[k:]; return b''.join(x[1][1:] for x in l), chr(l[-1][1][0])
     check('an answer', echo('t', b'hey') == (b'3:hey', 't'), parts[i]); big = os.urandom(180000); r = echo('b', big); check('a large one', r == (b'180000:' + big, 'b'), (len(r[0]), r[1])); r = echo('b', b''); check('an empty one', r == (b'0:', 'b'), r)
     send('websend', i, 'c', data=struct.pack('>H', 1000) + b'bye'); l = take(i); check('the end', any(x[1] == b'c\x03\xe8bye' for x in l) and l[-1][0] == 'e', l[-3:])
+    i = send('websock', at('www.site.test', '/ws').replace('http', 'ws'), 'X-Deaf: 1', '1'); take(i, lambda l: len(l) > 0); t = time.time(); [send('websend', i, 'b', data=bytes(50000)) for _ in range(400)]; r = web(at('www.site.test', '/x')); check('a server that takes nothing holds up nobody else', r[0] == 200 and time.time() - t < 3, time.time() - t); take(send('webstop', i))
     r = take(send('websock', f'ws://localhost:{port}/ws', '', 'o')); check('no WebSocket into the machine from outside', r[-1][0] == 'x', r)
 finally:
     p.kill(); open(hosts, 'w').write(old)
