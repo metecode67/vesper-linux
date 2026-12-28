@@ -5,6 +5,7 @@
 #include <linux/regset.h>
 #include <linux/sched/task_stack.h>
 #include <linux/uaccess.h>
+#include <asm/ia32.h>
 #include <asm/user.h>
 #include <asm/prctl.h>
 #include "../emu/x86cpu.h"
@@ -119,7 +120,10 @@ static const struct user_regset regsets[] = {
 static const struct user_regset_view view = {
 	.name = "x86_64", .e_machine = EM_X86_64, .regsets = regsets, .n = ARRAY_SIZE(regsets),
 };
-const struct user_regset_view *task_user_regset_view(struct task_struct *task) { return &view; }
+const struct user_regset_view *task_user_regset_view(struct task_struct *task)
+{
+	return task_pt_regs(task)->cs == __USER32_CS ? &ia32_regset_view : &view;
+}
 
 void user_enable_single_step(struct task_struct *t) { set_tsk_thread_flag(t, TIF_SINGLESTEP); }
 void user_disable_single_step(struct task_struct *t) { clear_tsk_thread_flag(t, TIF_SINGLESTEP); }
