@@ -1,12 +1,13 @@
 // ------------------------------------------------------------- folders of this computer
 // A folder that the person picks appears in the machine as /mnt/NAME.  The worker does the work (folder.js), here are the buttons.
 // Only what is picked can be reached, for reading unless they say otherwise.  The browser remembers the folders, but after each
-// start nothing is connected before a click.
+// start nothing is connected before a click.  A page that was opened from a file does not remember them, because browsers let all such
+// pages read what one of them keeps.
 const shares = new Map();       // name -> { name, handle, write, on, files }, those that were connected before as well
 const mountOf = s => '/mnt/' + s.name, connected = () => [...shares.values()].filter(s => s.on);
 let shareStore = null, shareRefused = false, unsavedFiles = 0, askedFile = 0; const askedFiles = new Map();
-const shareDb = () => shareStore ||= new Promise((ok, no) => { const r = indexedDB.open('vesper-folders', 1); r.onupgradeneeded = () => r.result.createObjectStore('folders', { keyPath: 'name' }); r.onerror = () => no(r.error); r.onsuccess = () => ok(r.result); });
-async function remembered(f) { try { const db = await shareDb(); return await new Promise((ok, no) => { const r = f(db.transaction('folders', 'readwrite').objectStore('folders')); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }); } catch { return null; } }       // without it, folders are only picked again
+const shareDb = () => shareStore ||= new Promise((ok, no) => { const r = indexedDB.open('vesper-folders', 1); r.onupgradeneeded = () => r.result.createObjectStore('folders', { keyPath: 'name' }); r.onerror = () => no(r.error); r.onsuccess = () => { r.result.onversionchange = () => { r.result.close(); shareStore = null; }; ok(r.result); }; });       // closed when “Wipe all storage” deletes it
+async function remembered(f) { if (location.protocol === 'file:') return null; try { const db = await shareDb(); return await new Promise((ok, no) => { const r = f(db.transaction('folders', 'readwrite').objectStore('folders')); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }); } catch { return null; } }       // without it, folders are only picked again
 remembered(s => s.getAll()).then(l => { for (const s of l || []) if (!shares.has(s.name)) shares.set(s.name, { ...s, on: false }); sharesChanged(); });
 
 const shareMark = el('button', { class: 'pb', id: 't-share', hidden: true, 'aria-label': 'Folders of this computer', onclick: e => shareBox(e), html: icon('link') });
