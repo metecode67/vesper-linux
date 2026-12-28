@@ -186,6 +186,8 @@ static void keep_cookie(const char *line, const char *url, const char *page)
 	strcpy(copy, line);
 	while ((piece = strsep(&l, ";"))) {	/* the domain is looked at here, and libcurl gets no other */
 		piece += strspn(piece, " ");
+		if (!*piece && !first)		/* ";;;" would grow on its way into out[] */
+			continue;
 		if (!first && !strncasecmp(piece, "domain", 6) && strchr("= ", piece[6])) {
 			piece += 6 + strspn(piece + 6, " ");
 			if (*piece != '=')
@@ -196,6 +198,8 @@ static void keep_cookie(const char *line, const char *url, const char *page)
 		}
 		n += snprintf(out + n, sizeof(out) - n, "%s%s", first ? "" : "; ", piece);
 		first = false;
+		if (n >= sizeof(out) - 300)
+			return;
 	}
 	if (!strcasecmp(domain, host))
 		*domain = 0;
