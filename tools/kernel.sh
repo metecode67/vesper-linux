@@ -4,6 +4,8 @@
 set -eu
 cd "$(dirname "$0")/.."; R=$PWD; B=$R/build
 exec 9> $B/kernel.lock; flock 9		# one build at a time
+# a tree that was unpacked before generic.patch got longer: the files that are new in there
+[ $B/linux/.generic -nt kernel/generic.patch ] || { patch -N -F0 -s -r- -d $B/linux -p1 < kernel/generic.patch > /dev/null || :; touch $B/linux/.generic; }
 [ $B/linux/.config -nt kernel/arch/wasm/configs/vesper_defconfig ] || tools/kmake -s vesper_defconfig
 [ "${1:-}" != emu ] || rm -f kernel/arch/wasm/emu/*.o
 tools/kmake -j"$(nproc)" EMU_DEFS="${EMU_DEFS:-}" wasmobjs > $B/k.log 2>&1 || { grep -E "error|Error" $B/k.log | head -20; exit 1; }

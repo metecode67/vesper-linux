@@ -21,7 +21,7 @@ const recorder = () => {
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sound-')), page = process.argv[2] || 'vesper.html', url = /^https?:/.test(page) ? page : 'file://' + path.resolve(page), SHOT = process.env.SHOT;
   const t0 = Date.now(), errors = [], round = x => JSON.stringify(x, (k, v) => typeof v === 'number' ? +v.toFixed(3) : v); let bad = 0, p, b, rate; const check = (what, ok, more = '') => { console.log(ok ? 'ok    ' : 'FAILED', ((Date.now() - t0) / 1000).toFixed(1).padStart(5), what, typeof more === 'string' ? more.slice(0, 400) : round(more)); if (!ok) bad++; return ok; };
-  setTimeout(async () => { console.log('TIME LIMIT'); if (SHOT) await p.screenshot({ path: SHOT + '-limit.jpg' }).catch(() => {}); process.exit(3); }, (+process.env.T || 200) * 1000);
+  setTimeout(async () => { console.log('TIME LIMIT'); if (SHOT) await p.screenshot({ path: SHOT + '-limit.jpg' }).catch(() => {}); process.exit(3); }, (+process.env.T || 330) * 1000);
   const js = (f, a) => p.evaluate(f, a), until = async (f, a, ms = 40000) => { try { await p.waitForFunction(f, a, { timeout: ms, polling: 50 }); return true; } catch { return false; } }, wait = ms => new Promise(r => setTimeout(r, ms));
   const sh = c => js(async c => { const r = await vesper.fs.call('exec', '/tmp', c); return new TextDecoder().decode(r.data).trim(); }, c), ready = () => until(() => document.body.dataset.ready, null, 90000);
   const mark = () => js(() => tap.n), since = async a => {
@@ -60,6 +60,11 @@ echo ${MP3} | base64 -d > a.mp3`);
   }
   {       // put to sleep and woken, the program is still playing
     await js(() => { vesper.sleep(); }); check('asleep', await until(() => /is asleep/.test(document.querySelector('#cover').textContent), null, 90000)); await b.close(); await open(); check('awake', await ready()); const alive = await sh('pgrep aplay'); await click(); const l = await loud(440); check('after waking, the program is heard again', alive && l > .4, [alive, l]); await end();
+  }
+  {       // a program that speaks only PulseAudio, from Nixpkgs
+    const t0 = Date.now(), log = await sh('vpkg install pulseaudio 2>&1 | tail -4; du -sh /nix/store | cut -f1'), before = await sh('pidof soundd'); console.log('      ', ((Date.now() - t0) / 1000).toFixed(), 's:', log.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '').slice(-300));
+    const run = '. /etc/profile; paplay a.wav 2>&1', first = await heard(run), { x, text } = await heard(run), t = tone(x, 440, rate); check('paplay of PulseAudio', !before && Math.abs(t.hz - 440) < 1 && !t.jumps && Math.abs(t.len - 3) < .02 && !text, [before, first.text, text, tone(first.x, 440, rate), t]);
+    const { x: y } = await heard('. /etc/profile; (paplay a.wav & sleep .4; aplay -q b.wav; wait) 2>&1'), l = [440, 660].map(hz => strength(y.subarray(rate, 2.5 * rate), hz, rate)); check('at the same time as aplay', l[0] > .4 && l[1] > .4, l);
   }
   {
     const a = await mark(); await js(() => { vesper.launch('doom', 'DOOM'); }); let e = 0, n = 0; for (; n < 60 && e < .002; n++) { await wait(500); const x = await since(Math.max(a, await mark() - rate)); e = Math.sqrt(x.reduce((s, v) => s + v * v, 0) / x.length); } check('DOOM', e > .002, { loud: e, after: n / 2 }); if (SHOT) await p.screenshot({ path: SHOT + '-doom.jpg' }); await sh('pkill doom');

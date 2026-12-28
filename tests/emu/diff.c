@@ -83,6 +83,8 @@ static void handler(int sig, siginfo_t *si, void *uc)
 	struct _libc_fpstate *fp = u->uc_mcontext.fpregs;
 	int k;
 
+	/* popf may have switched alignment checks on, and memcpy() here does not always stay aligned */
+	asm volatile("sub $128, %%rsp; pushfq; andq $~0x40000, (%%rsp); popfq; add $128, %%rsp" ::: "cc", "memory");
 	if (!phase) {
 		if (g[REG_RIP] != (greg_t)enter_insn) {
 			signal(sig, SIG_DFL);

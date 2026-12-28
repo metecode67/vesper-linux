@@ -63,7 +63,7 @@ function openPicture(path, view) {
 
 // ------------------------------------------------------------- documents: PDF, web pages
 async function openDocument(path) {
-  const pdf = extOf(path) === 'pdf', name = el('span', {}, 'Loading…'), stage = el('div', { class: 'vstage' }), box = el('div', { class: 'viewer', tabIndex: -1, autofocus: true }, el('div', { class: 'ftools' }, name, el('i', { class: 'gap' }), pdf ? tool('Show it in a tab of the browser', 'newtab', () => { if (u) visit(u); }) : tool('Change it in the text editor', 'pen', () => openEditor(path)), tool('Read it again', 'reload', () => show()), tool('Save to your computer', 'download', () => download([path]))), stage);
+  const pdf = extOf(path) === 'pdf', name = el('span', {}, 'Loading…'), stage = el('div', { class: 'vstage' }), box = el('div', { class: 'viewer', tabIndex: -1, autofocus: true }, el('div', { class: 'ftools' }, name, el('i', { class: 'gap' }), pdf ? tool('Show it in a tab of the browser', 'window', () => { if (u) visit(u); }) : tool('Change it in the text editor', 'pen', () => openEditor(path)), tool('Read it again', 'reload', () => show()), tool('Save to your computer', 'download', () => download([path]))), stage);
   let u = null; const w = new Win({ title: baseOf(path), icon: pdf ? tile('page', 'rose') : tile('globe', 'sea'), w: 780, h: 600, min: [280, 180], content: box, ondestroy: () => { if (u) URL.revokeObjectURL(u); } });
   const show = async () => {
     try {
@@ -95,7 +95,7 @@ async function readTags(blob) {
   } catch {} return r;
 }
 const CODECS = { avc1: 'H.264', hvc1: 'H.265', hev1: 'H.265', mp4v: 'MPEG-4', 'V_MPEGH/ISO/HEVC': 'H.265', 'V_MPEG4/ISO/AVC': 'H.264', XVID: 'Xvid', DIVX: 'DivX', DX50: 'DivX', WMV3: 'Windows Media', mp4a: 'AAC', alac: 'Apple Lossless', 'ac-3': 'Dolby Digital', 'ec-3': 'Dolby Digital Plus', A_AC3: 'Dolby Digital', A_DTS: 'DTS' };
-async function madeWith(blob) { const s = new TextDecoder('latin1').decode(await new Blob([blob.slice(0, 1 << 18), blob.slice(-(1 << 20))]).arrayBuffer()), l = new Set(); for (const [k, n] of Object.entries(CODECS)) if (s.includes(k)) l.add(n); return [...l]; }
+async function madeWith(path) { const l = new Set(); let s = ''; try { const [st] = await fs.stat(path); for (const [a, n] of [[0, 1 << 18], [Math.max(0, st.size - (1 << 20)), 1 << 20]]) s += new TextDecoder('latin1').decode((await fs.call('read', path, a, n)).data); } catch {} for (const [k, n] of Object.entries(CODECS)) if (s.includes(k)) l.add(n); return [...l]; }
 const loud = () => typeof loudness === 'function' ? loudness() : (cfg.volume / 100) ** 2;
 
 let player = null;
@@ -117,19 +117,23 @@ class Player {
   stop() { if (this.m) { this.m.pause(); this.m.removeAttribute('src'); this.m.load(); this.m.remove(); this.m = null; } for (const u of this.urls.splice(0)) URL.revokeObjectURL(u); }
   url(b) { const u = URL.createObjectURL(b); this.urls.push(u); return u; }
   say(title, text, ...more) { this.art.replaceChildren(el('div', { class: 'vsay' }, el('b', {}, title), text ? el('p', {}, text) : null, more)); this.art.hidden = false; }
-  empty() { this.say('Nothing to play yet', 'Open a piece of music or a film here, or with a double-click in Files.', el('div', { class: 'btns' }, el('button', { class: 'btn main', onclick: () => this.pick() }, 'Open…'))); }
+  empty() { this.say('Nothing to play yet', 'Open a piece of music or a film here, or from Files.', el('div', { class: 'btns' }, el('button', { class: 'btn main', onclick: () => this.pick() }, 'Open…'))); }
   async pick() { const p = await pickPath({ title: 'Open', parent: this.win }); if (p) openPlayer([p]); }
   get path() { return this.list[this.at]; }
 
   async play(i) {
-    this.remember(); this.stop(); this.at = i; const me = ++this.asked, path = this.path, name = baseOf(path), film = byExt[extOf(path)] === 'video', here = () => me === this.asked && !this.win.gone; this.win.setTitle(name); this.film = film; this.box.classList.toggle('music', !film); this.drawList(); this.seek.value = 0; this.time.textContent = '0:00'; this.cc.hidden = true; this.blob = null;
+    this.remember(); this.stop(); this.at = i; const me = ++this.asked, path = this.path, name = baseOf(path), film = byExt[extOf(path)] === 'video', here = () => me === this.asked && !this.win.gone; this.win.setTitle(name); this.film = film; this.box.classList.toggle('music', !film); this.drawList(); this.seek.value = 0; this.time.textContent = '0:00'; this.cc.hidden = true;
     if (film) this.say('Loading…'); else this.cover({}, name);
     try {
-      const m = this.m = el('video', { playsInline: true, preload: 'auto', hidden: !film }), on = (k, f) => m.addEventListener(k, () => { if (here()) f(); }); this.stage.append(m); this.sound(); m.playbackRate = m.defaultPlaybackRate = this.rate || 1;
-      on('timeupdate', () => this.tick()); on('durationchange', () => this.tick()); on('play', () => this.tick()); on('pause', () => { this.tick(); this.stir(); }); on('ended', () => this.ended()); on('error', () => this.failed()); on('waiting', () => this.box.classList.add('busy')); on('playing', () => this.box.classList.remove('busy'));
-      on('loadedmetadata', () => { if (film) { this.art.hidden = !!m.videoWidth; if (!m.videoWidth) this.failed(true); } const t = this.places()[path]; if (t && m.duration > 600 && t[0] < m.duration - 60) { m.currentTime = t[0]; toast([`Goes on at ${clock(t[0])}. `, el('button', { class: 'btn', onclick: e => { m.currentTime = 0; e.target.closest('.toast').remove(); } }, 'From the start')]); } });
-      this.blob = await fileBlob(path, { gone: () => !here(), progress: (n, all) => { if (here() && all > 8e6 && n < all) { if (film) this.say(`Loading, ${Math.round(n / all * 100)}%`, `${mb(all)}`); this.time.textContent = `${Math.round(n / all * 100)}%`; } } }); if (!here()) return;
-      m.src = this.url(this.blob); m.play().catch(e => { if (here() && e.name === 'NotAllowedError') this.tick(); }); if (film) this.subtitles(path, here); else readTags(this.blob).then(t => { if (here()) this.cover(t, name); });
+      let trying = false; const m = this.m = el('video', { playsInline: true, preload: 'auto', hidden: !film }), on = (k, f) => m.addEventListener(k, () => { if (here()) f(); }); this.stage.append(m); this.sound(); m.playbackRate = m.defaultPlaybackRate = this.rate || 1;
+      on('timeupdate', () => this.tick()); on('durationchange', () => this.tick()); on('play', () => this.tick()); on('pause', () => { this.tick(); this.stir(); }); on('ended', () => this.ended()); on('error', () => { if (!trying) this.failed(); }); on('waiting', () => this.box.classList.add('busy')); on('playing', () => this.box.classList.remove('busy'));
+      const begun = () => { if (film) { this.art.hidden = !!m.videoWidth; if (!m.videoWidth) this.failed(true); } const t = this.places()[path]; if (t && m.duration > 600 && t[0] < m.duration - 60) { m.currentTime = t[0]; toast([`Goes on at ${clock(t[0])}. `, el('button', { class: 'btn', onclick: e => { m.currentTime = 0; e.target.closest('.toast').remove(); } }, 'From the start')]); } };
+      on('loadedmetadata', () => { if (!trying) begun(); });
+      // a long film comes in pieces while it plays, so it starts at once and does not fill the memory
+      const [st] = film && typeof feedMedia === 'function' && !(typeof hostFile === 'function' && await hostFile(path)) ? await fs.stat(path) : [], go = () => m.play().catch(e => { if (here() && e.name === 'NotAllowedError') this.tick(); }); if (!here()) return;
+      if (st && st.size > PIECE) { trying = true; try { await feedMedia(m, { size: st.size, read: async (a, b) => { if (!here()) throw new Error('Stopped'); return (await fs.call('read', path, a, b - a)).data; } }); if (here()) { trying = false; begun(); go(); this.subtitles(path, here); } return; } catch { if (!here()) return; trying = false; m.removeAttribute('src'); } }
+      const blob = await fileBlob(path, { gone: () => !here(), progress: (n, all) => { if (here() && all > 8e6 && n < all) { if (film) this.say(`Loading, ${Math.round(n / all * 100)}%`, `${mb(all)}`); this.time.textContent = `${Math.round(n / all * 100)}%`; } } }); if (!here()) return;
+      m.src = this.url(blob); go(); if (film) this.subtitles(path, here); else readTags(blob).then(t => { if (here()) this.cover(t, name); });
     } catch (e) { if (here()) this.say('This file could not be read', e.message); }
   }
   cover(t, name) {
@@ -137,7 +141,7 @@ class Player {
     if (navigator.mediaSession && typeof MediaMetadata === 'function') try { navigator.mediaSession.metadata = new MediaMetadata({ title, artist: t.artist || '', album: t.album || '', artwork: u ? [{ src: u }] : [] }); } catch {}
   }
   async failed(half) {                 // half: the sound plays, but there are no pictures
-    const blob = this.blob, me = this.asked, l = blob ? await madeWith(blob) : []; if (me !== this.asked || this.win.gone) return; this.box.classList.remove('busy');
+    const me = this.asked, l = await madeWith(this.path); if (me !== this.asked || this.win.gone) return; this.box.classList.remove('busy');
     this.say(half ? 'The browser plays only the sound of this film' : 'The browser cannot play this file', `${l.length ? `It is made with ${l.join(' and ')}. ` : ''}A player from Software knows more kinds, but its work is done by the emulated processor: music is fine, films are slow.`, el('div', { class: 'btns' }, waysOut(this.path, ['Players in Software', 'mpv'])));
   }
   ended() { if (this.loop === 'one') { this.m.currentTime = 0; this.m.play(); } else if (this.at + 1 < this.list.length && (!this.film || this.loop) || this.loop) this.step(1); else this.tick(); }
@@ -163,7 +167,7 @@ class Player {
     try { const cues = readSubs(decodeText(await fs.read(path, 1 << 24)).text, extOf(path)); if (!here() || !this.m) return null; let label = tag; if (/^[a-z]{2,3}(-\w+)?$/i.test(tag)) try { label = new Intl.DisplayNames(undefined, { type: 'language' }).of(tag); } catch {} const t = this.m.addTextTrack('subtitles', label || baseOf(path), /^[a-z]{2}\b/i.test(tag) ? tag.slice(0, 2).toLowerCase() : ''); t.mode = 'hidden'; for (const [a, b, s] of cues) if (b > a) t.addCue(new VTTCue(a, b, s)); t.mode = 'disabled'; return t; } catch (e) { toast(e.message, true); return null; }
   }
   choose(t) { cfg.subs = !!t; saveCfg(); for (const x of this.m.textTracks) x.mode = x === t ? 'showing' : 'disabled'; }
-  subMenu() { const l = this.m ? [...this.m.textTracks] : []; return [{ label: 'No subtitles', check: l.every(t => t.mode !== 'showing'), run: () => this.choose(null) }, ...l.map(t => ({ label: t.label, check: t.mode === 'showing', run: () => this.choose(t) })), '-', { label: 'From a file…', icon: 'folder', off: !this.m, run: async () => { const p = await pickPath({ title: 'Subtitles', parent: this.win, path: dirOf(this.path) + '/' }), t = p && await this.addSubs(p, ''); if (t) this.choose(t); } }]; }
+  subMenu() { const l = this.m ? [...this.m.textTracks] : []; return [{ label: 'No subtitles', check: l.every(t => t.mode !== 'showing'), run: () => this.choose(null) }, ...l.map(t => ({ label: t.label, check: t.mode === 'showing', run: () => this.choose(t) })), '-', { label: 'From a file…', icon: 'folder', off: !this.m, run: async () => { const p = await pickPath({ title: 'Subtitles', parent: this.win, dir: dirOf(this.path) }), t = p && await this.addSubs(p, ''); if (t) this.choose(t); } }]; }
   menu() {
     const m = this.m, set = (k, v) => () => { this[k] = v; };
     return [{ label: 'Open…', icon: 'folder', key: 'O', run: () => this.pick() }, '-', { label: 'Speed', sub: () => [.5, .75, 1, 1.25, 1.5, 2].map(r => ({ label: r === 1 ? 'Normal' : r + ' ×', check: (this.rate || 1) === r, run: () => { this.rate = r; if (this.m) this.m.playbackRate = r; } })) }, { label: 'Again', sub: () => [['', 'Once'], ['all', 'All of the list, again and again'], ['one', 'This one, again and again']].map(([k, n]) => ({ label: n, check: (this.loop || '') === k, run: set('loop', k) })) }, { label: 'In any order', check: !!this.mix, run: set('mix', !this.mix) },
