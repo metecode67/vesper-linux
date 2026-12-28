@@ -50,6 +50,9 @@ SYSCALL_DEFINE2(arch_prctl, int, option, unsigned long, arg2)
 		return put_user(current->thread.gs_base, (unsigned long __user *)arg2);
 	case ARCH_GET_CPUID:
 		return 1;
+	case ARCH_SET_V3:
+		current->thread.v3 = !!arg2;
+		return 0;
 	}
 	return -EINVAL;
 }

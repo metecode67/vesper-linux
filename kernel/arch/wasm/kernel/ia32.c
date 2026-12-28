@@ -31,6 +31,7 @@
 #include <asm/ldt.h>
 #include <asm/prctl.h>
 #include <asm/syscall.h>
+#include <asm/ucontext.h>
 #include <asm/user32.h>
 #include "../emu/x86cpu.h"
 
@@ -335,28 +336,32 @@ int ia32_setup_frame(struct ksignal *ksig, struct pt_regs *regs, sigset_t *set)
 	bool rt = ksig->ka.sa.sa_flags & SA_SIGINFO, onstack = on_sig_stack(regs->sp), entering = false;
 	unsigned long sp = regs->sp, fp, back;
 	compat_sigset_t set32 = { { set->sig[0], set->sig[0] >> 32 } };
-	struct { struct user_i387_ia32_struct f; u16 status, magic; struct user32_fxsr_struct fx; } s;
+	struct { struct user_i387_ia32_struct f; u16 status, magic; struct user32_fxsr_struct fx; u8 more[X86_FRAME_MAX - 512]; } s;
 	struct sigcontext_32 sc = { 0 };
+	u32 size;
+
+	x86_fpu_sync(current);
+	size = x86_frame_size();
 
 	if ((ksig->ka.sa.sa_flags & SA_ONSTACK) && sas_ss_flags(sp) == 0) {
 		sp = current->sas_ss_sp + current->sas_ss_size;
 		entering = true;
 	}
-	fp = round_down(sp - 512, 64) - offsetof(typeof(s), fx);
+	fp = round_down(sp - size, 64) - offsetof(typeof(s), fx);
+	size += offsetof(typeof(s), fx);
 	sp = fp - (rt ? sizeof(struct rt_sigframe_ia32) : sizeof(struct sigframe_ia32));
 	sp = ((sp + 4) & -16) - 4;
 	if ((onstack || entering) && !__on_sig_stack(sp))
 		return -EFAULT;
-	if (!access_ok((void __user *)sp, fp + sizeof(s) - sp))
+	if (!access_ok((void __user *)sp, fp + size - sp))
 		return -EFAULT;
 
-	x86_fpu_sync(current);
 	x86_fpu_forget(current);
-	memset(&s, 0, sizeof(s));
-	x86_fxsave((struct x86_fpu *)&t->fpu, &s.fx);
+	memset(&s, 0, size);
+	x86_frame_save(&s.fx, size - offsetof(typeof(s), fx));
 	fx_to_fsave(&s.f, &s.fx, regs->cs, t->sel[SEG_DS]);
 	s.status = s.fx.swd;
-	if (copy_to_user((void __user *)fp, &s, sizeof(s)))
+	if (copy_to_user((void __user *)fp, &s, size))
 		return -EFAULT;
 
 	if (ksig->ka.sa.sa_flags & SA_RESTORER)
@@ -379,7 +384,7 @@ int ia32_setup_frame(struct ksignal *ksig, struct pt_regs *regs, sigset_t *set)
 		if (put_user((u32)back, &f->pretcode) || put_user(ksig->sig, &f->sig) ||
 		    put_user(ptr_to_compat(&f->info), &f->pinfo) || put_user(ptr_to_compat(&f->uc), &f->puc) ||
 		    copy_siginfo_to_user32(&f->info, &ksig->info) ||
-		    put_user(0, &f->uc.uc_flags) || put_user(0, &f->uc.uc_link) ||
+		    put_user(size < sizeof(s) ? 0 : UC_FP_XSTATE, &f->uc.uc_flags) || put_user(0, &f->uc.uc_link) ||
 		    __compat_save_altstack(&f->uc.uc_stack, regs->sp) ||
 		    copy_to_user(&f->uc.uc_mcontext, &sc, sizeof(sc)) ||
 		    copy_to_user(&f->uc.uc_sigmask, &set32, sizeof(set32)) ||
@@ -447,9 +452,12 @@ static bool restore_context(struct pt_regs *regs, struct sigcontext_32 __user *u
 				return false;
 			memcpy(now.xmm_space, s.fx.xmm_space, sizeof(now.xmm_space));
 			now.mxcsr = s.fx.mxcsr;
+		} else {
+			memset(&s.fx, 0, sizeof(s.fx));
 		}
 		fsave_to_fx(&now, &s.f);
 		x86_fxrstor((struct x86_fpu *)&t->fpu, &now);
+		x86_frame_upper(&s.fx, fp + offsetof(typeof(s), fx));
 	} else {
 		x86_fpu_reset(current);
 	}

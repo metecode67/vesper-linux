@@ -114,7 +114,7 @@ static void x_(u64 v) { char b[17]; int k = 16; b[16] = 0; do b[--k] = "01234567
 static void flush(void) { js_log(out, on); on = 0; }
 
 struct ev {
-	u64 rip, r[16], q[32];
+	u64 rip, r[16], q[32], y[32];
 	u32 exc, fl, mxcsr, fpu;
 	u64 cr2, st;
 	struct fp80 f[8];
@@ -124,7 +124,7 @@ static struct ev ev[2][MAXEV];
 static u8 mem_after[2][DSIZE], cnt_after[4096];
 static u32 nev[2];
 static bool gave_up;
-static u32 opseen[1280];
+static u32 opseen[0x800];
 
 static u8 sysc[2] = { 0x0f, 0x05 };
 static u64 good(u32 k) { return DATA + 512 + k * 416 + (k & 3) * 8; }
@@ -187,6 +187,7 @@ static void run(int w, u32 jit)
 		}
 		memcpy(v->r, x86.r, sizeof(v->r));
 		memcpy(v->q, x86.fpu.xmm, sizeof(v->q));
+		memcpy(v->y, x86.fpu.ymmh, sizeof(v->y));
 		n++;
 		if (v->rip < CODE || v->rip >= CODE + NCODE * 4096 || x86_is32(x86.rip) != m32)
 			break;
@@ -237,12 +238,14 @@ static void gen_prog(u32 what)
 			u8 c[32];
 			struct x86_insn i;
 			int l;
-			u32 g = what == 1 ? 0 : what == 2 ? 1 : what == 3 ? (rn(3) ? 2 : 0) : rn(8) < 5 ? 0 : rn(12) ? 1 : 2;
+			u32 g = what == 1 ? 0 : what == 2 ? 1 : what == 3 ? (rn(3) ? 2 : 0) : what == 4 ? (rn(8) ? 3 : rn(2)) : rn(8) < 5 ? 0 : rn(12) ? rn(4) ? 1 : 3 : 2;
 
 			if (g == 0)
 				gen_int(c);
 			else if (g == 1)
 				gen_sse(c);
+			else if (g == 3)
+				gen_avx(c);
 			else
 				gen_x87(c);
 			l = x86_decode(c, 15, &i, m32);
@@ -250,7 +253,7 @@ static void gen_prog(u32 what)
 				continue;
 			if (i.op >= 0xa4 && i.op <= 0xaf && i.op != 0xa8 && i.op != 0xa9 && i.pfx & 6 && rn(4))
 				continue;
-			if (!i.mod3 && i.op < 0x400 && rn(8)) {
+			if (!i.mod3 && (i.op < 0x400 || i.op >= V1(0)) && rn(8)) {
 				/* mostly sane addresses: base + small displacement */
 				if (i.pfx & P_A32 || i.base == BASE_NONE || i.base == BASE_RIP || i.index >= 0) {
 					if (rn(6))
@@ -415,6 +418,10 @@ static bool compare(u32 t, u32 start)
 				if (!same_x(a->q + 2 * k, b->q + 2 * k)) {
 					s_("xmm"); x_(k); s_(" = "); x_(b->q[2 * k + 1]); s_(":"); x_(b->q[2 * k]); s_(", interp "); x_(a->q[2 * k + 1]); s_(":"); x_(a->q[2 * k]);
 				}
+			for (k = 0; k < 16 && !on; k++)
+				if (!same_x(a->y + 2 * k, b->y + 2 * k)) {
+					s_("upper ymm"); x_(k); s_(" = "); x_(b->y[2 * k + 1]); s_(":"); x_(b->y[2 * k]); s_(", interp "); x_(a->y[2 * k + 1]); s_(":"); x_(a->y[2 * k]);
+				}
 		}
 		if (on) {
 			u64 from = n ? ev[0][n - 1].rip : CODE + start;
@@ -499,7 +506,7 @@ void x86_check_fn(u32 fn, u32 entry)
 		if (x86.rip == post.rip && !memcmp_(x86.r, post.r, 128) && (post.exc || x86_get_arith_flags(&x86) == x86_get_arith_flags(&post)) &&
 		    !memcmp_(data, dpost, DSIZE) && !memcmp_(cnt, cpost, 4096)) {
 			for (k = 0; k < 16; k++)
-				if (!same_x(x86.fpu.xmm[k].q, post.fpu.xmm[k].q))
+				if (!same_x(x86.fpu.xmm[k].q, post.fpu.xmm[k].q) || !same_x(x86.fpu.ymmh[k], post.fpu.ymmh[k]))
 					break;
 			if (k == 16 && same_x87(&x86.fpu, &post.fpu))
 				goto same;
@@ -530,6 +537,10 @@ void x86_check_fn(u32 fn, u32 entry)
 			for (j = 0; j < 16; j++)
 				if (!same_x(x86.fpu.xmm[j].q, post.fpu.xmm[j].q)) {
 					s_(" x"); x_(j); s_(" "); x_(x86.fpu.xmm[j].q[1]); s_(":"); x_(x86.fpu.xmm[j].q[0]); s_(" not "); x_(post.fpu.xmm[j].q[1]); s_(":"); x_(post.fpu.xmm[j].q[0]);
+				}
+			for (j = 0; j < 16; j++)
+				if (!same_x(x86.fpu.ymmh[j], post.fpu.ymmh[j])) {
+					s_(" y"); x_(j); s_(" "); x_(x86.fpu.ymmh[j][1]); s_(":"); x_(x86.fpu.ymmh[j][0]); s_(" not "); x_(post.fpu.ymmh[j][1]); s_(":"); x_(post.fpu.ymmh[j][0]);
 				}
 			if (!same_x87(&x86.fpu, &post.fpu))
 				s_(" x87");
@@ -567,8 +578,8 @@ u32 EXPORT(test)(u32 seed, u32 count, u32 what, u32 only)
 	u32 t, k, bad = 0, quit = 0, events = 0;
 	static bool inited;
 
-	m32 = what & 4;			/* the same four kinds once more */
-	what &= 3;
+	m32 = what >= 5;		/* the same five kinds once more */
+	what %= 5;
 	sysc[0] = m32 ? 0xcd : 0x0f;	/* int 0x80, syscall */
 	sysc[1] = m32 ? 0x80 : 0x05;
 	seg_ok = true;
@@ -603,6 +614,9 @@ u32 EXPORT(test)(u32 seed, u32 count, u32 what, u32 only)
 		x86_fpu_init_state(&st0.f);
 		for (k = 0; k < 16; k++)
 			rvec(st0.f.xmm[k].b);
+		if (what == 4 ? rn(3) : !rn(4))
+			for (k = 0, st0.f.upper = 1; k < 16; k++)
+				rvec((u8 *)st0.f.ymmh[k]);
 		if (!rn(8))
 			st0.f.mxcsr = 0x1f80 | rn(4) << 13 | rn(2) << 15 | rn(2) << 6;
 		else if (!rn(6))		/* flush to zero */

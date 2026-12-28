@@ -950,7 +950,7 @@ static int sse_0f3a(struct x86_cpu *c, const struct x86_insn *i, u32 op, u32 pp)
 static int grp15(struct x86_cpu *c, const struct x86_insn *i, u32 pp)
 {
 	u32 n = i->modrm >> 3 & 7;
-	u8 buf[512] __attribute__((aligned(8)));
+	u8 buf[X86_XSAVE_SIZE] __attribute__((aligned(8)));
 	u64 ea;
 	u32 v;
 
@@ -995,6 +995,27 @@ static int grp15(struct x86_cpu *c, const struct x86_insn *i, u32 pp)
 	case 3:
 		st32(c, ea, F->mxcsr);
 		return c->exc != 0;
+	case 4: case 5:		/* xsave, xrstor */
+		if (pp)
+			UD();
+		if (ea & 63) {
+			c->exc = EXIT_GP;
+			return 1;
+		}
+		v = c->r[RAX] & X86_XFEATURES;
+		if (!x86_rd_buf(c, ea, buf, sizeof(buf)))
+			return 1;
+		if (n == 4) {
+			x86_xsave(F, buf, v);
+			return x86_wr_buf(c, ea, buf, sizeof(buf)) ? 0 : 1;
+		}
+		/* features that are not there, the compact form, bits of mxcsr that do not exist */
+		if (*(u64 *)(buf + 512) & ~X86_XFEATURES || *(u64 *)(buf + 520) || *(u64 *)(buf + 528) || (v & 6 && *(u32 *)(buf + 24) & ~0xffffU)) {
+			c->exc = EXIT_GP;
+			return 1;
+		}
+		x86_xrstor(F, buf, v);
+		return 0;
 	case 7:			/* clflush: only checks the address */
 		ld8(c, ea);
 		return c->exc != 0;
@@ -1557,12 +1578,12 @@ static int sse_0f(struct x86_cpu *c, const struct x86_insn *i, u32 op, u32 pp)
 			SRC(16);
 			r = *d;
 		}
+		for (k = 0; k < (pp ? 16 : 8); k++)	/* all or nothing */
+			if (s.b[k] & 0x80 && !x86_probe_w(c, ea + k, 1))
+				return 1;
 		for (k = 0; k < (pp ? 16 : 8); k++)
-			if (s.b[k] & 0x80) {
+			if (s.b[k] & 0x80)
 				st8(c, ea + k, r.b[k]);
-				if (c->exc)
-					return 1;
-			}
 		if (pp == 0)
 			mmx_enter(c);
 		return 0;
