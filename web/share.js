@@ -1,14 +1,14 @@
 // ------------------------------------------------------------- folders of this computer
 // A folder that the person picks appears in the machine as /mnt/NAME.  The worker does the work (folder.js), here are the buttons.
-// Only what is picked can be reached, for reading unless they say otherwise.  The browser remembers the folders, but after each
-// start nothing is connected before a click.  A page that was opened from a file does not remember them, because browsers let all such
-// pages read what one of them keeps.
-const shares = new Map();       // name -> { name, handle, write, on, files }, those that were connected before as well
+// Only what is picked can be reached, for reading unless they say otherwise.  After each start nothing is connected.
+// Only the names are remembered, not what the browser hands out for a folder: Chromium 153 ends, with all its windows, when a page in a private
+// window takes that out of IndexedDB, and a page cannot know whether it is in one.  So the browser's dialog comes once more, and opens where it was.
+// A page that was opened from a file does not remember them, because browsers let all such pages read what one of them keeps.
+const shares = new Map();       // name -> { name, handle, write, on, files }, those that were connected before as well, without a handle
 const mountOf = s => '/mnt/' + s.name, connected = () => [...shares.values()].filter(s => s.on);
-let shareStore = null, shareRefused = false, unsavedFiles = 0, askedFile = 0; const askedFiles = new Map();
-const shareDb = () => shareStore ||= new Promise((ok, no) => { const r = indexedDB.open('vesper-folders', 1); r.onupgradeneeded = () => r.result.createObjectStore('folders', { keyPath: 'name' }); r.onerror = () => no(r.error); r.onsuccess = () => { r.result.onversionchange = () => { r.result.close(); shareStore = null; }; ok(r.result); }; });       // closed when “Wipe all storage” deletes it
-async function remembered(f) { if (location.protocol === 'file:') return null; try { const db = await shareDb(); return await new Promise((ok, no) => { const r = f(db.transaction('folders', 'readwrite').objectStore('folders')); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }); } catch { return null; } }       // without it, folders are only picked again
-remembered(s => s.getAll()).then(l => { for (const s of l || []) if (!shares.has(s.name)) shares.set(s.name, { ...s, on: false }); sharesChanged(); });
+let shareRefused = false, unsavedFiles = 0, askedFile = 0; const askedFiles = new Map(), sharesKept = location.protocol !== 'file:';
+const keepShares = () => { if (sharesKept) try { localStorage.setItem('vesper-folders', JSON.stringify([...shares.values()].filter(s => !s.files).map(s => ({ name: s.name, write: s.write })))); } catch {} };
+if (sharesKept) try { for (const { name, write } of JSON.parse(localStorage.getItem('vesper-folders') || '[]')) shares.set(name, { name, write: !!write, on: false }); } catch {}
 
 const shareMark = el('button', { class: 'pb', id: 't-share', hidden: true, 'aria-label': 'Folders of this computer', onclick: e => shareBox(e), html: icon('link') });
 $('#tray').prepend(shareMark);
@@ -17,7 +17,8 @@ function sharesChanged() {
   if (settingsWin && settingsWin.at === 'folders') settingsWin.page('folders'); dispatchEvent(new Event('vesper-shares'));
 }
 // a name for /mnt that no other has
-function shareName(n) { n = [...n].map(c => c < ' ' || '/\\\x7f'.includes(c) ? '-' : c).join('').replace(/^[.\s-]+|[.\s:]+$/g, '').slice(0, 80) || 'Folder'; for (let i = 1; ; i++) { const x = i > 1 ? `${n} ${i}` : n; if (!shares.has(x)) return x; } }
+const shareBase = n => [...n].map(c => c < ' ' || '/\\\x7f'.includes(c) ? '-' : c).join('').replace(/^[.\s-]+|[.\s:]+$/g, '').slice(0, 80) || 'Folder';
+function shareName(n) { n = shareBase(n); for (let i = 1; ; i++) { const x = i > 1 ? `${n} ${i}` : n; if (!shares.has(x)) return x; } }
 async function sameShare(handle) { for (const s of shares.values()) if (s.handle && await s.handle.isSameEntry(handle).catch(() => false)) return s; return null; }
 const quietly = c => fs.sh(c).catch(() => {});
 // A machine that was saved with folders goes on without them: what waits for them gets an error
@@ -28,33 +29,34 @@ async function connectShare(s) {
   shareRefused = false; post({ t: 'folder', op: 'add', name: s.name, write: s.write, ...(s.files ? { files: s.files, paths: s.files.map(f => f.webkitRelativePath) } : { handle: s.handle }) });
   await quietly(`while mountpoint -q ${at}; do umount -l ${at} || break; done`);
   try { await fs.sh(`mkdir -p ${at} && mount -t hostfolder -o nosuid,nodev,${s.write ? 'rw' : 'ro'} ${sh(s.name)} ${at}`); } catch (e) { post({ t: 'folder', op: 'drop', name: s.name }); await quietly(`rmdir ${at}`); throw new Error(shareRefused ? 'This browser does not hand folders to the machine.' : `“${s.name}” could not be connected: ${e.message}`); }
-  s.on = true; shares.set(s.name, s); sharesChanged(); if (s.handle) remembered(d => d.put({ name: s.name, handle: s.handle, write: s.write })); return s;
+  s.on = true; shares.set(s.name, s); sharesChanged(); keepShares(); return s;
 }
 async function disconnectShare(s, sure) {
   if (s.on && !sure) { const l = await askWorker({ op: 'unsaved', name: s.name }).catch(() => null); if ((!l || l.length) && !await ask({ title: `Disconnect “${s.name}”`, icon: tile('link', 'rose'), text: [l ? `Programs still have files in it open that they have written to: ${l.slice(0, 4).join(', ')}${l.length > 4 ? '…' : ''}.` : 'Something is still being written to it, or the machine is too busy to say.', 'What they have not finished is lost. The files on your computer stay as they were before.'], buttons: ['Cancel', 'Disconnect'], danger: true })) return false; }
   s.on = false; post({ t: 'folder', op: 'drop', name: s.name }); if (guestReady) await quietly(`umount ${sh(mountOf(s))} 2>/dev/null || umount -l ${sh(mountOf(s))}; rmdir ${sh(mountOf(s))}`);
-  if (!s.handle) shares.delete(s.name); sharesChanged(); return true;
+  if (s.files) shares.delete(s.name); sharesChanged(); return true;
 }
-async function forgetShare(s) { if (await disconnectShare(s)) { shares.delete(s.name); await remembered(d => d.delete(s.name)); sharesChanged(); } }
+async function forgetShare(s) { if (await disconnectShare(s)) { shares.delete(s.name); keepShares(); sharesChanged(); } }
 // one that was connected before: the browser may ask whether it is still all right
-const reconnectShare = s => shareTry(async () => { if (s.handle.requestPermission && await s.handle.requestPermission({ mode: s.write ? 'readwrite' : 'read' }) !== 'granted') throw new Error(`The browser does not allow “${s.name}” any more. Connect the folder again to choose it anew.`); await connectShare(s); openFiles(mountOf(s)); });
+const askFolder = () => showDirectoryPicker({ id: 'vesper', mode: 'read' });
+const reconnectShare = s => shareTry(async () => { if (!s.handle) return offerShare(await askFolder(), s); if (s.handle.requestPermission && await s.handle.requestPermission({ mode: s.write ? 'readwrite' : 'read' }) !== 'granted') throw new Error(`The browser does not allow “${s.name}” any more. Connect the folder again to choose it anew.`); await connectShare(s); openFiles(mountOf(s)); });
 const shareWritable = (s, on) => shareTry(async () => {
   if (on && s.handle.requestPermission && await s.handle.requestPermission({ mode: 'readwrite' }) !== 'granted') { sharesChanged(); throw new Error('The browser did not allow it, so the folder stays read-only.'); }
   if (s.on) { if (!on) { const l = await askWorker({ op: 'unsaved', name: s.name }); if (l.length) { sharesChanged(); throw new Error(`Programs are still writing to it: ${l[0]}`); } } if (on) post({ t: 'folder', op: 'write', name: s.name, on }); try { await fs.sh(`mount -o remount,${on ? 'rw' : 'ro'} ${sh(mountOf(s))}`); } catch (e) { sharesChanged(); throw e; } if (!on) post({ t: 'folder', op: 'write', name: s.name, on }); }
-  s.write = on; remembered(d => d.put({ name: s.name, handle: s.handle, write: on })); sharesChanged();
+  s.write = on; keepShares(); sharesChanged();
 });
 async function shareTry(f) { try { return await f(); } catch (e) { if (e.name !== 'AbortError') toast(e.message, true); return null; } }
 
 // The browser's own dialog to pick a folder, then ours
 const canPick = typeof showDirectoryPicker === 'function', canList = 'webkitdirectory' in HTMLInputElement.prototype;
 const pickShare = () => shareTry(async () => {
-  if (!guestReady) throw new Error('Vesper is still starting.'); if (canPick) return offerShare(await showDirectoryPicker({ id: 'vesper', mode: 'read' }));
+  if (!guestReady) throw new Error('Vesper is still starting.'); if (canPick) return offerShare(await askFolder());
   if (!canList) throw new Error('This browser cannot open folders.');
   const files = await new Promise(ok => { const i = el('input', { type: 'file', webkitdirectory: true, multiple: true, onchange: () => ok([...i.files]), oncancel: () => ok(null) }); i.click(); }); if (!files) return null; if (!files.length) throw new Error('There is nothing in this folder.');
   const s = await connectShare({ name: shareName(files[0].webkitRelativePath.split('/')[0]), files, write: false }); openFiles(mountOf(s)); return s;
 });
-async function offerShare(handle) {
-  const old = await sameShare(handle); if (old && old.on) { openFiles(mountOf(old)); return old; } const name = old ? old.name : shareName(handle.name || 'Folder');
+async function offerShare(handle, was) {
+  const n = shareBase(handle.name || 'Folder'), old = await sameShare(handle) || [...shares.values()].find(s => !s.on && !s.handle && !s.files && (s.name === n || s === was && s.name.replace(/ \d+$/, '') === n)); if (old && old.on) { openFiles(mountOf(old)); return old; } const name = old ? old.name : shareName(n);
   const r = await ask({ title: `Connect “${name}”`, icon: tile('link', 'sea'), text: `The programs in Vesper will see this folder of your computer, and everything in it, as /mnt/${name}. You can disconnect it at any time in the panel.`, fields: [{ name: 'w', type: 'checkbox', label: 'They may also change, add and delete files in it', value: old && old.write }], buttons: ['Cancel', 'Connect'] });
   if (!r) return null; let write = r.values.w; if (write && handle.requestPermission && await handle.requestPermission({ mode: 'readwrite' }) !== 'granted') { write = false; toast('The browser did not allow changes, so the folder is read-only.'); }
   const s = await connectShare({ name, handle, write }); openFiles(mountOf(s)); return s;
@@ -74,7 +76,7 @@ const shareRow = s => {
 const shareBox = e => panelBox(e, el('div', { class: 'shares' }, connected().map(shareRow)), el('div', { class: 'btns end' }, el('button', { class: 'btn', onclick: () => { closeMenus(); openSettings('folders'); } }, 'All folders…')));
 function sharePage() {
   const l = [...shares.values()], add = shareDrop(el('button', { class: 'btn main', onclick: pickShare }, 'Connect a folder…'));
-  return [el('p', { class: 'note' }, 'A folder of your computer can appear in Vesper as /mnt/NAME, for all programs. They reach only the folders that you choose here, and nothing is connected again after a start before you click on it.'), el('div', { class: 'btns' }, add), l.length ? el('div', { class: 'shares' }, l.map(shareRow)) : null,
+  return [el('p', { class: 'note' }, 'A folder of your computer can appear in Vesper as /mnt/NAME, for all programs. They reach only the folders that you choose here. After a start nothing is connected until you choose the folder again.'), el('div', { class: 'btns' }, add), l.length ? el('div', { class: 'shares' }, l.map(shareRow)) : null,
     el('p', { class: 'note' }, canPick ? 'What a program writes reaches your computer when it closes the file. Links, permissions and owners cannot be stored in such a folder.' : canList ? 'This browser lets a page only read folders, as they are at the moment when you choose them. Chrome and Edge can also write, and see what changes.' : 'This browser cannot open folders. Chrome and Edge can.')];
 }
 const sharePlaces = () => [...[...shares.values()].map(s => ({ path: mountOf(s), icon: 'link', name: s.name, off: !s.on, run: s.on ? null : () => reconnectShare(s), menu: s.on ? ['-', { label: 'Disconnect', run: () => disconnectShare(s) }, { label: 'Settings…', run: () => openSettings('folders') }] : [{ label: 'Connect', run: () => reconnectShare(s) }, { label: 'Forget', run: () => forgetShare(s) }] })),
@@ -88,7 +90,7 @@ let shareNews = new Set(), shareTimer = 0;
 function shareSays(d) {
   const s = shares.get(d.name);
   if (d.id) { const f = askedFiles.get(d.id); askedFiles.delete(d.id); if (f) d.err ? f[1](new Error(d.err)) : f[0](d.r); }
-  else if (d.what === 'start') { for (const x of [...shares.values()]) { x.on = false; if (!x.handle) shares.delete(x.name); } unsavedFiles = 0; sharesChanged(); if (waking) { const t = setInterval(() => { if (guestReady) { clearInterval(t); quietly(CUT); } }, 300); } }
+  else if (d.what === 'start') { for (const x of [...shares.values()]) { x.on = false; if (x.files) shares.delete(x.name); } unsavedFiles = 0; sharesChanged(); if (waking) { const t = setInterval(() => { if (guestReady) { clearInterval(t); quietly(CUT); } }, 300); } }
   else if (d.what === 'unsaved') unsavedFiles = d.more;
   else if (d.what === 'failed') toast(`${d.more.path} could not be written to your computer: ${d.more.why}`, true);
   else if (d.what === 'refused') shareRefused = true;

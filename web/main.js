@@ -92,7 +92,7 @@ const wipeAll = () => cover('Wipe all storage?', `Everything that Vesper stored 
     const names = indexedDB.databases ? (await indexedDB.databases()).map(d => d.name).filter(n => /^vesper(-|$)/.test(n)) : [diskName, diskName + '-state', 'vesper-system'];
     await Promise.all(names.map(n => new Promise((ok, no) => { const r = indexedDB.deleteDatabase(n); r.onsuccess = ok; r.onerror = () => no(r.error); r.onblocked = () => setTimeout(() => done || cover('Close the other tab', 'Vesper is open in another tab. Its storage is wiped as soon as that tab is closed.', []), 1500); })));
     done = true;
-    try { localStorage.removeItem('vesper'); } catch {}
+    try { for (const k of Object.keys(localStorage)) if (/^vesper(-|$)/.test(k)) localStorage.removeItem(k); } catch {}
     location.reload();
   } catch (e) { cover('Not everything could be wiped', String(e && e.message || e), [['Start again', () => location.reload(), true]]); }
 }, true]]);
