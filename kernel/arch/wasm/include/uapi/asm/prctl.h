@@ -10,6 +10,9 @@
 #define ARCH_GET_CPUID			0x1011
 #define ARCH_SET_CPUID			0x1012
 
+/* Vesper only: 1: CPUID tells this program and what it starts of AVX, AVX2, FMA and BMI; 0: no longer */
+#define ARCH_SET_V3			0x5601
+
 #define ARCH_GET_XCOMP_SUPP		0x1021
 #define ARCH_GET_XCOMP_PERM		0x1022
 #define ARCH_REQ_XCOMP_PERM		0x1023

@@ -17,6 +17,17 @@
 #define P_A16	64	/* 16-bit addressing, exists only there */
 #define M4(op) (0x400 | (op))	/* one byte opcodes that only 32-bit code has */
 
+/*
+ * Instructions with a VEX prefix, for the three maps of two and three byte
+ * opcodes.  vvvv and L are in fsub, W is in rex and lsz, pp in pfx.
+ */
+#define V1(op) (0x500 | (op))
+#define V2(op) (0x600 | (op))
+#define V3(op) (0x700 | (op))
+#define VEX_LEGACY 0x400		/* less than the opcode: the one without the prefix */
+#define VEX_V(i) ((i)->fsub & 15)
+#define VEX_L(i) ((i)->fsub >> 4)
+
 #define BASE_NONE (-1)
 #define BASE_RIP  (-2)
 #define BASE_RIPN (-3)	/* disp already counts the instruction's length (fast.h) */
@@ -36,7 +47,7 @@ struct x86_insn {
 	u16 aux;		/* interpreter: fast form; translator: live flags */
 	s32 disp;
 	u8 fb, fx;		/* base and index for fast_ea() */
-	u8 fsub;		/* operation, for some fast forms */
+	u8 fsub;		/* operation, for some fast forms; VEX: vvvv, and 16 for 256 bits */
 	u8 pad;			/* in blocks: offset from the start; translator: see predict() */
 	s64 imm;
 };
@@ -128,6 +139,13 @@ int x86_decode(const u8 *p, int avail, struct x86_insn *i, bool m32);
 int x86_exec(struct x86_cpu *c, const struct x86_insn *i);
 int x86_exec_sse(struct x86_cpu *c, const struct x86_insn *i);
 int x86_exec_x87(struct x86_cpu *c, const struct x86_insn *i);
+bool x86_vex_ok(const struct x86_insn *i);	/* is there such an instruction? */
+int x86_exec_vex(struct x86_cpu *c, const struct x86_insn *i);
+/* a * b + z, rounded once; neg: 1 negates the product, 2 what is added */
+u64 x86_fma64(struct x86_cpu *c, u64 a, u64 b, u64 z, u32 neg);
+u32 x86_fma32(struct x86_cpu *c, u32 a, u32 b, u32 z, u32 neg);
+u64 x86_pdep(u64 v, u64 mask);
+u64 x86_pext(u64 v, u64 mask);
 void x86_jit_fpu_mode(struct x86_cpu *c, u32 region);
 bool x86_insn_ends_block(const struct x86_insn *i);
 

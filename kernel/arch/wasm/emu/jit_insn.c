@@ -15,13 +15,48 @@ static void rset(u32 r)
 	J.written |= 1u << r;
 	lset(L_R0 + r);
 }
+static void yget(u32 r)
+{
+	J.yused |= 1u << r;
+	lget(L_Y0 + r);
+}
+static void yset(u32 r)
+{
+	J.yused |= 1u << r;
+	J.ywritten |= 1u << r;
+	J.yzero &= ~(1u << r);
+	lset(L_Y0 + r);
+}
 static void xget(u32 r)
 {
+	if (r > 15)			/* AVX borrows what is here for SSE */
+		r = J.vget[r - 16];
+	if (r >= L_X0) {
+		if (r - L_X0 < 16)
+			xget(r - L_X0);
+		else if (r - L_Y0 < 16)
+			yget(r - L_Y0);
+		else
+			lget(r);
+		return;
+	}
 	J.xused |= 1u << r;
 	lget(L_X0 + r);
 }
 static void xset(u32 r)
 {
+	if (r > 15) {
+		u32 l = J.vset[r - 16];
+
+		J.vget[r - 16] = l;	/* from now on it is that one */
+		if (l - L_X0 < 16)
+			xset(l - L_X0);
+		else if (l - L_Y0 < 16)
+			yset(l - L_Y0);
+		else
+			lset(l);
+		return;
+	}
 	J.xused |= 1u << r;
 	J.xwritten |= 1u << r;
 	lset(L_X0 + r);
@@ -30,6 +65,54 @@ static void xset(u32 r)
 	J.zd &= r;
 	J.zps &= r;
 	J.zpd &= r;
+}
+
+/* [address in x86] <-> a vector */
+static void vec_store(u32 at, u32 l)
+{
+	if (x86_simd) {
+		c32(0); lget(l); O(0xfd); ULEB(11); O(4); ULEB(X86 + at);
+	} else {
+		c32(0); half(0x20, l, 0); O(I64_STORE); O(3); ULEB(X86 + at);
+		c32(0); half(0x20, l, 1); O(I64_STORE); O(3); ULEB(X86 + at + 8);
+	}
+}
+static void vec_load(u32 at)
+{
+	if (x86_simd) {
+		c32(0); O(0xfd); ULEB(0); O(4); ULEB(X86 + at);
+	} else {
+		ldx64(at); ldx64(at + 8);
+	}
+}
+/* As long as L_YF is 0, all upper halves are zero, the locals and those in memory. */
+static void yspill(void)
+{
+	u32 k;
+
+	if (!J.yused)
+		return;
+	lget(L_YF);
+	IF();
+	for (k = 0; k < 16; k++)
+		if (J.ywritten >> k & 1)
+			vec_store(offsetof(struct x86_cpu, fpu.ymmh[k]), L_Y0 + k);
+	c32(0); c32(1); O(I32_STORE); O(2); ULEB(X86 + offsetof(struct x86_cpu, fpu.upper));
+	END();
+}
+static void yreload(void)
+{
+	u32 k;
+
+	if (!J.yused)
+		return;
+	ldx32(offsetof(struct x86_cpu, fpu.upper)); ltee(L_YF);
+	IF();
+	for (k = 0; k < 16; k++)
+		if (J.yused >> k & 1) {
+			vec_load(offsetof(struct x86_cpu, fpu.ymmh[k])); lset(L_Y0 + k);
+		}
+	END();
 }
 
 void j_spill(void)
@@ -51,6 +134,7 @@ void j_spill(void)
 				c32(0); half(0x20, L_X0 + k, 1); O(I64_STORE); O(3); ULEB(at + 8);
 			}
 		}
+	yspill();
 	c32(0); lget(L_CCD); O(I64_STORE); O(3); ULEB(X86 + offsetof(struct x86_cpu, cc_dst));
 	c32(0); lget(L_CCS); O(I64_STORE); O(3); ULEB(X86 + offsetof(struct x86_cpu, cc_src));
 	c32(0); lget(L_CCOP); O(I32_STORE); O(2); ULEB(X86 + offsetof(struct x86_cpu, cc_op));
@@ -76,6 +160,7 @@ void j_reload(void)
 			}
 			lset(L_X0 + k);
 		}
+	yreload();
 	ldx64(offsetof(struct x86_cpu, cc_dst)); lset(L_CCD);
 	ldx64(offsetof(struct x86_cpu, cc_src)); lset(L_CCS);
 	ldx32(offsetof(struct x86_cpu, cc_op)); lset(L_CCOP);
@@ -646,6 +731,7 @@ static void fallback(void)
 	END();
 	j_reload();
 	J.kind = K_UNKNOWN;
+	J.yzero = 0;
 }
 
 static void set_cc_when(u32 cond_local)	/* begins "if (cond)" around flag updates */
@@ -1601,10 +1687,10 @@ static void vfz(bool d, u32 v, bool result)	/* a vector */
 	SIMD(79); lset(v);
 }
 #define ZKNOWN(d, packed) (*((packed) ? (d) ? &J.zpd : &J.zps : (d) ? &J.zd : &J.zs))
-static bool fz_known(bool d, bool packed, u32 r) { return ZKNOWN(d, packed) >> r & 1; }
+static bool fz_known(bool d, bool packed, u32 r) { return r < 16 && ZKNOWN(d, packed) >> r & 1; }	/* 16 and up: see jit_avx.h */
 static void fz_done(bool d, bool packed, u32 r)	/* r has a result */
 {
-	if (!J.fz)
+	if (!J.fz || r > 15)
 		return;
 	ZKNOWN(d, packed) |= 1u << r;
 	if (packed)
@@ -2603,6 +2689,8 @@ static bool sse_0f3a(u32 op, u32 pp)
 	return false;
 }
 
+#include "jit_avx.h"
+
 /* ------------------------------------------------------------ dispatch */
 
 static void leave_indirect(void)	/* pops the new rip */
@@ -3110,6 +3198,19 @@ void j_insn(void)
 		}
 		break;
 	default:
+		if (op >= V1(0)) {
+			struct jctx before = J;
+			u32 hints = j_hints();
+
+			J.novec = false;
+			if (vex() && !J.novec) {
+				J.i = i;
+				return;
+			}
+			J = before;
+			j_hints_back(hints);
+			break;
+		}
 		if (op >= 0x100 && op < 0x400) {
 			u32 pp = i->pfx & P_F3 ? 2 : i->pfx & P_F2 ? 3 : i->pfx & P_66 ? 1 : 0;
 			u32 map = op >> 8, o = op & 0xff;
@@ -3129,9 +3230,9 @@ void j_insn(void)
 rare:
 	fallback();
 	/* the interpreter has moved rip on; after a jump we must follow it */
-	if (x86_insn_ends_block(i) || op == M1(0xae)) {
-		if (op == M1(0xae)) {	/* ldmxcsr, fxrstor: the FP mode may have changed */
-			if ((i->modrm >> 3 & 7) != 2 && (i->modrm >> 3 & 7) != 1)
+	if (x86_insn_ends_block(i) || op == M1(0xae) || op == V1(0xae)) {
+		if (op == M1(0xae) || op == V1(0xae)) {	/* ldmxcsr, fxrstor, xrstor: the FP mode may have changed */
+			if ((i->modrm >> 3 & 7) != 2 && (i->modrm >> 3 & 7) != 1 && (i->modrm >> 3 & 7) != 5)
 				return;
 			if (i->mod3)
 				return;
@@ -3285,3 +3386,9 @@ u64 JH(rep)(u64 di, u64 si, u64 cnt, u32 what)
 	x86.exc = 0;
 	return cnt;
 }
+u64 JH(fma64)(u64 a, u64 b, u64 z, u32 neg);
+u64 JH(fma64)(u64 a, u64 b, u64 z, u32 neg) { return x86_fma64(&x86, a, b, z, neg); }
+u32 JH(fma32)(u32 a, u32 b, u32 z, u32 neg);
+u32 JH(fma32)(u32 a, u32 b, u32 z, u32 neg) { return x86_fma32(&x86, a, b, z, neg); }
+u64 JH(bits)(u64 v, u64 mask, u32 what);
+u64 JH(bits)(u64 v, u64 mask, u32 what) { return what ? x86_pext(v, mask) : x86_pdep(v, mask); }

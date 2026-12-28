@@ -688,8 +688,18 @@ static const char brand[48] = "Vesper Virtual CPU (x86-64 on WebAssembly)";
 /* fpu de tsc msr cx8 sep pge cmov clfsh mmx fxsr sse sse2 */
 #define CPUID_1_EDX (1 | 1 << 2 | 1 << 4 | 1 << 5 | 1 << 8 | 1 << 11 | 1 << 13 | 1 << 15 | 1 << 19 | 1 << 23 | 1 << 24 | 1 << 25 | 1 << 26)
 
+/*
+ * AVX works for everyone, but a program is only told of it on demand.  What
+ * decides by CPUID has code for SSE as well; whether its code for AVX is any
+ * faster here depends: SHA-512 of OpenSSL is, three times, SHA-256 is not.
+ */
+#ifndef __KERNEL__
+bool x86_v3(void) { return true; }
+#endif
+
 static void cpuid(struct x86_cpu *c)
 {
+	bool v3 = x86_v3();
 	u32 leaf = c->r[RAX], sub = c->r[RCX], a = 0, b = 0, cx = 0, d = 0;
 
 	switch (leaf) {
@@ -702,6 +712,8 @@ static void cpuid(struct x86_cpu *c)
 		/* sse3 pclmul ssse3 cx16 sse4.1 sse4.2 movbe popcnt rdrand */
 		cx = 1 | 1 << 1 | 1 << 9 | 1 << 13 | 1 << 19 | 1 << 20 | 1 << 22 | 1 << 23 | 1u << 30 | 1u << 31;
 		d = CPUID_1_EDX;
+		if (v3)				/* fma xsave osxsave avx f16c */
+			cx |= 1 << 12 | 1 << 26 | 1 << 27 | 1 << 28 | 1 << 29;
 		break;
 	case 4:			/* cache geometry; libc sizes its copies by it */
 		switch (sub) {
@@ -713,7 +725,13 @@ static void cpuid(struct x86_cpu *c)
 		break;
 	case 7:
 		if (sub == 0)
-			b = 1 | 1 << 9 | 1 << 18, d = 1 << 4;	/* fsgsbase erms rdseed fsrm */
+			b = 1 | 1 << 9 | 1 << 18 | (v3 ? 1 << 3 | 1 << 5 | 1 << 8 : 0), d = 1 << 4;	/* fsgsbase erms rdseed (bmi1 avx2 bmi2) fsrm */
+		break;
+	case 0xd:		/* the XSAVE image */
+		if (v3 && sub == 0)
+			a = X86_XFEATURES, b = cx = X86_XSAVE_SIZE;
+		if (v3 && sub == 2)
+			a = 256, b = 576;
 		break;
 	case 0x80000000:
 		a = 0x80000008;
@@ -1345,8 +1363,15 @@ far:
 			c->r[RCX] = 0;
 			break;
 		}
+		if (i->modrm == 0xd0 && !(i->pfx & (P_66 | P_F3 | P_F2))) {	/* xgetbv */
+			if ((u32)c->r[RCX])
+				EXC(EXIT_GP);
+			c->r[RAX] = X86_XFEATURES;
+			c->r[RDX] = 0;
+			break;
+		}
 		if (i->modrm == 0xd0)
-			EXC(EXIT_UD);		/* xgetbv: no OSXSAVE */
+			EXC(EXIT_UD);
 		EXC(i->mod3 && i->modrm >= 0xc0 ? EXIT_UD : EXIT_GP);
 	case M1(0x05):
 		if (i->pfx & P_M32)
@@ -1790,6 +1815,11 @@ far:
 	default:
 		if (op >= 0x100 && op < 0x400) {
 			if (x86_exec_sse(c, i))
+				return 1;
+			break;
+		}
+		if (op >= V1(0)) {
+			if (x86_exec_vex(c, i))
 				return 1;
 			break;
 		}
@@ -2828,9 +2858,10 @@ void x86_show_cpuinfo(struct seq_file *m)
 		"physical id\t: 0\nsiblings\t: 1\ncore id\t\t: 0\ncpu cores\t: 1\nfpu\t\t: yes\n"
 		"fpu_exception\t: yes\ncpuid level\t: 13\nwp\t\t: yes\n"
 		"flags\t\t: fpu de tsc msr cx8 sep pge cmov clflush mmx fxsr sse sse2 syscall nx rdtscp lm "
-		"constant_tsc nopl pni pclmulqdq ssse3 cx16 sse4_1 sse4_2 movbe popcnt rdrand hypervisor lahf_lm abm erms rdseed fsrm fsgsbase\n"
+		"constant_tsc nopl pni pclmulqdq ssse3 cx16 sse4_1 sse4_2 movbe popcnt rdrand hypervisor lahf_lm abm erms rdseed fsrm fsgsbase%s\n"
 		"bugs\t\t:\nbogomips\t: 2000.00\nclflush size\t: 64\ncache_alignment\t: 64\n"
-		"address sizes\t: 40 bits physical, 48 bits virtual\npower management:\n\n", brand);
+		"address sizes\t: 40 bits physical, 48 bits virtual\npower management:\n\n", brand,
+		x86_v3() ? " fma xsave avx f16c bmi1 avx2 bmi2" : "");
 }
 #endif
 
