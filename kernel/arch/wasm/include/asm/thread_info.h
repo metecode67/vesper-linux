@@ -29,4 +29,8 @@ struct thread_info {
 #include <asm-generic/thread_info_tif.h>
 #define TIF_SINGLESTEP		16
 #define _TIF_SINGLESTEP		BIT(TIF_SINGLESTEP)
+#define TIF_ADDR32		17	/* a 32-bit program: addresses below 4 GiB */
+/* thread_info.status */
+#define TS_COMPAT		2	/* in a system call by int $0x80 */
+#define in_ia32_syscall()	(current_thread_info()->status & TS_COMPAT)
 #endif

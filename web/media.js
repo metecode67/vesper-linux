@@ -117,7 +117,7 @@ class Player {
   stop() { if (this.m) { this.m.pause(); this.m.removeAttribute('src'); this.m.load(); this.m.remove(); this.m = null; } for (const u of this.urls.splice(0)) URL.revokeObjectURL(u); }
   url(b) { const u = URL.createObjectURL(b); this.urls.push(u); return u; }
   say(title, text, ...more) { this.art.replaceChildren(el('div', { class: 'vsay' }, el('b', {}, title), text ? el('p', {}, text) : null, more)); this.art.hidden = false; }
-  empty() { this.say('Nothing to play yet', 'Open a piece of music or a film here, or with a double-click in Files.', el('div', { class: 'btns' }, el('button', { class: 'btn main', onclick: () => this.pick() }, 'Open…'))); }
+  empty() { this.say('Nothing to play yet', 'Open a piece of music or a film here, or from Files.', el('div', { class: 'btns' }, el('button', { class: 'btn main', onclick: () => this.pick() }, 'Open…'))); }
   async pick() { const p = await pickPath({ title: 'Open', parent: this.win }); if (p) openPlayer([p]); }
   get path() { return this.list[this.at]; }
 

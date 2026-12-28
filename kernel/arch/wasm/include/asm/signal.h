@@ -14,5 +14,6 @@ typedef struct { unsigned long sig[_NSIG_WORDS]; } sigset_t;
 #ifndef __ASSEMBLER__
 #define __ARCH_HAS_SA_RESTORER
 #include <uapi/asm/sigcontext.h>
+#define SA_IA32_ABI	0x02000000u	/* the handler is 32-bit code */
 #endif
 #endif

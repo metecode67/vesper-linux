@@ -295,12 +295,12 @@ class EditWin {
     const same = path === d.path;
     try {
       if (same && d.size >= 0) { const [st] = await fs.stat(path); if (st && (st.mtime !== d.mtime || st.size !== d.size) && hashOf(await fs.read(path, MOST)) !== d.hash && !await ask({ title: 'Changed by another program', text: `“${baseOf(path)}” is not as it was when you opened it. Write over what is in it now?`, buttons: ['Cancel', 'Write over it'], danger: true, parent: this.win })) return false; b = d.bytes(); }
-      let done; d.saving = new Promise(r => { done = r; }); d.saved = done; d.rest(); const mark = d.mark; await this.write(d, path, b); const [st] = await fs.stat(path); d.keep(mark); Object.assign(d, { path, mtime: st ? st.mtime : 0, size: b.length, hash: hashOf(b), lost: false, asked: 0 }); if (!same) { watchDoc(d, true); this.known(d); } this.undraft(d); this.say(d); ctl('S'); return true;
-    } catch (e) { toast(`${baseOf(path)} was not saved: ${e.message}`, true); return false; } finally { this.free(d); this.title(); this.stat(); if (this.doc === d) this.view.draw(); }
+      let done; d.saving = new Promise(r => { done = r; }); d.saved = done; d.rest(); const mark = d.mark; await this.write(d, path, b, same ? d.size >= 0 && !d.lost : (await fs.stat(path)).length); const [st] = await fs.stat(path); d.keep(mark); Object.assign(d, { path, mtime: st ? st.mtime : 0, size: b.length, hash: hashOf(b), lost: false, asked: 0 }); if (!same) { watchDoc(d, true); this.known(d); } this.undraft(d); this.say(d); ctl('S'); return true;
+    } catch (e) { toast(`${baseOf(path)} was not saved: ${e.message}`, true); this.draft(d); return false; } finally { this.free(d); this.title(); this.stat(); if (this.doc === d) this.view.draw(); }
   }
   free(d) { const f = d.saved; d.saving = d.saved = null; if (f) f(); }
-  // A large file is written next to the drafts first: if the page is closed in the middle of it, or the disk is full, the old one is still whole
-  async write(d, path, b) { if (b.length < 60000) return writeFile(path, b); const t = `${DRAFTS}/${d.id}.new`; try { await writeFile(t, b); await fs.sh(`cat ${sh(t)} > ${sh(path)}`); } finally { fs.call('delete', t).catch(() => {}); } }
+  // What replaces a file is written next to the drafts first: if the page is closed in the middle of it, or the disk is full, the old one is still whole
+  async write(d, path, b, over) { if (!over && b.length < 60000) return writeFile(path, b); const t = `${DRAFTS}/${d.id}.new`; try { await fs.call('mkdirs', DRAFTS); await writeFile(t, b); await fs.sh(`cat ${sh(t)} > ${sh(path)}`); } finally { fs.call('delete', t).catch(() => {}); } }
   async pick() { const p = await pickPath({ title: 'Open', parent: this.win, dir: this.doc.path && dirOf(this.doc.path) }); if (p) this.open(p); }
   say(d, text, ...acts) { d.said = text ? [text, acts] : null; if (this.doc === d) this.tell(); }
   tell() { const s = this.doc.said; this.note.hidden = !s; if (s) this.note.replaceChildren(el('span', {}, s[0]), ...s[1].map(([n, f]) => el('button', { class: 'btn', onclick: f }, n)), el('button', { class: 'fb', 'aria-label': 'Close', html: icon('x'), onclick: () => this.say(this.doc) })); }
@@ -311,7 +311,7 @@ class EditWin {
   draft(d) { d.waits ||= setTimeout(() => this.keepDraft(d), clamp(12 * (d.cost || 0), 1500, 30000)); }
   async keepDraft(d) {
     clearTimeout(d.waits); d.waits = 0; if (d.closed || !guestReady) return; if (!d.dirty) return this.undraft(d); const t = Date.now(), old = d.drafts, f = `${DRAFTS}/${d.id}-${t.toString(36)}.json`; d.storing = (d.storing || 0) + 1;
-    try { await (draftsDir ||= fs.call('mkdirs', DRAFTS).catch(() => { draftsDir = null; })); d.drafts = [...old, f]; await writeFile(f, JSON.stringify(this.draftOf(d))); d.drafts = [f]; if (old.length) fs.call('delete', ...old).catch(() => {}); ctl('S'); } catch { d.drafts = [...old, f]; }
+    try { await (draftsDir ||= fs.call('mkdirs', DRAFTS).catch(() => { draftsDir = null; })); d.drafts = [...old, f]; await writeFile(f, JSON.stringify(this.draftOf(d))); d.drafts = [f]; d.unkept = false; if (old.length) await fs.call('delete', ...old).catch(() => {}); ctl('S'); } catch { d.drafts = [...old, f]; d.unkept = true; }
     d.storing--; d.cost = Date.now() - t; if (d.closed || !d.dirty) this.undraft(d);
   }
   undraft(d) { clearTimeout(d.waits); d.waits = 0; if (d.drafts.length) { fs.call('delete', ...d.drafts.splice(0)).catch(() => {}); } }
@@ -393,13 +393,15 @@ const allDocs = () => [...editors].flatMap(e => e.docs.map(d => [e, d]));
 const saveDrafts = () => Promise.all(allDocs().filter(([, d]) => d.waits).map(([e, d]) => e.keepDraft(d)));
 const turnOff = op => Promise.race([saveDrafts(), wait(4000)]).then(() => ctl(op));
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveDrafts(); });
-addEventListener('beforeunload', e => { if (allDocs().some(([, d]) => d.dirty && (d.waits || d.storing || !guestReady || !keeping))) { saveDrafts(); e.preventDefault(); } });
+addEventListener('beforeunload', e => { if (allDocs().some(([, d]) => d.dirty && (d.waits || d.storing || d.unkept || !guestReady || !keeping))) { saveDrafts(); e.preventDefault(); } });
 // The machine is there (again).  Windows from before go on, and texts that the page was closed with are offered
 async function lostDrafts() {
   draftsDir = null; for (const [e, d] of allDocs()) { e.free(d); if (d.dirty) e.draft(d); e.check(d); }
-  const l = (await fs.list(DRAFTS).catch(() => ({ entries: [] }))).entries.filter(e => e.name.endsWith('.json')), open = new Set(allDocs().map(([, d]) => d.id)), ids = new Map(); if (!l.length) return;
-  for (const e of l) { const id = e.name.replace(/(-\w+)?\.json$/, ''), f = join(DRAFTS, e.name); if (open.has(id)) continue; let d = null; try { d = JSON.parse(dec.decode(await fs.read(f, 1 << 28))); } catch {} const x = ids.get(id) || { files: [] }; ids.set(id, x); x.files.push(f); if (d && typeof d.text === 'string' && !(x.d && x.d.when > d.when)) x.d = d; }
-  const found = [...ids.values()].filter(x => x.d).map(x => Object.assign(x.d, { files: x.files })), bad = [...ids.values()].filter(x => !x.d).flatMap(x => x.files); if (bad.length) fs.call('delete', ...bad).catch(() => {}); if (!found.length) return;
+  const l = (await fs.list(DRAFTS).catch(() => ({ entries: [] }))).entries.filter(e => e.name.endsWith('.json')), open = new Map(allDocs().map(([, d]) => [d.id, d])), ids = new Map(), bad = []; if (!l.length) return;
+  for (const e of l) { const id = e.name.replace(/(-\w+)?\.json$/, ''), f = join(DRAFTS, e.name); if (open.has(id)) { if (!open.get(id).drafts.includes(f)) bad.push(f); continue; } let d = null; try { d = JSON.parse(dec.decode(await fs.read(f, 1 << 28))); } catch {} const x = ids.get(id) || { files: [] }; ids.set(id, x); x.files.push(f); if (d && typeof d.text === 'string' && !(x.d && x.d.when > d.when)) x.d = d; }
+  const found = []; for (const { d, files } of ids.values()) {       // not what cannot be read, and not what has been saved after all
+    let b = null; if (d && d.path) try { b = await fs.read(d.path, MOST); } catch {} const x = b && encodeText(d.text.split('\n').join(d.eol), d.code); if (!d || x && x.length === b.length && hashOf(x) === hashOf(b)) bad.push(...files); else found.push(Object.assign(d, { files })); }
+  if (bad.length) fs.call('delete', ...bad).catch(() => {}); if (!found.length) return;
   const drop = () => fs.call('delete', ...found.flatMap(d => d.files)).catch(() => {}), name = d => `“${d.path ? baseOf(d.path) : (d.text.trim().split('\n')[0] || 'New document').slice(0, 30)}”`;
   const t = toast([el('b', {}, 'Text that was not saved'), el('p', {}, `The page was closed with changes to ${found.slice(0, 3).map(name).join(', ')}${found.length > 3 ? ` and ${found.length - 3} more` : ''}. They are still here.`), el('div', { class: 'btns' }, el('button', { class: 'btn main', onclick: () => { t.remove(); restoreEditor({ tabs: found.map(d => ({ path: d.path, draft: d })), at: 0 }); } }, 'Open'), el('button', { class: 'btn', onclick: () => { t.remove(); drop(); } }, 'Throw away'))]); t.classList.add('stay');
 }
