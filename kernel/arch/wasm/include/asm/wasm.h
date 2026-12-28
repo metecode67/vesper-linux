@@ -64,6 +64,14 @@ double WASM_IMPORT(host_unpack_packed)(s32 id);			/* bytes loaded so far */
 u32 WASM_IMPORT(host_unpack_sha256)(s32 id, u32 to);		/* 0: not known yet */
 void WASM_IMPORT(host_unpack_close)(s32 id);
 
+/* folders of the computer around (see drivers/folder.c); msg is described there.  WIRQ_FOLDER when a late answer is there */
+u32 WASM_IMPORT(host_folder_open)(u32 name, u32 len);	/* a number, 0: there is none of this name */
+void WASM_IMPORT(host_folder_close)(u32 id);
+s32 WASM_IMPORT(host_folder_ask)(u32 msg);		/* the length of the answer, or an error, or -65536: later */
+u32 WASM_IMPORT(host_folder_next)(u32 msg);		/* the folder with a late answer, and which one it is, in msg; 0: no more */
+s32 WASM_IMPORT(host_folder_take)(u32 msg);		/* that answer, as from ask; 0: nobody wants it any more */
+void WASM_IMPORT(host_folder_forget)(u32 id, u32 node, u32 count);
+
 /* graphics card (see drivers/gpu.c): virtio rings in guest memory; notify works a queue off, WIRQ_GPU follows */
 u32 WASM_IMPORT(host_simd)(void);		/* does WebAssembly have it on this processor? 2: and multiplies and adds at once */
 u32 WASM_IMPORT(host_gpu_capsets)(void);	/* 0: there is none */
@@ -104,6 +112,7 @@ enum wasm_irq {
 	WIRQ_DISK	= 7,
 	WIRQ_GPU	= 8,
 	WIRQ_UNPACK	= 9,
+	WIRQ_FOLDER	= 10,
 	WIRQ_NR		= 16,
 };
 

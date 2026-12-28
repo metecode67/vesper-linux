@@ -133,8 +133,48 @@ void *vmap(struct page **pages, unsigned int count, unsigned long flags, pgprot_
 	return count ? page_address(pages[0]) : NULL;
 }
 void vunmap(const void *addr) { }
-void *vm_map_ram(struct page **pages, unsigned int count, int node) { return vmap(pages, count, 0, PAGE_KERNEL); }
-void vm_unmap_ram(const void *mem, unsigned int count) { }
+/*
+ * This one is only for moments, to look at what is in the pages (FUSE does so with directories).  So when they are
+ * not adjacent, a copy will do.
+ */
+struct ram_copy {
+	struct ram_copy *next;
+	void *at;
+};
+static struct ram_copy *ram_copies;
+void *vm_map_ram(struct page **pages, unsigned int count, int node)
+{
+	void *p = vmap(pages, count, 0, PAGE_KERNEL);
+	struct ram_copy *c;
+	unsigned int i;
+
+	if (p || !count)
+		return p;
+	c = kmalloc(sizeof(*c), GFP_KERNEL);
+	p = c ? vm_alloc((unsigned long)count << PAGE_SHIFT, GFP_KERNEL) : NULL;
+	if (!p) {
+		kfree(c);
+		return NULL;
+	}
+	for (i = 0; i < count; i++)
+		memcpy(p + i * PAGE_SIZE, page_address(pages[i]), PAGE_SIZE);
+	c->at = p;
+	c->next = ram_copies;
+	ram_copies = c;
+	return p;
+}
+void vm_unmap_ram(const void *mem, unsigned int count)
+{
+	struct ram_copy **q, *c;
+
+	for (q = &ram_copies; (c = *q); q = &c->next)
+		if (c->at == mem) {
+			*q = c->next;
+			vfree(mem);
+			kfree(c);
+			return;
+		}
+}
 void vm_unmap_aliases(void) { }
 void *vmap_pfn(unsigned long *pfns, unsigned int count, pgprot_t prot) { return NULL; }
 struct vm_struct *find_vm_area(const void *addr) { return NULL; }
