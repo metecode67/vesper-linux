@@ -64,7 +64,7 @@ class TermWin {
   search() {
     if (!this.find) {
       const inp = el('input', { type: 'search', placeholder: 'Find', 'aria-label': 'Find in the output', spellcheck: false, oninput: () => f.look(true), onkeydown: e => { if (e.key === 'Enter') f.step(e.shiftKey ? 1 : -1); else if (e.key === 'Escape' || e.ctrlKey && e.shiftKey && e.code === 'KeyF') f.close(); else return; e.preventDefault(); e.stopPropagation(); } }), count = el('output'), b = (ic, n, run) => el('button', { class: 'fb', title: n, 'aria-label': n, html: icon(ic), onclick: run });
-      const f = this.find = { hits: [], i: -1, marks: [], timer: 0, count, bar: el('div', { class: 'termfind', role: 'search' }, inp, count, b('up', 'The one above (Enter)', () => f.step(-1)), b('goup', 'The one below (Shift+Enter)', () => f.step(1)), b('x', 'Close (Escape)', () => f.close())),
+      const f = this.find = { hits: [], i: -1, marks: [], timer: 0, count, bar: el('div', { class: 'termfind', role: 'search' }, inp, count, b('up', 'The one above (Enter)', () => f.step(-1)), b('down', 'The one below (Shift+Enter)', () => f.step(1)), b('x', 'Close (Escape)', () => f.close())),
         clean() { for (const m of f.marks) m.dispose(); f.marks = []; },
         // where it is.  fresh: another text was typed, so go to the last place that is not below what one sees
         look: fresh => {

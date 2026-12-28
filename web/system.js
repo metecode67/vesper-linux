@@ -31,7 +31,19 @@ const remote = REMOTE && (() => {
   } });
   r.lazy = !!(navigator.connection && navigator.connection.saveData);
   r.payload = k => r.file(at[k]); r.image = (i, patient) => r.piece(r.files[at.root + Math.floor(i / PER)].at + i % PER, patient);
-  r.wipe = () => { r.keeps = false; r.gone = true; for (const s of r.streams) s.stop.abort(); r.store && r.store.close(); memory.forget(); };
+  // Once Vesper has started and the system is stored, a start needs no connection any more but for the page.  It is kept for web/sw.js then: only the one that
+  // runs here, as the server sent it (a later one may be there by now, or half of one), and only where it is the page of its folder.
+  const sw = navigator.serviceWorker, home = new URL('./', location.href).href, code = document.currentScript, same = t => /<\/html>\s*$/.test(t) && [code.textContent, $('#p-worker').textContent, ` data-src="${META.src}"`].every(x => t.includes(x));
+  r.offline = async () => {
+    if (!sw || !self.caches || !/\/(index\.html)?$/.test(location.pathname)) return; await r.fill(); await r.keep(); if (!r.stored || r.stored < r.goal || r.gone) return;
+    const c = await caches.open('vesper-page'), old = await c.match(home);
+    if (!old || !same(await old.text())) { const a = await fetch(home, { cache: 'force-cache' }), t = a.ok ? await a.text() : ''; if (r.gone || !same(t)) return; await c.put(home, new Response(t, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })); }
+    if (!r.gone) await sw.register('sw.js');
+  };
+  r.wipe = async () => {
+    r.keeps = false; r.gone = true; for (const s of r.streams) s.stop.abort(); r.store && r.store.close(); memory.forget();
+    if (sw && self.caches) try { const g = await sw.getRegistration(); if (g && g.scope === home) await g.unregister(); await caches.delete('vesper-page'); } catch {}
+  };
   addEventListener('online', () => r.retry()); return r;
 })();
 
