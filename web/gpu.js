@@ -57,6 +57,7 @@ class Gpu {
     const gl = this.gl; this.fmts = GpuFormats(gl);
     const info = gl.getExtension('WEBGL_debug_renderer_info'), g = p => gl.getParameter(p); this.name = String(g(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)).replace(/^ANGLE \((.*)\)$/, '$1');
     this.lim = { tex: g(gl.MAX_TEXTURE_SIZE), t3: g(gl.MAX_3D_TEXTURE_SIZE), cube: g(gl.MAX_CUBE_MAP_TEXTURE_SIZE), layers: g(gl.MAX_ARRAY_TEXTURE_LAYERS), draw: Math.min(8, g(gl.MAX_DRAW_BUFFERS), g(gl.MAX_COLOR_ATTACHMENTS)), attr: Math.min(16, g(gl.MAX_VERTEX_ATTRIBS)), vtex: g(gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS), ftex: Math.min(16, g(gl.MAX_TEXTURE_IMAGE_UNITS)), units: g(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS), ubo: g(gl.MAX_UNIFORM_BLOCK_SIZE), uoff: Math.max(256, g(gl.UNIFORM_BUFFER_OFFSET_ALIGNMENT)), uvec: Math.min(g(gl.MAX_VERTEX_UNIFORM_VECTORS), g(gl.MAX_FRAGMENT_UNIFORM_VECTORS)), point: g(gl.ALIASED_POINT_SIZE_RANGE)[1], line: g(gl.ALIASED_LINE_WIDTH_RANGE)[1], vary: g(gl.MAX_VARYING_VECTORS) };
+    this.multi = gl.getExtension('WEBGL_multi_draw');
     const an = gl.getExtension('EXT_texture_filter_anisotropic'); this.aniso = an ? g(an.MAX_TEXTURE_MAX_ANISOTROPY_EXT) : 1; this.anisoP = an && an.TEXTURE_MAX_ANISOTROPY_EXT; this.idb = gl.getExtension('OES_draw_buffers_indexed'); this.pmode = gl.getExtension('WEBGL_polygon_mode'); this.clampZ = gl.getExtension('EXT_depth_clamp'); this.poc = gl.getExtension('EXT_polygon_offset_clamp'); this.pv = gl.getExtension('WEBGL_provoking_vertex'); this.bfe = gl.getExtension('WEBGL_blend_func_extended');
     this.shaders = new Map(); this.programs = new Map(); this.fbos = new Map(); this.samplers = new Map(); this.reset();
   }
@@ -66,7 +67,7 @@ class Gpu {
   }
   // Everything anew in WebGL: after a reset of the real card, or in a machine that was loaded.  Textures are empty then.
   rebuild() {
-    for (const m of [this.shaders, this.programs, this.fbos, this.samplers]) m.clear(); this.own = this.quads = this.dummies = this.vao = this.ibo = this.zero = this.turns = this.feeds = this.spell = null; this.ring = []; this.frames = []; this.attrs = 0; this.reset();
+    for (const m of [this.shaders, this.programs, this.fbos, this.samplers]) m.clear(); this.own = this.quads = this.dummies = this.vao = this.ibo = this.expanded = this.zero = this.turns = this.feeds = this.spell = null; this.ring = []; this.frames = []; this.attrs = 0; this.reset();
     for (const r of [...this.res.values()]) if (r.id < 0) this.res.delete(r.id); else { r.other = r.packs = r.tbo = r.turns = r.part = r.mirror = r.far = null; if (r.target) this.texture(r); else r.gl = {}; }
     for (const c of this.ctxs.values()) for (const s of c.subs.values()) { s.fbd = s.prog = s.view = null; s.qs = []; for (const o of s.objs.values()) o.x = null; for (const l of s.st.cb) for (const x of l) if (x) x.gl = null; }
   }
@@ -79,7 +80,7 @@ class Gpu {
       const x = { id: r.id, target: r.target, format: r.format, bind: r.bind, w: r.w, h: r.h, d: r.d, layers: r.layers, levels: r.levels, samples: r.samples, pages: r.pages, room: r.room };
       if (!r.target) { if (!lost) this.near(r); x.data = r.data; } else if (r.f.n !== 126 && !lost) { x.tex = []; Gpu.levels(r, (l, box) => x.tex.push(this.read(r, l, box))); } res.push(x);
     }
-    const ctxs = [...this.ctxs].map(([id, c]) => ({ id, sub: c.sub, subs: [...c.subs].map(([k, s]) => ({ k, st: { ...s.st, cb: s.st.cb.map(l => l.map(x => x && but(x, 'gl', 'i'))) }, objs: [...s.objs.values()].map(o => but(o, 'tgsi', 'x', 'vf', 'parts')) })) }));
+    const ctxs = [...this.ctxs].map(([id, c]) => ({ id, sub: c.sub, subs: [...c.subs].map(([k, s]) => ({ k, st: { ...s.st, cb: s.st.cb.map(l => l.map(x => x && but(x, 'gl', 'i', 'source'))) }, objs: [...s.objs.values()].map(o => but(o, 'tgsi', 'x', 'vf', 'parts')) })) }));
     return { q: this.q, res, ctxs };
   }
   load(x) {
@@ -103,9 +104,14 @@ class Gpu {
   capsets() { return 2; }
   queue(i, size, desc, avail, used) { if (i > 1) { this.q = []; this.held = []; return; } this.q[i] = { size, desc, avail, used, last: 0 }; }
   notify(i) {
-    const q = this.q[i], { u16, u32, dv } = this; if (!q) return; let any = false;
+    const q = this.q[i], { u16, u32 } = this; if (!q) return; let any = false;
+    // Command completion retains the descriptor head and byte count only.
+    // Reuse the scatter lists, without including them in saved queues.
+    const rd = this.readList ||= [], wr = this.writeList ||= [];
     while (q.last !== u16[q.avail + 2 >>> 1]) {
-      const head = u16[q.avail + 4 + (q.last & q.size - 1) * 2 >>> 1], rd = [], wr = []; let table = q.desc, d = head;
+      const head = u16[q.avail + 4 + (q.last & q.size - 1) * 2 >>> 1];
+      rd.length = wr.length = 0;
+      let table = q.desc, d = head;
       for (let n = 0; n < 4096; n++) {
         const p = table + d * 16, addr = u32[p >>> 2], len = u32[p + 8 >>> 2], fl = u16[p + 12 >>> 1];
         if (fl & 4) { table = addr; d = 0; continue; }
@@ -118,16 +124,51 @@ class Gpu {
   }
   done(i, head, n) { const q = this.q[i], { u16, u32 } = this; if (!q) return; const at = q.used + 4 + (u16[q.used + 2 >>> 1] & q.size - 1) * 8; u32[at >>> 2] = head; u32[at + 4 >>> 2] = n; u16[q.used + 2 >>> 1]++; }
   reply(wr, rd, type) { const w = wr[0] >>> 2, r = rd[0] >>> 2; if (!wr.length) return 0; this.u32[w] = type; const f = this.u32[r + 1]; this.u32[w + 1] = f & 3; this.u32[w + 2] = this.u32[r + 2]; this.u32[w + 3] = this.u32[r + 3]; this.u32[w + 4] = this.u32[r + 4]; this.u32[w + 5] = this.u32[r + 5]; return 24; }
-  gather(rd, skip) {                   // the bytes behind the first `skip`, in one piece
-    let i = 0; while (i < rd.length && skip >= rd[i + 1]) { skip -= rd[i + 1]; i += 2; }
-    if (i >= rd.length) return new Uint8Array(0); if (i + 2 >= rd.length) return this.u8.subarray(rd[i] + skip, rd[i] + rd[i + 1]);
-    let n = -skip; for (let k = i; k < rd.length; k += 2) n += rd[k + 1]; const r = new Uint8Array(n); let o = 0; for (let k = i; k < rd.length; k += 2) { r.set(this.u8.subarray(rd[k] + skip, rd[k] + rd[k + 1]), o); o += rd[k + 1] - skip; skip = 0; } return r;
+  gather(rd, skip) {                   // consumed synchronously by command() and submit()
+    let i = 0;
+    while (i < rd.length && skip >= rd[i + 1]) { skip -= rd[i + 1]; i += 2; }
+    if (i >= rd.length) return new Uint8Array(0);
+    const start = rd[i] + skip;
+    let size = rd[i + 1] - skip, contiguous = true;
+    if (start + size > this.u8.length) throw new Error('invalid GPU descriptor');
+    for (let k = i + 2; k < rd.length; k += 2) {
+      if (rd[k] + rd[k + 1] > this.u8.length) throw new Error('invalid GPU descriptor');
+      if (rd[k] !== start + size) contiguous = false;
+      size += rd[k + 1];
+    }
+    if (contiguous && !(start & 3)) return this.u8.subarray(start, start + size);
+    // Keep command bytes separate from the scratch area used by texture transfers inside a draw.
+    let buf = this.commands;
+    if (size > 1048576) buf = new Uint8Array(size);
+    else if (!buf || buf.length < size) buf = this.commands = new Uint8Array(Math.min(1048576, Math.max(4096, size * 2)));
+    let at = 0;
+    // A fragmented submission often still includes long runs of adjoining
+    // pages. Make one typed view and one copy per run.
+    let base = start, end = rd[i] + rd[i + 1];
+    for (let k = i + 2; k < rd.length; k += 2) {
+      if (rd[k] !== end) {
+        buf.set(this.u8.subarray(base, end), at);
+        at += end - base; base = rd[k];
+      }
+      end = rd[k] + rd[k + 1];
+    }
+    buf.set(this.u8.subarray(base, end), at);
+    return buf.subarray(0, size);
   }
   command(rd, wr) {
-    let h = rd[0] >>> 2, u = this.u32; if (rd[1] < 64 && rd.length > 2 && u[h] !== 0x207) { const a = this.gather(rd, 0); this.tmp ||= 0; if (a.byteOffset % 4 === 0 && a.buffer !== u.buffer) { u = new Uint32Array(a.buffer, a.byteOffset, a.length >> 2); h = 0; } }
+    let h = rd[0] >>> 2, u = this.u32;
+    if (rd[0] & 3 || rd[1] < 64 && rd.length > 2 && (rd[1] < 32 || u[h] !== 0x207)) {
+      const a = this.gather(rd, 0);
+      u = new Uint32Array(a.buffer, a.byteOffset, a.length >> 2); h = 0;
+    }
     const type = u[h], ctx = u[h + 4], p = h + 6;
     switch (type) {
-      case 0x207: { const n = u[p], b = this.gather(rd, 32); const w = b.byteOffset % 4 ? new Uint32Array(b.slice(0, n).buffer) : new Uint32Array(b.buffer, b.byteOffset, n >> 2); this.submit(ctx, w); break; }
+      case 0x207: {
+        const n = u[p], bytes = this.gather(rd, 32);
+        if (n == null || n > bytes.length || n % 4) throw new Error('invalid 3D command size');
+        this.submit(ctx, new Uint32Array(bytes.buffer, bytes.byteOffset, n / 4));
+        break;
+      }
       case 0x204: this.create(u[p], { target: u[p + 1], format: u[p + 2], bind: u[p + 3], w: u[p + 4], h: u[p + 5], d: u[p + 6], layers: u[p + 7], levels: u[p + 8] + 1, samples: u[p + 9] }); break;
       case 0x101: this.create(u[p], { target: 2, format: u[p + 1], bind: 2, w: u[p + 2], h: u[p + 3], d: 1, layers: 1, levels: 1 }); break;
       case 0x102: this.destroy(u[p]); break;
@@ -160,7 +201,7 @@ class Gpu {
   // ------------------------------------------------------------ resources
   create(id, r) {
     if (this.res.has(id)) this.destroy(id);
-    r.id = id; r.pages = []; r.room = 0; r.ver = 0; this.res.set(id, r);
+    r.id = id; r.serial = this.serial = (this.serial || 0) + 1; r.pages = []; r.room = 0; r.ver = 0; this.res.set(id, r);
     if (!r.target) { r.data = new Uint8Array(r.w); r.gl = {}; return; }
     this.texture(r);
   }
@@ -196,40 +237,88 @@ class Gpu {
   destroy(id) {
     const r = this.res.get(id); if (!r) return; this.res.delete(id); this.gone++; const gl = this.gl; if (r.other) for (const x of r.other.values()) this.destroy(x.id); if (r.mirror) this.destroy(r.mirror.id);
     if (r.rb) gl.deleteRenderbuffer(r.rb); if (r.tex) { gl.deleteTexture(r.tex); this.now.units.forEach((x, i) => { if (x === r.tex) this.now.units[i] = null; }); for (const [k, f] of this.fbos) if (f.on.includes(r)) { gl.deleteFramebuffer(f.o); f.dead = true; this.fbos.delete(k); this.now.fbo = undefined; } }
-    if (r.gl) for (const k in r.gl) if (r.gl[k].b) { gl.deleteBuffer(r.gl[k].b); this.now.attr = []; this.now.ub = []; this.now.ab = this.now.ib = null; } if (r.tbo) gl.deleteTexture(r.tbo.tex); if (r.turns) for (const t of r.turns.values()) { gl.deleteBuffer(t.b); this.now.ib = null; }
+    if (r.gl) for (const k in r.gl) if (r.gl[k].b) { gl.deleteBuffer(r.gl[k].b); this.now.attr = []; this.now.ub = []; this.now.ab = this.now.ib = null; } if (r.packs) for (const t of r.packs.values()) { gl.deleteBuffer(t.b); this.now.attr = []; this.now.ab = null; }
+    if (r.tbo) gl.deleteTexture(r.tbo.tex); if (r.turns) for (const t of r.turns.values()) { gl.deleteBuffer(t.b); this.now.ib = null; }
   }
-  bind(unit, target, tex) { const gl = this.gl, n = this.now; if (n.units[unit] === tex) return; if (n.unit !== unit) { gl.activeTexture(gl.TEXTURE0 + unit); n.unit = unit; } gl.bindTexture(target, tex); n.units[unit] = tex; n.tx = null; }
+  active(unit) { if (this.now.unit !== unit) { this.gl.activeTexture(this.gl.TEXTURE0 + unit); this.now.unit = unit; } }
+  bind(unit, target, tex) { const n = this.now; if (n.units[unit] === tex) return; this.active(unit); this.gl.bindTexture(target, tex); n.units[unit] = tex; n.tx = null; }
   samp(unit, s) { const n = this.now; if (n.samp[unit] === s) return; this.gl.bindSampler(unit, s); n.samp[unit] = s; n.tx = null; }
-  // bytes [off, off + n) of what the machine attached to r; a view if they are in one piece there and `align` fits
-  mem(r, off, n, align = 1) {
-    const p = r.pages; let lo = 0, hi = p.length - 1; if (hi < 0 || off + n > r.room) { n = Math.max(0, Math.min(n, r.room - off)); if (!n) return new Uint8Array(0); }
-    while (lo < hi) { const m = lo + hi + 1 >> 1; if (p[m].o <= off) lo = m; else hi = m - 1; }
-    let q = p[lo], a = q.a + off - q.o; if (off + n <= q.o + q.n && !(a % align)) return this.u8.subarray(a, a + n);
-    if (this.stage.length < n) this.stage = new Uint8Array(Math.max(n, this.stage.length * 2)); const s = this.stage; let o = 0;
-    while (o < n) { const k = Math.min(n - o, q.o + q.n - off - o); s.set(this.u8.subarray(a, a + k), o); o += k; q = p[++lo]; if (q) a = q.a; } return s.subarray(0, n);
+  // Bytes [off, off + n) of what the machine attached to r: a view if they are in one piece there and `align` fits.  Or they go straight to `dest`,
+  // at `start`, and the answer is how many there were
+  mem(r, off, n, align = 1, dest = null, start = 0) {
+    const pages = r.pages;
+    n = Math.min(n, r.room - off);
+    if (!pages.length || n <= 0) return dest ? 0 : new Uint8Array(0);
+    let lo = 0, hi = pages.length - 1;
+    while (lo < hi) {
+      const mid = lo + hi + 1 >> 1;
+      if (pages[mid].o <= off) lo = mid; else hi = mid - 1;
+    }
+    let q = pages[lo], a = q.a + off - q.o;
+    if (!dest && off + n <= q.o + q.n && !(a % align)) return this.u8.subarray(a, a + n);
+    if (!dest && this.stage.length < n) this.stage = new Uint8Array(Math.max(n, this.stage.length * 2));
+    const out = dest || this.stage;
+    for (let pos = 0; pos < n;) {
+      const k = Math.min(n - pos, q.o + q.n - off - pos);
+      out.set(this.u8.subarray(a, a + k), start + pos);
+      pos += k;
+      if (pos < n) { q = pages[++lo]; a = q.a; }
+    }
+    return dest ? n : out.subarray(0, n);
   }
   put(r, off, b) { const p = r.pages; let lo = 0, hi = p.length - 1, o = 0; if (hi < 0) return; const n = Math.min(b.length, r.room - off); while (lo < hi) { const m = lo + hi + 1 >> 1; if (p[m].o <= off) lo = m; else hi = m - 1; } while (o < n) { const q = p[lo++], a = q.a + off + o - q.o, k = Math.min(n - o, q.o + q.n - off - o); this.u8.set(b.subarray(o, o + k), a); o += k; } }
   static dims(r, level) { return [Math.max(1, r.w >> level), Math.max(1, r.h >> level)]; }
   layout(r, level, box, stride, ls) { const f = r.f, bx = Math.ceil(box.w / f.bw), by = Math.ceil(box.h / f.bh); if (!stride) stride = Math.ceil(Gpu.dims(r, level)[0] / f.bw) * f.b; if (!ls) ls = stride * Math.ceil(Gpu.dims(r, level)[1] / f.bh); return { bx, by, row: bx * f.b, stride, ls, all: ls * (box.d - 1) + stride * (by - 1) + bx * f.b }; }
   // from the memory that `src` has, at off; box in r
   upload(r, level, box, stride, ls, src, off, bytes) {
-    if (!r.target) { const b = bytes || this.mem(src, off, box.w); r.data.set(b.subarray(0, Math.max(0, r.w - box.x)), box.x); this.touch(r, box.x, box.x + b.length); return; }
+    if (!r.target) {
+      const room = Math.min(box.w, r.w - box.x);
+      if (room <= 0) return;
+      const n = bytes ? Math.min(bytes.length, room) : this.mem(src, off, room, 1, r.data, box.x);
+      if (bytes) r.data.set(bytes.length === n ? bytes : bytes.subarray(0, n), box.x);
+      if (n) this.touch(r, box.x, box.x + n);
+      return;
+    }
     if (r.target === 1 || r.target === 6) { if (r.target === 6 && box.d === 1 && box.h > 1) { box = { ...box, z: box.y, d: box.h, y: 0, h: 1 }; ls = stride; } }
     if (!box.w || !box.h || !box.d || level >= r.levels) return; const l = this.layout(r, level, box, stride, ls), b = bytes || this.mem(src, off, l.all, 4); if (b.length < l.all) { if (!b.length) return; this.warn('short transfer'); return; } this.write(r, level, box, l, b);
   }
   write(r, level, box, l, b) {
-    this.plain(r, true); const gl = this.gl, f = r.f; r.ver++; this.bind(0, r.t, r.tex); const three = r.t === gl.TEXTURE_3D || r.t === gl.TEXTURE_2D_ARRAY, cube = r.t === gl.TEXTURE_CUBE_MAP; r.gpu = false;
+    this.plain(r, true); const gl = this.gl, f = r.f; r.ver++;
+    // A texture can still be bound to unit zero while a different unit is active.
+    this.active(0); this.bind(0, r.t, r.tex);
+    const three = r.t === gl.TEXTURE_3D || r.t === gl.TEXTURE_2D_ARRAY, cube = r.t === gl.TEXTURE_CUBE_MAP; r.gpu = false;
     if (f.z) {
       for (let z = 0; z < box.d; z++) { const t = l.stride === l.row ? b.subarray(z * l.ls, z * l.ls + l.row * l.by) : this.tight(b, z * l.ls, l), [lw, lh] = Gpu.dims(r, level), w = Math.min(box.w, lw - box.x), h = Math.min(box.h, lh - box.y); this.keep(r, level, box.z + z, box, l, t); if (three) gl.compressedTexSubImage3D(r.t, level, box.x, box.y, box.z + z, w, h, 1, f.i, t); else gl.compressedTexSubImage2D(cube ? gl.TEXTURE_CUBE_MAP_POSITIVE_X + box.z + z : r.t, level, box.x, box.y, w, h, f.i, t); } return;
     }
     if (f.n === 126) { this.warn('depth and stencil cannot be loaded'); return; }
-    let stride = l.stride, ls = l.ls; if (stride % f.b || f.c) { const t = new Uint8Array(l.row * l.by * box.d); for (let z = 0; z < box.d; z++) t.set(this.tight(b, z * ls, l), z * l.row * l.by); b = t; stride = l.row; ls = l.row * l.by; } if (f.c) b = f.c[0](b);
-    const v = this.typed(f.t, b); gl.pixelStorei(gl.UNPACK_ROW_LENGTH, stride / f.b); if (three) { gl.pixelStorei(gl.UNPACK_IMAGE_HEIGHT, box.d > 1 ? ls / stride : 0); gl.texSubImage3D(r.t, level, box.x, box.y, box.z, box.w, box.h, box.d, f.f, f.t, v); gl.pixelStorei(gl.UNPACK_IMAGE_HEIGHT, 0); }
-    else for (let z = 0; z < box.d; z++) gl.texSubImage2D(cube ? gl.TEXTURE_CUBE_MAP_POSITIVE_X + box.z + z : r.t, level, box.x, box.y, box.w, box.h, f.f, f.t, z ? v.subarray(z * ls / v.BYTES_PER_ELEMENT) : v); gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+    let stride = l.stride, ls = l.ls;
+    // A row pitch is measured in pixels and a layer pitch in whole rows in WebGL.
+    // Repack only layouts we cannot express, or non-contiguous input for a format conversion.
+    if (stride % f.b || box.d > 1 && ls % (three ? stride : f.b) ||
+        f.c && (stride !== l.row || box.d > 1 && ls !== l.row * l.by || b.byteOffset % f.b)) {
+      const layer = l.row * l.by, t = new Uint8Array(layer * box.d);
+      for (let z = 0; z < box.d; z++) this.tight(b, z * ls, l, t, z * layer);
+      b = t; stride = l.row; ls = layer;
+    }
+    if (f.c) b = f.c[0](b.subarray(0, l.row * l.by * box.d));
+    const v = this.typed(f.t, b), padded = stride !== l.row, spaced = three && box.d > 1 && ls !== stride * l.by;
+    if (padded) gl.pixelStorei(gl.UNPACK_ROW_LENGTH, stride / f.b);
+    if (spaced) gl.pixelStorei(gl.UNPACK_IMAGE_HEIGHT, ls / stride);
+    try {
+      if (three) gl.texSubImage3D(r.t, level, box.x, box.y, box.z, box.w, box.h, box.d, f.f, f.t, v);
+      else for (let z = 0; z < box.d; z++) gl.texSubImage2D(cube ? gl.TEXTURE_CUBE_MAP_POSITIVE_X + box.z + z : r.t, level, box.x, box.y, box.w, box.h, f.f, f.t, z ? v.subarray(z * ls / v.BYTES_PER_ELEMENT) : v);
+    } finally {
+      if (spaced) gl.pixelStorei(gl.UNPACK_IMAGE_HEIGHT, 0);
+      if (padded) gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+    }
   }
-  tight(b, at, l) { const t = new Uint8Array(l.row * l.by); for (let y = 0; y < l.by; y++) t.set(b.subarray(at + y * l.stride, at + y * l.stride + l.row), y * l.row); return t; }
-  typed(t, b) { const gl = this.gl, A = t === gl.UNSIGNED_BYTE ? Uint8Array : t === gl.BYTE ? Int8Array : t === gl.FLOAT ? Float32Array : t === gl.SHORT ? Int16Array : t === gl.INT ? Int32Array : t === gl.UNSIGNED_SHORT || t === gl.HALF_FLOAT || t === gl.UNSIGNED_SHORT_5_6_5 || t === gl.UNSIGNED_SHORT_4_4_4_4 || t === gl.UNSIGNED_SHORT_5_5_5_1 ? Uint16Array : Uint32Array; if (b.byteOffset % A.BYTES_PER_ELEMENT) b = b.slice(); return new A(b.buffer, b.byteOffset, b.byteLength / A.BYTES_PER_ELEMENT | 0); }
-  keep(r, level, z, box, l, t) { const k = level + ':' + z, [w, h] = Gpu.dims(r, level), row = Math.ceil(w / r.f.bw) * r.f.b, m = (r.copy ||= new Map()).get(k) || new Uint8Array(row * Math.ceil(h / r.f.bh)); r.copy.set(k, m); for (let y = 0; y < l.by; y++) m.set(t.subarray(y * l.row, (y + 1) * l.row), (box.y / r.f.bh + y) * row + box.x / r.f.bw * r.f.b); }       // WebGL cannot read compressed textures back
+  tight(b, at, l, t = new Uint8Array(l.row * l.by), dst = 0) {
+    if (l.stride === l.row) t.set(b.subarray(at, at + l.row * l.by), dst);
+    else for (let y = 0; y < l.by; y++) t.set(b.subarray(at + y * l.stride, at + y * l.stride + l.row), dst + y * l.row);
+    return t;
+  }
+  typed(t, b) { const gl = this.gl; if (t === gl.UNSIGNED_BYTE && b instanceof Uint8Array) return b; const A = t === gl.UNSIGNED_BYTE ? Uint8Array : t === gl.BYTE ? Int8Array : t === gl.FLOAT ? Float32Array : t === gl.SHORT ? Int16Array : t === gl.INT ? Int32Array : t === gl.UNSIGNED_SHORT || t === gl.HALF_FLOAT || t === gl.UNSIGNED_SHORT_5_6_5 || t === gl.UNSIGNED_SHORT_4_4_4_4 || t === gl.UNSIGNED_SHORT_5_5_5_1 ? Uint16Array : Uint32Array; if (b.byteOffset % A.BYTES_PER_ELEMENT) b = b.slice(); return new A(b.buffer, b.byteOffset, b.byteLength / A.BYTES_PER_ELEMENT | 0); }
+  keep(r, level, z, box, l, t) { const k = level + ':' + z, [w, h] = Gpu.dims(r, level), row = Math.ceil(w / r.f.bw) * r.f.b, m = (r.copy ||= new Map()).get(k) || new Uint8Array(row * Math.ceil(h / r.f.bh)); r.copy.set(k, m); if (!box.x && l.row === row) { m.set(t, box.y / r.f.bh * row); return; } for (let y = 0; y < l.by; y++) m.set(t.subarray(y * l.row, (y + 1) * l.row), (box.y / r.f.bh + y) * row + box.x / r.f.bw * r.f.b); }       // WebGL cannot read compressed textures back
   // -> the bytes of box, rows without gaps
   read(r, level, box) {
     this.plain(r);
@@ -237,10 +326,20 @@ class Gpu {
     for (let z = 0; z < box.d; z++) {
       const at = z * row * by; if (f.z) { const m = r.copy && r.copy.get(level + ':' + (box.z + z)), full = Math.ceil(Gpu.dims(r, level)[0] / f.bw) * f.b; if (m) for (let k = 0; k < by; k++) out.set(m.subarray((y / f.bh + k) * full + x / f.bw * f.b).subarray(0, row), at + k * row); continue; }
       if (f.k === 'd') { out.set(this.readDepth(r, level, box.z + z, x, y, w, h), at); continue; }
-      this.target({ c: [{ r, level, z: box.z + z }], z: null }, true); gl.readBuffer(gl.COLOR_ATTACHMENT0); const o = out.subarray(at, at + row * by);
+      this.target({ c: [{ r, level, z: box.z + z }], z: null }); gl.readBuffer(gl.COLOR_ATTACHMENT0); const o = out.subarray(at, at + row * by);
       if (f.f === gl.RGBA && (f.t === gl.UNSIGNED_BYTE || f.t === gl.UNSIGNED_INT_2_10_10_10_REV) || f.t === gl.FLOAT && f.b === 16) { gl.readPixels(x, y, w, h, f.f, f.t, this.typed(f.t, o)); continue; }
       const n = f.f === gl.RED || f.f === gl.RED_INTEGER ? 1 : f.f === gl.RG || f.f === gl.RG_INTEGER ? 2 : f.f === gl.RGB ? 3 : 4;
-      if (f.k !== 'f') { const t = f.k === 'u' ? new Uint32Array(w * h * 4) : new Int32Array(w * h * 4), d = this.typed(f.t, o); gl.readPixels(x, y, w, h, gl.RGBA_INTEGER, f.k === 'u' ? gl.UNSIGNED_INT : gl.INT, t); for (let i = 0; i < w * h; i++) for (let c = 0; c < n; c++) d[i * n + c] = t[i * 4 + c]; continue; }
+      if (f.k !== 'f') {
+        const type = f.k === 'u' ? gl.UNSIGNED_INT : gl.INT, d = this.typed(f.t, o);
+        if (n === 4 && f.t === type) { gl.readPixels(x, y, w, h, gl.RGBA_INTEGER, type, d); continue; }
+        const t = f.k === 'u' ? new Uint32Array(w * h * 4) : new Int32Array(w * h * 4);
+        gl.readPixels(x, y, w, h, gl.RGBA_INTEGER, type, t);
+        // RGBA_INTEGER returns four components even when the guest stores a single packed word.
+        if (f.t === gl.UNSIGNED_INT_2_10_10_10_REV) {
+          for (let i = 0, j = 0; i < d.length; i++, j += 4) d[i] = t[j] | t[j + 1] << 10 | t[j + 2] << 20 | t[j + 3] << 30;
+        } else for (let i = 0; i < w * h; i++) for (let c = 0; c < n; c++) d[i * n + c] = t[i * 4 + c];
+        continue;
+      }
       if (f.t === gl.UNSIGNED_BYTE) { const t = new Uint8Array(w * h * 4); gl.readPixels(x, y, w, h, gl.RGBA, gl.UNSIGNED_BYTE, t); for (let i = 0; i < w * h; i++) for (let c = 0; c < n; c++) o[i * n + c] = t[i * 4 + c]; continue; }
       const t = new Float32Array(w * h * 4); gl.readPixels(x, y, w, h, gl.RGBA, f.t === gl.UNSIGNED_SHORT_5_6_5 || f.c ? gl.UNSIGNED_BYTE : gl.FLOAT, f.t === gl.UNSIGNED_SHORT_5_6_5 || f.c ? new Uint8Array(t.buffer, 0, w * h * 4) : t); const b = new Uint8Array(t.buffer), d = new Uint16Array(o.buffer, o.byteOffset, o.length >> 1);
       if (f.n === 7) for (let i = 0; i < w * h; i++) d[i] = (b[i * 4] >> 3) << 11 | (b[i * 4 + 1] >> 2) << 5 | b[i * 4 + 2] >> 3; else if (f.t === gl.UNSIGNED_SHORT_5_5_5_1) for (let i = 0; i < w * h; i++) d[i] = (b[i * 4 + 3] >> 7) << 15 | (b[i * 4] >> 3) << 10 | (b[i * 4 + 1] >> 3) << 5 | b[i * 4 + 2] >> 3; else if (f.t === gl.UNSIGNED_SHORT_4_4_4_4) for (let i = 0; i < w * h; i++) d[i] = (b[i * 4 + 3] >> 4) << 12 | (b[i * 4] >> 4) << 8 | (b[i * 4 + 1] >> 4) << 4 | b[i * 4 + 2] >> 4;
@@ -249,6 +348,7 @@ class Gpu {
     return out;
   }
   static half(v) { const f = Gpu.f1 ||= new Float32Array(1), u = Gpu.u1 ||= new Uint32Array(f.buffer); f[0] = v; const x = u[0], s = x >>> 16 & 0x8000, e = (x >>> 23 & 255) - 112, m = x & 0x7fffff; return e <= 0 ? e < -10 ? s : s | (m | 0x800000) >> 14 - e : e >= 31 ? s | 0x7c00 | ((x & 0x7fffffff) > 0x7f800000 ? 512 : 0) : s | e << 10 | m >> 13; }
+  static float(h) { const e = h >> 10 & 31, m = h & 1023; return (h & 32768 ? -1 : 1) * (e === 31 ? m ? NaN : Infinity : e ? (1024 + m) * 2 ** (e - 25) : m * 2 ** -24); }
   download(r, level, box, stride, ls, dst, off) {
     if (!r.target) { this.near(r); this.put(dst, off, r.data.subarray(box.x, box.x + box.w)); return; } if (level >= r.levels || !box.w || !box.h || !box.d) return;
     const l = this.layout(r, level, box, stride, ls), b = this.read(r, level, box); if (l.stride === l.row && (box.d === 1 || l.ls === l.row * l.by)) { this.put(dst, off, b); return; }
@@ -261,13 +361,14 @@ class Gpu {
   }
   // ------------------------------------------------------------ buffers: a copy here, and one in WebGL for every kind of use, which it does not let us mix
   static padded(n) { return n + 255 & ~255; }       // a block of constants in a shader has a multiple of 16 bytes, the buffer for it need not
-  // what has changed: up to eight ranges, in the order in which they came
+  // l: what has changed since it went to WebGL, as up to eight ranges, in the order in which they came
+  static dirty(l, a, b) {
+    const n = l.length; if (n && a <= l[n - 1] && b >= l[n - 2]) { if (a < l[n - 2]) l[n - 2] = a; if (b > l[n - 1]) l[n - 1] = b; return; } if (n < 16) { l.push(a, b); return; }
+    let at = 0, best = Infinity; for (let i = 0; i < n; i += 2) { const more = Math.max(b, l[i + 1]) - Math.min(a, l[i]) - (l[i + 1] - l[i]); if (more < best) { best = more; at = i; } } l[at] = Math.min(l[at], a); l[at + 1] = Math.max(l[at + 1], b);
+  }
   touch(r, a, b) {
-    r.ver++; if (b > r.w) b = r.w; if (a >= b) return;
-    for (const k in r.gl) {
-      const l = r.gl[k].l, n = l.length; if (n && a <= l[n - 1] && b >= l[n - 2]) { if (a < l[n - 2]) l[n - 2] = a; if (b > l[n - 1]) l[n - 1] = b; continue; } if (n < 16) { l.push(a, b); continue; }
-      let at = 0, best = Infinity; for (let i = 0; i < n; i += 2) { const more = Math.max(b, l[i + 1]) - Math.min(a, l[i]) - (l[i + 1] - l[i]); if (more < best) { best = more; at = i; } } l[at] = Math.min(l[at], a); l[at + 1] = Math.max(l[at + 1], b);
-    }
+    r.ver++; if (b > r.w) b = r.w; if (a >= b) return; if (r.free && a < r.free.b && b > r.free.a) r.free = null;
+    for (const k in r.gl) Gpu.dirty(r.gl[k].l, a, b); if (r.tbo) Gpu.dirty(r.tbo.l, a, b); if (r.packs) for (const t of r.packs.values()) Gpu.dirty(t.l, a, b);
   }
   index(b) { if (this.now.ib !== b) { this.gl.bindBuffer(this.gl.ELEMENT_ARRAY_BUFFER, b); this.now.ib = b; } }
   buffer(r, kind) {
@@ -278,7 +379,7 @@ class Gpu {
   }
   // ------------------------------------------------------------ targets
   // at: { c: [{ r, level, z }...], z: { r, level, z } }
-  target(at, only) {
+  target(at) {
     const gl = this.gl; if (at.fb && !at.fb.dead) { if (this.now.fbo !== at.fb) { gl.bindFramebuffer(gl.FRAMEBUFFER, at.fb.o); this.now.fbo = at.fb; } return at.fb; }
     const k = at.c.map(c => c ? `${c.r.id}.${c.level}.${c.z}` : '-').join() + '/' + (at.z ? `${at.z.r.id}.${at.z.level}.${at.z.z}` : '') + (at.ms ? 'm' : ''); let f = this.fbos.get(k);
     if (!f) {
@@ -289,7 +390,7 @@ class Gpu {
     }
     if (this.now.fbo !== f) { gl.bindFramebuffer(gl.FRAMEBUFFER, f.o); this.now.fbo = f; } return at.fb = f;
   }
-  drawBuffers(f, bits, n) { const k = bits + ':' + n; if (f.db === k) return; f.db = k; const gl = this.gl, l = []; for (let i = 0; i < Math.max(1, n); i++) l.push(bits >> i & 1 ? gl.COLOR_ATTACHMENT0 + i : gl.NONE); gl.drawBuffers(l); }
+  drawBuffers(f, bits, n) { if (f.db === bits && f.count === n) return; f.db = bits; f.count = n; const gl = this.gl, l = []; for (let i = 0; i < Math.max(1, n); i++) l.push(bits >> i & 1 ? gl.COLOR_ATTACHMENT0 + i : gl.NONE); gl.drawBuffers(l); }
   scratch(name, ifmt, w, h) {          // a picture for our own use, at least this large
     const gl = this.gl, k = name + ifmt, o = (this.own ||= new Map()).get(k); if (o && o.w >= w && o.h >= h) return o; if (o) { gl.deleteTexture(o.tex); gl.deleteFramebuffer(o.fbo); }
     const n = { w: Math.max(w, o ? o.w : 256), h: Math.max(h, o ? o.h : 256), tex: gl.createTexture(), fbo: gl.createFramebuffer() }; this.bind(0, gl.TEXTURE_2D, n.tex); gl.texStorage2D(gl.TEXTURE_2D, 1, ifmt, n.w, n.h); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); const d = ifmt === gl.DEPTH24_STENCIL8 || ifmt === gl.DEPTH_COMPONENT16 || ifmt === gl.DEPTH_COMPONENT32F || ifmt === gl.DEPTH32F_STENCIL8;
@@ -307,10 +408,12 @@ class Gpu {
     if (!p) { p = this.build('#version 300 es\nout vec2 v; void main() { v = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2.; gl_Position = vec4(v * 2. - 1., 0., 1.); }', `#version 300 es\nprecision highp float; precision highp int; uniform highp ${kind}sampler2D s; uniform vec4 u, r; in vec2 v; ${TGSI_HELP}\n${out === 'depth' ? '' : `out ${out} o;`} void main() { ${out === 'depth' ? 'gl_FragDepth' : 'o'} = ${expr}; }`); p.u = gl.getUniformLocation(p.o, 'u'); p.r = gl.getUniformLocation(p.o, 'r'); this.quads.set(k, p); }
     if (fbo !== undefined) { gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); this.now.fbo = undefined; } gl.useProgram(p.o); this.now.prog = null; gl.uniform4fv(p.u, u); gl.uniform4f(p.r, x, y, w, h); this.bind(0, gl.TEXTURE_2D, tex); this.samp(0, this.sampler({ nearest }));
     gl.viewport(x, y, w, h); this.now.vp = null; if (scissor) { this.cap(gl.SCISSOR_TEST, true); gl.scissor(...scissor); this.now.sc = null; } else this.cap(gl.SCISSOR_TEST, false); for (const c of [gl.DEPTH_TEST, gl.STENCIL_TEST, gl.CULL_FACE, gl.RASTERIZER_DISCARD]) this.cap(c, false); this.cap(gl.BLEND, !!blend); if (blend) { gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.blendEquation(gl.FUNC_ADD); } this.now.blend = null; gl.colorMask(true, true, true, true); this.now.mask = null; if (out === 'depth') { this.cap(gl.DEPTH_TEST, true); gl.depthFunc(gl.ALWAYS); gl.depthMask(true); this.now.dsa = null; }
-    if (this.attrs) { for (let i = 0; i < 16; i++) if (this.attrs >> i & 1) gl.disableVertexAttribArray(i); this.attrs = 0; } gl.drawArrays(gl.TRIANGLES, 0, 3);
+    // what a program has set for its triangles must not change ours, and what it has bound for its vertices stays
+    if (this.pmode && this.now.pm !== this.pmode.FILL_WEBGL) { this.pmode.polygonModeWEBGL(gl.FRONT_AND_BACK, this.pmode.FILL_WEBGL); this.now.pm = this.pmode.FILL_WEBGL; this.now.rs = null; } this.cap(gl.SAMPLE_ALPHA_TO_COVERAGE, false); this.cap(gl.POLYGON_OFFSET_FILL, false);
+    if (this.attrs) gl.bindVertexArray(null); gl.drawArrays(gl.TRIANGLES, 0, 3); if (this.attrs) gl.bindVertexArray(this.vao);
   }
   sampler(o) { const gl = this.gl, k = o.nearest ? 'n' : 'l'; let s = this.samplers.get(k); if (!s) { s = gl.createSampler(); this.samplers.set(k, s); const m = o.nearest ? gl.NEAREST : gl.LINEAR; gl.samplerParameteri(s, gl.TEXTURE_MIN_FILTER, o.nearest ? gl.NEAREST_MIPMAP_NEAREST : gl.LINEAR_MIPMAP_NEAREST); gl.samplerParameteri(s, gl.TEXTURE_MAG_FILTER, m); for (const w of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.samplerParameteri(s, w, gl.CLAMP_TO_EDGE); } return s; }
-  cap(c, on) { const m = this.now.cap; if (m.get(c) === on) return; m.set(c, on); this.now.rs = null; if (on) this.gl.enable(c); else this.gl.disable(c); }
+  cap(c, on) { const m = this.now.cap; if (m.get(c) === on) return; m.set(c, on); if (c !== this.gl.BLEND) this.now.rs = null; if (on) this.gl.enable(c); else this.gl.disable(c); }
   // How transform feedback is told to WebGL.  apart: every output has a buffer of its own; plain: all go to one, without gaps, as WebGL writes them
   static feed({ o, st }) { let at = 0, plain = o.length > 0; for (const x of o) { plain &&= x.b === o[0].b && x.at === at; at += x.n; } plain &&= st[o[0].b] === at; return { all: at, plain, apart: !plain && o.length <= 4 && new Set(o.map(x => x.b)).size === o.length && o.every(x => x.at === 0 && st[x.b] === x.n) }; }
   build(v, f, so) {
@@ -320,7 +423,7 @@ class Gpu {
   // ------------------------------------------------------------ pictures for the page
   picture(id, opaque) {                // -> ImageBitmap of level 0
     const r = this.res.get(id), gl = this.gl; if (!r || !r.tex) return null; this.plain(r); if (this.canvas.width !== r.w || this.canvas.height !== r.h) { this.canvas.width = r.w; this.canvas.height = r.h; }
-    const s = opaque ? r.f.s.slice(0, 3) + '1' : r.f.s, e = [...s].map(c => c === '1' ? '1.' : c === '0' ? '0.' : 't.' + c).join(', '); this.quad(`pick(texelFetch(s, ivec2(gl_FragCoord.x, u.y - gl_FragCoord.y), 0), ivec4(${[...s].map(c => 'xyzw01'.indexOf(c))}))`, this.flat(r, 0, 0), { fbo: null, w: r.w, h: r.h, u: [0, r.h, 0, 0], nearest: true });
+    const s = opaque ? r.f.s.slice(0, 3) + '1' : r.f.s; this.quad(`pick(texelFetch(s, ivec2(gl_FragCoord.x, u.y - gl_FragCoord.y), 0), ivec4(${[...s].map(c => 'xyzw01'.indexOf(c))}))`, this.flat(r, 0, 0), { fbo: null, w: r.w, h: r.h, u: [0, r.h, 0, 0], nearest: true });
     const b = this.canvas.transferToImageBitmap(); this.pace(); return b;
   }
 }

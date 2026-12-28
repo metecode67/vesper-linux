@@ -17,7 +17,7 @@ function answer(fd, id, w) { const h = u32(2 + w.length); h[0] = w.length; h[1] 
 function serve(fd) {
   // the card: a context for every connection, and what the program has attached to a resource is a file that both have in their memory
   const g = card = new Gpu({ buffer: new SharedArrayBuffer(1 << 16) }, gl.canvas, gl, { irq() {}, log: s => console.log(s.slice(0, +E.LONG || 1500)) }); g.debug = !!E.GLDEBUG;
-  g.mem = (r, off, n) => { const b = memory.get(r.id); return b ? new Uint8Array(b, off, Math.max(0, Math.min(n, b.byteLength - off))) : new Uint8Array(0); }; g.put = (r, off, b) => { const m = memory.get(r.id); if (m && off < m.byteLength) new Uint8Array(m).set(b.subarray(0, m.byteLength - off), off); };
+  g.mem = (r, off, n, align, to, at) => { const m = memory.get(r.id), b = m ? new Uint8Array(m, off, Math.max(0, Math.min(n, m.byteLength - off))) : new Uint8Array(0); if (!to) return b; to.set(b, at); return b.length; }; g.put = (r, off, b) => { const m = memory.get(r.id); if (m && off < m.byteLength) new Uint8Array(m).set(b.subarray(0, m.byteLength - off), off); };
   if (E.TRACE) record(g, E.TRACE); g.ctxs.set(1, { subs: new Map([[0, g.newSub()]]), sub: 0 }); const h = u32(2), ready = () => { while (g.waits.length) g.poll(); };
   while (N.get(fd, h, 8) === 8) {
     const [n, id] = h, w = u32(id === 8 ? n + 3 >> 2 : n); if (n) N.get(fd, w, id === 8 ? n : n * 4);
