@@ -1,7 +1,7 @@
 // Packages for /dev/unpack (arch/wasm/drivers/unpack.c).  Linux has one processor, but the browser has more: so workers load and
 // unpack several archives at the same time (web/unpack.c), hash what comes out, and the machine only has to write it to its disk.
 // They also look up what a program consists of: HASH+HASH.closure is the descriptions of these parts and of all that they need,
-// and HASH.ls the list of the files in one.
+// and HASH.ls the list of the files in one.  Archives that are packed in another way (.zst) arrive as they are.
 const unpackWorker = () => {
   const sleep = ms => new Promise(f => setTimeout(f, ms)), over = (e, status) => Object.assign(e, { over: true, status });
   // What is at an address, piece by piece.  A connection that breaks or falls silent is made again, and goes on where it was; only two
@@ -41,13 +41,14 @@ const unpackWorker = () => {
     });
     if (bad) throw bad; postMessage({ id: j.id, packed: all, sha: new Uint8Array(32) });
   }
-  async function files(j, url) {
-    let packed = 0; try { for await (const v of load(url, () => { if (j.stopped) throw over(new Error('stopped')); }, false)) { const b = v.slice(); packed += b.length; postMessage({ id: j.id, b, packed }, [b.buffer]); } } catch (e) { if (e.status !== 404 && e.status !== 403) throw e; }
+  async function files(j, url) {         // as they are
+    const zst = /\.zst$/.test(url), go = () => { if (j.stopped) throw over(new Error('stopped')); }; let packed = 0;
+    try { for await (const v of load(url, go, zst)) for (let i = 0; i < v.length; i += 1 << 18) { const b = v.slice(i, i + (1 << 18)); while (j.credit < b.length) { await new Promise(f => { j.wake = f; }); go(); } j.credit -= b.length; packed += b.length; postMessage({ id: j.id, b, packed }, [b.buffer]); } } catch (e) { if (zst || e.status !== 404 && e.status !== 403) throw e; }
     postMessage({ id: j.id, packed, sha: new Uint8Array(32) });
   }
   let mod = null; const jobs = new Map(), spare = [];      // most of the time an archive waits for the network, so each worker has several
   async function job(j, url) {
-    const { id } = j, c = /^(.*\/)([0-9a-z+]+)\.closure$/.exec(url); if (c || /\.ls$/.test(url)) { try { if (c) await closure(j, c[1], c[2].split('+')); else await files(j, url); } catch (e) { postMessage({ id, err: String(e && e.message || e) }); } jobs.delete(id); return; }
+    const { id } = j, c = /^(.*\/)([0-9a-z+]+)\.closure$/.exec(url); if (c || /\.(ls|zst)$/.test(url)) { try { if (c) await closure(j, c[1], c[2].split('+')); else await files(j, url); } catch (e) { postMessage({ id, err: String(e && e.message || e) }); } jobs.delete(id); return; }
     const x = spare.pop() || new WebAssembly.Instance(mod, {}).exports, bytes = (what, n) => new Uint8Array(x.memory.buffer, x.at(what), n), go = () => { if (j.stopped) throw over(new Error('stopped')); };
     try {
       if (!x.start()) throw new Error('no memory');
@@ -73,7 +74,7 @@ class Unpacker {
   static AHEAD = 8 << 20; static EACH = 6;       // so much of each archive may wait here unpacked; so many has a worker at the same time
   constructor({ wasm, irq, log }) { Object.assign(this, { wasm, irq, log, jobs: new Map(), next: 1, workers: [], queue: [], most: Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)) }); }
   open(url) {
-    if (!/^https?:\/\/[^/]+\/.*\.(xz|closure|ls)$/.test(url)) return -1;
+    if (!/^https?:\/\/[^/]+\/.*\.(xz|zst|closure|ls)$/.test(url)) return -1;
     const j = { id: this.next++, url: url.replace(/^http:/, 'https:'), parts: [], at: 0, packed: 0, sha: null, err: null, taken: 0, w: null }; this.jobs.set(j.id, j); this.queue.push(j); this.pump(); return j.id;
   }
   pump() {

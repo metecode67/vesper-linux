@@ -555,6 +555,8 @@ static bool by_page(void)
 	int f[16], k = 0, m = 0;
 	char url[512], *b, *e, *all;		/* p->text points into it */
 
+	if (strlen(cache) > 40)			/* the names below would not fit behind it */
+		return false;
 	for (struct path *p = paths; p && !cannot; p = p->next) {
 		if (p->state != 1)
 			continue;
@@ -692,6 +694,7 @@ static int fits(struct path *root)
 struct in {
 	CURL *c;
 	int host;		/* /dev/unpack, when the page does it all, or -1 */
+	int pipe;		/* the same, when the page only loads it, or -1 */
 	int kernel;		/* the same, when the kernel unpacks, or -1 */
 	bool begun;
 	unsigned char *buf, *out;
@@ -795,6 +798,8 @@ static void transfers(void)			/* what has come in the meantime, for all of them 
 	struct in *whose, **q;
 	CURLMsg *m;
 
+	if (!multi)			/* there is none as long as the page did it all */
+		return;
 	curl_multi_perform(multi, &running);
 	while ((m = curl_multi_info_read(multi, &left)))
 		if (m->msg == CURLMSG_DONE) {
@@ -845,6 +850,30 @@ static void decoder(struct in *in)		/* the kernel's, or that of the library */
 		in->z = ZSTD_createDStream();
 }
 static void by_ourselves(struct in *in, const char *url);
+static void from_page(struct in *in)		/* the next piece of an archive that the page loads, but does not unpack */
+{
+	char url[512];
+	ssize_t n;
+
+	if (!in->buf)
+		in->buf = grow(NULL, in->in_cap = OUT);
+	n = read(in->pipe, in->buf, OUT);
+	in->in_o = 0;
+	in->in_n = n > 0 ? n : 0;
+	all_got += in->in_n;
+	in->raw += in->in_n;
+	in->eof = !n;
+	bar(false);
+	if (n >= 0)
+		return;
+	if (in->raw)
+		die("%s could not be loaded to its end. What came before it is kept: installing goes on from there", in->what);
+	/* perhaps it can be reached in another way */
+	close(in->pipe);
+	in->pipe = -1;
+	snprintf(url, sizeof(url), "%s/%s", cache, in->path->url);
+	by_ourselves(in, url);
+}
 static void more(struct in *in)		/* at least one more byte of the archive */
 {
 	static unsigned calls;
@@ -882,6 +911,10 @@ static void more(struct in *in)		/* at least one more byte of the archive */
 	}
 	transfers();
 	while (!in->out_n) {
+		if (in->in_o == in->in_n && !in->eof && in->pipe >= 0) {
+			from_page(in);
+			continue;
+		}
 		if (in->in_o == in->in_n && !in->eof) {
 			if (in->paused) {
 				in->paused = false;
@@ -1086,15 +1119,15 @@ static struct in *begin(struct path *p)
 
 	in->path = p;
 	in->what = p->name;
-	in->host = in->kernel = -1;
+	in->host = in->pipe = in->kernel = -1;
 	snprintf(url, sizeof(url), "%s/%s", cache, p->url);
-	if (!strcmp(p->comp, "xz") && !not_by_page) {
-		in->host = open("/dev/unpack", O_RDWR | O_CLOEXEC);
-		if (in->host >= 0 && !ioctl(in->host, UNPACK_LOAD, url))
+	if ((!strcmp(p->comp, "xz") || !strcmp(p->comp, "zstd")) && !not_by_page) {
+		int f = page_load(url);
+
+		if (f >= 0) {			/* the page unpacks xz; what else it loads is unpacked, and its hash made, here */
+			*(p->comp[0] == 'x' ? &in->host : &in->pipe) = f;
 			return in;
-		if (in->host >= 0)
-			close(in->host);
-		in->host = -1;
+		}
 		not_by_page = true;
 	}
 	by_ourselves(in, url);
@@ -1121,6 +1154,8 @@ static void finish(struct in *in)
 {
 	if (in->host >= 0)
 		close(in->host);
+	if (in->pipe >= 0)
+		close(in->pipe);
 	for (struct in **q = &broken; *q; q = &(*q)->broken)
 		if (*q == in) {
 			*q = in->broken;
@@ -1250,15 +1285,14 @@ static bool unpack(struct path *p)		/* false: made for another processor */
 static void tick(int sig) { }
 static bool page_unpacks(struct path *p)
 {
-	int f = open("/dev/unpack", O_RDWR | O_CLOEXEC);
 	char url[512];
-	bool ok;
+	int f;
 
 	snprintf(url, sizeof(url), "%s/%s", cache, p->url);
-	ok = f >= 0 && !ioctl(f, UNPACK_LOAD, url);
+	f = page_load(url);
 	if (f >= 0)
 		close(f);
-	return ok;
+	return f >= 0;
 }
 static struct path *unpack_together(struct path **l, int n)	/* -> one that is for another processor */
 {

@@ -1,7 +1,7 @@
 // node tests/software.js PAGE.html: installing programs.  First without a browser: what the page loads for vpkg, over connections that break.
 // Then in the Software window, from the real cache of Nixpkgs: sizes, progress, a broken connection, starting, stopping, removing.
 'use strict';
-const http = require('http'), path = require('path'), os = require('os'), fsn = require('fs'), crypto = require('crypto'), { execFileSync, spawn } = require('child_process'); const limit = setTimeout(() => { console.log('LIMIT'); process.exit(3); }, +(process.env.T || 400) * 1000);
+const http = require('http'), path = require('path'), os = require('os'), fsn = require('fs'), crypto = require('crypto'), zlib = require('zlib'), { execFileSync, spawn } = require('child_process'); const limit = setTimeout(() => { console.log('LIMIT'); process.exit(3); }, +(process.env.T || 400) * 1000);
 let bad = 0; const check = (n, ok, more = '') => { console.log(ok ? 'ok    ' : 'FAILED', n, ok ? '' : String(more).slice(0, 600)); bad += !ok; }, T0 = Date.now(), at = () => ((Date.now() - T0) / 1000).toFixed(1) + ' s';
 const file = path.resolve(process.argv[2] || 'vesper.html');
 
@@ -10,8 +10,8 @@ async function unpacker() {
   const h = n => String(n).padStart(32, '0'), info = n => `StorePath: /nix/store/${h(n)}-x\nReferences: ${[n * 2, n * 2 + 1].filter(x => x < 40).map(x => h(x) + '-x').join(' ')}\n`, seen = new Map();
   const srv = http.createServer((q, s) => {
     const n = seen.get(q.url) || 0; seen.set(q.url, n + 1); const m = /^\/(0{30}\d\d)\.narinfo$/.exec(q.url);
-    if (q.url === `/${h(1)}.ls`) { if (n < 2) { s.writeHead(200); s.write('{"root"', () => setTimeout(() => s.destroy(), 20)); } else { s.writeHead(200, { 'Content-Encoding': 'gzip' }); s.end(require('zlib').gzipSync('{"root": 1}')); } return; }
-    if (q.url.endsWith('.ls')) { s.writeHead(404); s.end(); return; }
+    if (q.url === `/${h(1)}.ls`) { if (n < 2) { s.writeHead(200); s.write('{"root"', () => setTimeout(() => s.destroy(), 20)); } else { s.writeHead(200, { 'Content-Encoding': 'gzip' }); s.end(zlib.gzipSync('{"root": 1}')); } return; }
+    if (/\.ls$|^\/gone/.test(q.url)) { s.writeHead(404); s.end(); return; }
     if (m) { if (n < 1 && +m[1] % 5 === 0) { s.writeHead(503); s.end(); } else if (+m[1] < 40 && +m[1] !== 7) s.end(info(+m[1])); else { s.writeHead(404); s.end(); } return; }
     const from = q.url.startsWith('/range') && q.headers.range ? +/\d+/.exec(q.headers.range)[0] : 0, b = xz.subarray(from); if (q.url.startsWith('/refuses') && q.headers.range) { q.socket.destroy(); return; }
     s.writeHead(from ? 206 : 200, { 'Content-Length': b.length }); if (n < 4 && !q.url.endsWith('damaged.xz')) { s.write(b.subarray(0, Math.min(b.length - 1, 700000 * (n + 1))), () => setTimeout(() => s.destroy(), 20)); return; }
@@ -22,7 +22,8 @@ async function unpacker() {
   const jobs = new Map(), tell = new Function('postMessage', `let onmessage; (${unpackWorker})(); return d => onmessage({ data: d });`)(m => { const j = jobs.get(m.id); if (m.b) { j.parts.push(Buffer.from(m.b)); tell({ id: m.id, credit: m.b.length }); } else j.done(m); }); tell({ wasm });
   let id = 0; const get = u => new Promise(ok => { const j = { parts: [], done: m => ok({ ...m, data: Buffer.concat(j.parts) }) }; jobs.set(++id, j); tell({ id, url: base + u, credit: 1 << 20 }); });
   for (const [u, what] of [['range/a.xz', 'goes on where the connection broke'], ['again/a.xz', 'a server that only begins anew'], ['refuses/a.xz', 'a server that refuses to go on']]) { const r = await get(u); check(what, r.sha && Buffer.from(r.sha).toString('hex') === sha && r.data.equals(plain), r.err); }
-  const d = await get('damaged.xz'); check('what is damaged is seen', d.err || Buffer.from(d.sha).toString('hex') !== sha); const none = await get('gone/404'.replace('gone/404', h(77) + '.closure')); check('nothing there', none.data.toString() === `${h(77)} 0\n\n`, none.data);
+  for (const [u, what] of [['range/a.zst', 'packed in another way: as it is'], ['refuses/a.zst', 'the same from a server that refuses to go on']]) { const r = await get(u); check(what, r.data.equals(xz) && r.sha && !Buffer.from(r.sha).some(x => x), r.err || r.data.length); } check('a missing one', (await get('gone.zst')).err === 'the server answers 404');
+  const d = await get('damaged.xz'); check('what is damaged is seen', d.err || Buffer.from(d.sha).toString('hex') !== sha); const none = await get(h(77) + '.closure'); check('nothing there', none.data.toString() === `${h(77)} 0\n\n`, none.data);
   const ls = [await get(h(1) + '.ls'), await get(h(2) + '.ls')]; check('lists of files, also of what is not there', ls[0].data.toString() === '{"root": 1}' && ls[1].sha && !ls[1].data.length, ls[0].err || ls[0].data);
   const c = await get(`${h(1)}+${h(3)}.closure`), t = c.data.toString(), got = [...t.matchAll(/^(\d{32}) (\d+)$/gm)]; check('descriptions of all parts', c.sha && got.length === 33 && got.every(x => +x[1] === 7 ? x[2] === '0' : t.includes(`${x[0]}\n${info(+x[1])}\n`)), c.err || got.length);
   srv.close(); srv.closeAllConnections();
@@ -50,11 +51,13 @@ async function browser() {
   const df = async () => +(await sh("sync; df -B1 / | awk 'END{print $4}'")), f0 = await df(); t = Date.now(); await row('DOSBox').click(); await p.locator('.sact .btn', { hasText: 'Remove' }).click(); await p.waitForFunction(() => document.querySelectorAll('.srow').length === 1, null, { timeout: 30000 }).catch(() => {}); const f1 = await df(); check(`removed in ${Date.now() - t} ms, ${mb(f1 - f0)} are free again`, f1 - f0 > 5e7, await text('.toast'));
   // what is not what its description says, or was not signed: nothing of it may get in
   const strange = async (id, url, change, says) => {
-    let n = 0; await c.route(url, async q => { const a = await q.fetch().catch(() => null); if (!a || !a.ok()) return q.abort(); const b = change(await a.body(), q.request().url()); n += b.changed ? 1 : 0; const h = { 'access-control-allow-origin': '*' }; await q.fulfill({ status: 200, headers: h, body: b.body }); });
+    let n = 0; await c.route(url, async q => { const a = await q.fetch().catch(() => null); if (!a || !a.ok()) return q.abort(); const b = change(await a.body(), q.request().url()); n += b.changed ? 1 : 0; const h = { 'access-control-allow-origin': '*' }; await q.fulfill({ status: 200, headers: h, body: b.body }).catch(() => {}); });
     const r = (await sh(`vpkg install ${id} 2>&1`)).replace(/\x1b\[[\d;]*[mK]|\r/g, '').split('\n').pop(); await c.unroute(url); check(`${id}: ${r.slice(0, 150)}`, n && says.test(r) && await sh(`vpkg list | grep -c '^\\S*${id}'; ls /nix/store | grep -c -- '-${id}-[0-9]'`) === '0\n0', `${n} changed; ${await sh('vpkg list; ls /nix/store | grep ' + id)}`);
   };
   await strange('abiword', '**/*.narinfo', b => { const t = b.toString(), u = t.replace(/^(StorePath: \S+-abiword-[^]*?^NarSize: )(\d+)$/m, (m, x, n) => x + (+n + 1)); return { body: u, changed: u !== t }; }, /is not signed by cache\.nixos\.org-1/);
-  await strange('mupdf', '**/*.nar.xz', b => { const plain = execFileSync('xz', ['-dc'], { input: b, maxBuffer: 1e9 }); let i = plain.indexOf('Copyright'); if (i < 0) i = plain.indexOf('GLIBC_'); if (i < 0) return { body: b }; plain[i] ^= 1; return { body: execFileSync('xz', ['-1c'], { input: plain, maxBuffer: 1e9 }), changed: true }; }, /arrived with the wrong contents/);
+  const other = (open, pack) => b => { const plain = open(b); let i = plain.indexOf('Copyright'); if (i < 0) i = plain.indexOf('GLIBC_'); if (i < 0) return { body: b }; plain[i] ^= 1; return { body: pack(plain), changed: true }; };
+  await strange('mupdf', '**/*.nar.xz', other(b => execFileSync('xz', ['-dc'], { input: b, maxBuffer: 1e9 }), b => execFileSync('xz', ['-1c'], { input: b, maxBuffer: 1e9 })), /arrived with the wrong contents/);
+  await strange('ZST', '**/*.nar.zst', other(zlib.zstdDecompressSync, zlib.zstdCompressSync), /arrived with the wrong contents/);
   // a disk with too little room: said before anything is loaded; and if the disk may grow, it does
   const fill = await sh('a=$(df -Pk / | awk "END{print \\$4}"); [ $a -lt 400000 ] || fallocate -l $((a - 300000))K /root/fill; df -Ph / | tail -n 1'); await p.evaluate(() => { vesper.cfg.auto = false; }); t = Date.now(); let r = await sh('vpkg install inkscape 2>&1'); check(`too little room is noticed after ${((Date.now() - t) / 1000).toFixed(1)} s: ` + r.split('\n').pop(), /does not fit/.test(r) && !(await sh('ls /nix/store')).includes('inkscape'), fill + ' ' + r);
   await p.evaluate(() => { vesper.cfg.auto = true; }); t = Date.now(); r = await sh('vpkg install inkscape 2>&1'); check(`the disk grows for it, installed in ${((Date.now() - t) / 1000).toFixed(1)} s, ` + await sh('df -Ph / | tail -n 1'), /is installed/.test(r), r); await sh('rm /root/fill');
