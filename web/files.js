@@ -126,10 +126,10 @@ class FileView {
     Object.assign(this, { path: null, entries: [], byName: new Map(), sel: new Set(), shown: [], drawn: new Map(), rows: new Map(), geo: null, find: '', asked: 0, going: 0, got: 0 }, o);
     const b = this.el; b.classList.add('fileview'); b.tabIndex = 0; b.setAttribute('role', 'listbox'); b.setAttribute('aria-multiselectable', 'true'); this.id = 'files' + ++views;
     b.addEventListener('pointerdown', e => this.down(e));
-    // Twice on the same name.  The browser's own dblclick wants the same element, and the list may be drawn anew in between
+    // Twice on the same name.  The browser's own dblclick wants the same element, and the list may be drawn anew in between, or be another folder
     let last = null; b.addEventListener('click', e => {
-      const i = this.itemOf(document.elementFromPoint(e.clientX, e.clientY) || e.target), n = i && i.dataset.n, twice = last && n && last.n === n && (e.detail > 1 || e.timeStamp - last.t < 500) && !e.ctrlKey && !e.shiftKey && !e.metaKey;
-      last = twice || !n || e.ctrlKey || e.shiftKey || e.metaKey ? null : { n, t: e.timeStamp }; if (twice) this.open(n);
+      const i = this.itemOf(document.elementFromPoint(e.clientX, e.clientY) || e.target), n = i && i.dataset.n, twice = last && n && last.n === n && last.at === this.path && (e.detail > 1 || e.timeStamp - last.t < 500) && !e.ctrlKey && !e.shiftKey && !e.metaKey;
+      last = twice || !n || e.ctrlKey || e.shiftKey || e.metaKey ? null : { n, t: e.timeStamp, at: this.path }; if (twice) this.open(n);
     });
     b.addEventListener('contextmenu', e => { e.preventDefault(); const i = this.itemOf(e.target); if (i && !this.sel.has(i.dataset.n)) this.select([i.dataset.n]); else if (!i) this.select([]); this.menu(e.clientX, e.clientY, !!i); });
     b.addEventListener('keydown', e => this.key(e));
