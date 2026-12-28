@@ -20,6 +20,23 @@ const relay = (...a) => new Promise(ok => { const env = { ...process.env }; dele
   check('and then again', (await talk(1, '127.0.0.1', echo.address().port, [Buffer.from('again')], 5)).toString() === 'again');
   const [p2, url2] = await relay(); const w2 = new Wisp(url2, { log: () => {}, backlog: () => 0, state: () => {} }); check('without --lan this computer is closed', (await limit(new Promise(ok => w2.open(1, 'localhost', echo.address().port, () => ok('open'), ok)))) === 0x48);
   let no = 0; new Wisp(url2.replace('/k/', '/x/'), { log: () => { no++; }, backlog: () => 0, state: s => { if (s) no = -9; } }); await wait(600); check('a wrong key is refused', no > 0);
+  // a site on the internet whose name leads into the own network; the answers to the lookups are made up
+  { const c = require('child_process').spawnSync('python3', ['-I', '-c', `
+import sys, socket, runpy
+sys.argv = ['wisp.py', '--lan', '--key', 'k', '--name', 'git.example.com=10.1.2.3', '--proxy', '', '--quiet']
+import asyncio as x; run = x.run; x.run = lambda c: c.close()
+m = runpy.run_path(${JSON.stringify(__dirname + '/../tools/wisp.py')}, run_name='w'); x.run = run
+where = {'evil.example': ['192.168.1.1'], 'mixed.example': ['192.168.1.1', '93.184.215.14'], 'site.example': ['93.184.215.14'], 'nas.local': ['192.168.1.5'], 'nas': ['192.168.1.5'], '10.1.2.3': ['10.1.2.3'], '192.168.1.1': ['192.168.1.1'], 'a.fritz.box': ['192.168.178.2'], 'fake.fritz.box.example': ['192.168.178.2']}
+async def look(host, all_of_them=False):
+    l = x.get_running_loop()
+    async def got(name, port, **o): return [(socket.AF_INET, 1, 6, '', (i, port)) for i in where[name]]
+    l.getaddrinfo = got
+    try: return ','.join(i[4][0] for i in await m['addresses'](host, 80, 1, all_of_them))
+    except m['Refused']: return 'no'
+async def main():
+    for h in ['evil.example', 'mixed.example', 'site.example', 'nas.local', 'nas', 'git.example.com', '192.168.1.1', 'a.fritz.box', 'fake.fritz.box.example']: print(await look(h), end=' ')
+    print(await look('mixed.example', True))
+run(main())`], { encoding: 'utf8' }); check('with --lan: addresses and devices, but no site on the internet that leads into the network', c.stdout.trim() === 'no 93.184.215.14 93.184.215.14 192.168.1.5 192.168.1.5 10.1.2.3 192.168.1.1 192.168.178.2 no no', c.stdout + c.stderr.slice(-300)); }
   const lost = limit(new Promise(ok => w.open(1, '127.0.0.1', echo.address().port, () => {}, ok))); await wait(200); p.kill('SIGKILL'); check('a relay that dies ends the streams', await lost === 3); p2.kill();
   console.log(bad ? `${bad} FAILED` : 'all good'); process.exit(bad ? 1 : 0);
 })();

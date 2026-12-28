@@ -6,14 +6,16 @@ does it for the page, on your own computer.  It needs Python 3.8, no rights and 
 It speaks Wisp 1 (https://github.com/MercuryWorkshop/wisp-protocol): TCP and UDP streams over one WebSocket.
 
 Put the address it prints into Settings > Network of Vesper.  It contains a key: whoever has that can use your connection, so do not
-hand it around.  The key is kept in ~/.vesper-relay, so the address stays the same.  Addresses of your own network are refused unless you say --lan.  If HTTPS_PROXY is set, TCP goes through that.
+hand it around.  The key is kept in ~/.vesper-relay, so the address stays the same.  Addresses of your own network are refused unless you say --lan.  Even then a site on the
+internet cannot pass itself off as one of your devices: a name such as git.example.com that leads into your network is refused, unless
+you name it: --name git.example.com=10.1.2.3.  If HTTPS_PROXY is set, TCP goes through that.
 """
 import argparse, asyncio, base64, errno, hashlib, hmac, ipaddress, os, re, secrets, socket, struct, sys, urllib.parse
 
 a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-a.add_argument('--listen', default='127.0.0.1:8771'); a.add_argument('--lan', action='store_true', help='allow addresses of the local network and of this computer')
+a.add_argument('--listen', default='127.0.0.1:8771'); a.add_argument('--lan', action='store_true', help='allow addresses and devices of the local network and of this computer')
 a.add_argument('--key', default=os.environ.get('VESPER_RELAY_KEY')); a.add_argument('--proxy', default=os.environ.get('HTTPS_PROXY') or os.environ.get('https_proxy') or '')
-a.add_argument('--name', action='append', default=[], metavar='NAME=ADDRESS', help='a name of your own'); a.add_argument('--quiet', action='store_true')
+a.add_argument('--name', action='append', default=[], metavar='NAME=ADDRESS', help='a name of your own, or one that leads into your network'); a.add_argument('--quiet', action='store_true')
 a = a.parse_args()
 if not a.key:
     at = os.path.join(os.path.expanduser('~'), '.vesper-relay')
@@ -30,11 +32,19 @@ ROOM = 256                                              # packets that may wait 
 MOST = 1000                                             # streams of one page at a time
 say = (lambda *x: None) if a.quiet else (lambda *x: print(*x, file=sys.stderr, flush=True))
 
+NEAR = re.compile(r'[^.]+|(.+\.)?fritz\.box|.+\.(local|lan|home|home\.arpa|internal|intranet|private|corp|localdomain|localhost)', re.I)
+
 class Refused(Exception): pass
+
+def near(host):
+    """With --lan: may this lead into the own network?  An address and the names of devices may, and what the user has named."""
+    if not a.lan: return False
+    if host in NAMES or NEAR.fullmatch(host.rstrip('.')): return True
+    try: ipaddress.ip_address(host.split('%')[0]); return True
+    except ValueError: return False
 
 def fine(ip):
     """Is this an address on the internet, rather than one of this computer or its network?  IPv6 can also hide an IPv4 address."""
-    if a.lan: return True
     ip = ipaddress.ip_address(ip.split('%')[0]); l = [getattr(ip, 'ipv4_mapped', None) or ip]
     if l[0].version == 6:
         if ip.is_site_local: return False
@@ -45,28 +55,29 @@ def fine(ip):
 def known(host):
     if not re.fullmatch(r'[\w.:%-]{1,255}', host, re.A): raise socket.gaierror('not the name of a host')
 
-async def addresses(host, port, kind):
+async def addresses(host, port, kind, all_of_them=False):
     """Looks a name up and checks what comes out of it; whoever connects has to use these, not the name again."""
     known(host)
     l = await asyncio.get_running_loop().getaddrinfo(NAMES.get(host, host), port, type=kind)
-    l = [x for x in l if fine(x[4][0])]
-    if not l: raise Refused(host)
+    good = l if near(host) else [x for x in l if fine(x[4][0])]
+    if not good or all_of_them and len(good) < len(l): raise Refused('it leads into your own network (python3 wisp.py --help says how to allow that)')
+    l = good
     return sorted(l, key=lambda x: x[0] != socket.AF_INET)
 
 async def dial(host, port):
     known(host)
     if a.proxy and host not in NAMES:
         try:
-            if not fine(host): raise Refused(host)
+            if not near(host) and not fine(host): raise Refused('it is in your own network')
         except ValueError:                              # a name: the proxy looks it up.  This computer may not know it, or know that it is near
-            try: await addresses(host, port, socket.SOCK_STREAM)
+            try: await addresses(host, port, socket.SOCK_STREAM, True)
             except OSError: pass
         u = urllib.parse.urlsplit(a.proxy); r, w = await asyncio.open_connection(u.hostname, u.port or 80)
         auth = 'Proxy-Authorization: Basic ' + base64.b64encode(f'{urllib.parse.unquote(u.username)}:{urllib.parse.unquote(u.password or "")}'.encode()).decode() + '\r\n' if u.username else ''
         at = f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
         try:
             w.write(f'CONNECT {at} HTTP/1.1\r\nHost: {at}\r\n{auth}\r\n'.encode()); head = await asyncio.wait_for(r.readuntil(b'\r\n\r\n'), 30)
-            if head.split(b' ', 2)[1] != b'200': raise Refused(host)
+            if head.split(b' ', 2)[1] != b'200': raise Refused('the proxy refused it')
         except BaseException: w.close(); raise
         return r, w
     last = None
@@ -174,7 +185,7 @@ class Client:
         t = None; why = 2
         try:
             f, _, _, _, at = (await addresses(host, port, socket.SOCK_DGRAM))[0]; lost = asyncio.get_running_loop().create_future()
-            t, _ = await asyncio.get_running_loop().create_datagram_endpoint(lambda: Datagrams(lambda d: self.packet(DATA, sid, d), lambda: lost.done() or lost.set_result(1)), remote_addr=at[:2], family=f)
+            t, _ = await asyncio.get_running_loop().create_datagram_endpoint(lambda: Datagrams(lambda d: self.w.transport.get_write_buffer_size() < 1 << 22 and self.packet(DATA, sid, d), lambda: lost.done() or lost.set_result(1)), remote_addr=at[:2], family=f)
             while True: t.sendto(await asyncio.wait_for(q.get(), 120))
         except asyncio.CancelledError: raise
         except Exception as e: why = self.reason(e)
