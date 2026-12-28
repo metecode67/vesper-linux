@@ -31,7 +31,7 @@ async function connectShare(s) {
   s.on = true; shares.set(s.name, s); sharesChanged(); if (s.handle) remembered(d => d.put({ name: s.name, handle: s.handle, write: s.write })); return s;
 }
 async function disconnectShare(s, sure) {
-  if (s.on && !sure) { const l = await askWorker({ op: 'unsaved', name: s.name }).catch(() => []); if (l.length && !await ask({ title: `Disconnect “${s.name}”`, icon: tile('link', 'rose'), text: [`Programs still have files in it open that they have written to: ${l.slice(0, 4).join(', ')}${l.length > 4 ? '…' : ''}.`, 'What they have not finished is lost. The files on your computer stay as they were before.'], buttons: ['Cancel', 'Disconnect'], danger: true })) return false; }
+  if (s.on && !sure) { const l = await askWorker({ op: 'unsaved', name: s.name }).catch(() => null); if ((!l || l.length) && !await ask({ title: `Disconnect “${s.name}”`, icon: tile('link', 'rose'), text: [l ? `Programs still have files in it open that they have written to: ${l.slice(0, 4).join(', ')}${l.length > 4 ? '…' : ''}.` : 'Something is still being written to it, or the machine is too busy to say.', 'What they have not finished is lost. The files on your computer stay as they were before.'], buttons: ['Cancel', 'Disconnect'], danger: true })) return false; }
   s.on = false; post({ t: 'folder', op: 'drop', name: s.name }); if (guestReady) await quietly(`umount ${sh(mountOf(s))} 2>/dev/null || umount -l ${sh(mountOf(s))}; rmdir ${sh(mountOf(s))}`);
   if (!s.handle) shares.delete(s.name); sharesChanged(); return true;
 }

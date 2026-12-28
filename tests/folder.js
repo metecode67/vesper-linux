@@ -1,5 +1,5 @@
 // [SHOT=PREFIX] node tests/folder.js FILE.html: folders of the computer in the machine: with the browser's private file system as the folder, which needs no dialog, and with a real one that is dropped on the page
-'use strict';
+'use strict'; process.env.DEBUG = 'pw:browser';
 const { chromium } = require('playwright'), http = require('http'), path = require('path'), fs = require('fs'), os = require('os');
 (async () => {
   const t0 = Date.now(), file = path.resolve(process.argv[2] || 'vesper.html'); let bad = 0, p, n = 0; setTimeout(() => { console.log('TIME LIMIT'); process.exit(3); }, (+process.env.T || 330) * 1000);
