@@ -59,6 +59,7 @@ if (env('SITE')) {
     return tag('p-' + k, `${k === 'root' ? about : ''} data-src="${l.join(' ')}"`);
   });
   fs.writeFileSync(path.join(out, 'index.html'), page.replace('</title>', () => '</title>\n<meta name="description" content="A Linux distribution in a web page: a real Linux kernel compiled to WebAssembly, with a desktop, Wayland, X11, Windows and Java programs.">').replace('<!--@meta-->\n', () => meta.join('')).replace('<!--@payload-->\n', () => tag('p-worker', '', worker)));
+  fs.writeFileSync(path.join(out, 'sw.js'), txt('web/sw.js'));
   fs.writeFileSync(path.join(out, '.nojekyll'), ''); console.log(out, id); process.exit(0);
 }
 const [before, after] = page.replace('<!--@meta-->\n', () => tag('p-root', about)).split('<!--@payload-->\n');
