@@ -63,4 +63,4 @@ const { chromium } = require('playwright'), http = require('http'), path = requi
   await sh(`(setsid sh -c "exec > ${m.replace(/ /g, '\\\\ ')}/letter; echo half; sleep 1000" > /dev/null 2>&1 &) ; sleep 1`); check('a program is writing', text('letter') === 'as it was' && await sh(`cat ${Q}/letter`) === 'half'); await js(() => { [...vesper.shares.values()].forEach(s => { vesper.disconnectShare(s); }); }); check('disconnecting asks', await until(() => /have not finished is lost/.test(document.body.innerText))); await shot('sure'); await p.click('.danger'); check('and disconnects', await until(() => ![...vesper.shares.values()].some(s => s.on))); await p.waitForTimeout(6000); check('the file is as it was', text('letter') === 'as it was' && !swaps().length, [text('letter'), swaps()]);
   fs.chmodSync(real + '/locked', 0o600); fs.rmSync(real, { recursive: true }); fs.rmSync(far, { recursive: true });
   console.log(bad ? `${bad} FAILED` : 'all good'); await b.close(); process.exit(bad ? 1 : 0);
-})().catch(e => { console.log('FAILED', e.stack); process.exit(1); });
+})().catch(e => { console.log('FAILED', e.stack); setTimeout(() => process.exit(1), 3000); });
