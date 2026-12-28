@@ -10,6 +10,7 @@
 // whole system to run from a file:// page.
 'use strict';
 
+const Sound = typeof SoundCard === 'undefined' ? require('./soundcard.js').SoundCard : SoundCard;
 const IRQ = { TIMER: 1, CONSOLE: 2, NET: 3, INPUT: 4, SOUND: 5, CTL: 6, DISK: 7, GPU: 8, UNPACK: 9, FOLDER: 10 };
 
 // WebAssembly has no SIMD on processors without SSSE3 and SSE 4.1, from before 2008 or so, and in some virtual machines
@@ -23,6 +24,7 @@ class Machine {
     this.u32 = new Uint32Array(this.memory.buffer);
     this.gpu = opts.gpu ? opts.gpu(this.memory, { irq: () => this.irq(IRQ.GPU), log: s => opts.log && opts.log(s) }) : null;
     if (opts.folders) opts.folders.attach(this.u8, () => { if (this.x && !this.halted) this.irq(IRQ.FOLDER); });
+    this.sound = opts.sound || new Sound(); // soundcard.js: a clock, even where nothing is heard
     this.past = 0;                     // what the clock showed when a loaded machine was saved, less what it showed at the start here
     this.waiting = new Map();          // task -> resume function
     this.wake = null;                  // resumes the idle loop
@@ -185,8 +187,14 @@ class Machine {
       host_gpu_queue: (q, size, desc, avail, used) => { m.gpu && m.gpu.queue(q >>> 0, size, desc >>> 0, avail >>> 0, used >>> 0); },
       host_gpu_notify: q => { m.gpu && m.gpu.notify(q); },
       host_fb_setup: (base, w, h, stride) => { m.o.fb && m.o.fb(base >>> 0, w, h, stride); },
-      host_snd_ctl: (op, rate, ch) => { m.o.sound && m.o.sound.ctl(op, rate, ch); },
-      host_snd_write: (p, n) => { p >>>= 0; return m.o.sound ? m.o.sound.write(m.u8.slice(p, p + n)) : n; },
+      host_snd_open: (id, rate, ch, format, len) => { m.sound.open(id, rate, ch, format, len); },
+      host_snd_run: (id, on) => { m.sound.run(id, !!on); },
+      host_snd_stop: (id, cut) => { m.sound.stop(id, !!cut); },
+      host_snd_write: (id, at, p, n) => { m.sound.write(id, at, m.u8.subarray(p >>> 0), n); },
+      host_snd_pos: (id, most) => m.sound.pos(id, most),
+      host_snd_delay: id => m.sound.delay(id),
+      host_snd_vol: (id, l, r) => { m.sound.vol(id, l / 65536, r / 65536); },
+      host_snd_master: v => m.sound.master(v === -1 ? null : v),
       host_jit_compile: (p, n) => m.jitCompile(p, n),
       host_jit_retire: s => { m.table.set(s, m.x.x86_retired); m.stats.jitLive--; },
       host_jit_free: s => { m.table.set(s, null); m.jitFree.push(s); },

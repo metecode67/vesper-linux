@@ -15,6 +15,7 @@ CC="tools/mcc -std=gnu2x -Wall -Wno-unused-result"
 $CC -static distro/src/vesper.c -o build/vesper
 cp build/vesper $R/usr/lib/vesper/vesper
 $CC -static distro/src/filesd.c -o $R/usr/lib/vesper/filesd
+$CC -static distro/src/soundd.c -o $R/usr/lib/vesper/soundd
 $CC distro/src/webd.c -lcurl -o $R/usr/lib/vesper/webd
 $CC -static -O2 distro/src/bcj2.c -o $R/usr/lib/vesper/bcj2
 for n in dl open xdg-open clip svc onscreen; do ln -sf ../lib/vesper/vesper $R/usr/bin/$n; done
