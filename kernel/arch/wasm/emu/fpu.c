@@ -21,51 +21,78 @@
 
 /* ------------------------------------------------- wide multiply etc. */
 
+static inline void mul64(u64 a, u64 b, u64 *hi, u64 *lo)
+{
+	u64 al = (u32)a, ah = a >> 32, bl = (u32)b, bh = b >> 32;
+	u64 ll = al * bl, lh = al * bh, hl = ah * bl, mid = (ll >> 32) + (u32)lh + (u32)hl;
+
+	*lo = mid << 32 | (u32)ll;
+	*hi = ah * bh + (lh >> 32) + (hl >> 32) + (mid >> 32);
+}
 struct xf xf_mul_slow(struct xf a, struct xf b)
 {
-	u64 ah = a.m >> 64, al = a.m, bh = b.m >> 64, bl = b.m;
-	u128 hh = (u128)ah * bh, hl = (u128)ah * bl, lh = (u128)al * bh, ll = (u128)al * bl;
-	u128 mid = (ll >> 64) + (u64)hl + (u64)lh;
+	u64 ah = a.m >> 64, al = a.m, bh = b.m >> 64, bl = b.m, h, l, h1, l1, h2, l2, h3, l3;
 
-	a.m = hh + (hl >> 64) + (lh >> 64) + (mid >> 64);
-	if ((u64)mid | (u64)ll)
-		a.m |= 1;
+	mul64(ah, bh, &h, &l);
+	mul64(ah, bl, &h1, &l1);
+	mul64(al, bh, &h2, &l2);
+	mul64(al, bl, &h3, &l3);
+	l1 += l2;
+	{
+		u128 mid = (u128)h3 + l1 + ((u128)(l1 < l2) << 64);
+
+		a.m = ((u128)h << 64 | l) + h1 + h2 + (u64)(mid >> 64);
+		if ((u64)mid | l3)
+			a.m |= 1;
+	}
 	a.e += b.e + 1;
 	xf_norm(&a);
 	return a;
 }
 
+/* 32 bits of the quotient r / b, r < b; r becomes the rest */
+static __always_inline u64 div_digit(u128 *r, u128 b)
+{
+	u64 rh = *r >> 64, hi = rh >> 32, q = rh / (u64)(b >> 96), t;
+	u128 lo = *r << 32, p;
+
+	if (q >> 32)
+		q = 0xffffffff;
+	p = (u128)(q * (u32)b) + ((u128)(q * (u32)(b >> 32)) << 32) + ((u128)(q * (u32)(b >> 64)) << 64);
+	hi -= lo < p;
+	lo -= p;
+	t = q * (u64)(b >> 96);
+	p = (u128)(t << 32) << 64;
+	hi -= (t >> 32) + (lo < p);
+	lo -= p;
+	while ((s64)hi < 0) {		/* twice at most */
+		q--;
+		lo += b;
+		hi += lo < b;
+	}
+	*r = lo;
+	return q;
+}
 struct xf xf_div_slow(struct xf a, struct xf b)
 {
-	if (!(u64)b.m && !(u64)a.m) {
-		u64 d = b.m >> 64, q1, q0;
-		u128 r = (u128)(u64)(a.m >> 64) << 63;
+	u128 r = a.m;
+	bool one = r >= b.m;
+	u64 h, l;
 
-		q1 = r / d;
-		r = (u128)(u64)(r % d) << 64;
-		q0 = r / d;
-		a.m = (u128)q1 << 64 | q0 | (r % d != 0);
-		a.e -= b.e;
-	} else {
-		u128 r = a.m, q = 0;
-		bool top = false;
-		int k;
-
-		for (k = 0; k < 128; k++) {
-			q <<= 1;
-			if (top || r >= b.m) {
-				r -= b.m;
-				q |= 1;
-			}
-			top = r >> 127;
-			r <<= 1;
-		}
-		r |= top;
-		a.m = q | (r != 0);
-		a.e -= b.e;
-	}
+	if (one)
+		r -= b.m;
+	h = div_digit(&r, b.m) << 32;
+	h |= div_digit(&r, b.m);
+	l = div_digit(&r, b.m) << 32;
+	l |= div_digit(&r, b.m);
+	a.m = (u128)h << 64 | l;
+	a.e -= b.e;
+	if (one)
+		a.m = (u128)1 << 127 | a.m >> 1 | (l & 1);
+	else
+		a.e--;
+	a.m |= r != 0;
 	a.cls = XF_NORM;
-	xf_norm(&a);
 	return a;
 }
 
@@ -98,17 +125,6 @@ struct xf xf_sqrt(struct xf a)
 	return a;
 }
 
-static struct xf xf_inv(u32 n)
-{
-	static struct xf inv[80];
-
-	if (inv[n].cls != XF_NORM) {
-		struct xf a = xf_int(1), b = xf_int(n);
-
-		inv[n] = xf_div(a, b);
-	}
-	return inv[n];
-}
 static struct xf xf_neg(struct xf a) { a.s ^= 1; return a; }
 static struct xf xf_scale(struct xf a, s32 n) { a.e += n; return a; }
 static int xf_cmpmag(struct xf a, struct xf b)
@@ -118,30 +134,78 @@ static int xf_cmpmag(struct xf a, struct xf b)
 	return a.m < b.m ? -1 : a.m > b.m;
 }
 
+/*
+ * The series are sums in fixed point: 64 bits are enough for the last factor,
+ * 1 and a little more or less, with which the argument is multiplied.
+ */
+static __always_inline u64 mulhi(u64 a, u64 b)
+{
+	u64 h, l;
+
+	mul64(a, b, &h, &l);
+	return h;
+}
+static u64 fixed(struct xf a)			/* |a| < 1, 64 bits behind the point */
+{
+	return a.cls != XF_NORM || a.e < -64 ? 0 : a.e >= 0 ? ~0ULL : (u64)(a.m >> 64) >> (-1 - a.e);
+}
+static struct xf unfixed(u64 v, s32 e)		/* v * 2^(e - 64) */
+{
+	struct xf r = { (u128)v << 64, e - 1, 0, XF_NORM };
+
+	xf_norm(&r);
+	return r;
+}
+/* c[0] + w * (c[1] + w * (c[2] + ... c[n])), or with every other sign changed */
+static __always_inline u64 horner(const u64 *c, u32 n, u64 w, bool alternate)
+{
+	u64 p = c[n];
+
+	while (n--)
+		p = alternate ? c[n] - mulhi(w, p) : c[n] + mulhi(w, p);
+	return p;
+}
+#define F6 6ULL
+#define F12 479001600ULL
+#define F20 2432902008176640000ULL
+#define C(k, n) (u64)(((u128)1 << (64 + (k))) / (n))
+
 static struct xf xf_expm1(struct xf y)		/* |y| < 1 */
 {
-	struct xf sum = y, t = y;
-	u32 k;
+	/* 4 / n! from 3 on */
+	static const u64 c[] = { C(2, F6), C(2, F6 * 4), C(2, F6 * 20), C(2, F6 * 120), C(2, F6 * 840), C(2, F6 * 6720), C(2, F6 * 60480),
+		C(2, F6 * 604800), C(2, F6 * 6652800), C(2, F12), C(2, F12 * 13), C(2, F12 * 182), C(2, F12 * 2730), C(2, F12 * 43680),
+		C(2, F12 * 742560), C(2, F12 * 13366080), C(2, F20 / 20), C(2, F20) };
+	u64 w = fixed(y);
+	struct xf sum;
 
-	for (k = 2; k < 40 && t.cls == XF_NORM && t.e > sum.e - 90; k++) {
-		t = xf_mul(xf_mul(t, y), xf_inv(k));
-		sum = xf_add(sum, t, 0);
-	}
-	return sum;
+	if (y.cls != XF_NORM)
+		return y;
+	if (y.e < -33)
+		return xf_add(y, xf_scale(xf_mul(y, y), -1), 0);
+	sum = xf_add(xf_int(1), xf_scale(y, -1), 0);
+	sum = xf_add(sum, unfixed(mulhi(mulhi(w, w), horner(c, 17, w, y.s)), -2), 0);
+	return xf_mul(y, sum);
 }
-/* z + sg z^3/3 + z^5/5 + sg z^7/7 ... */
+/* z + sg z^3/3 + z^5/5 + sg z^7/7 ..., |z| < 0.415 */
 static struct xf xf_arctan_series(struct xf z, bool alternate)
 {
-	struct xf sum = z, p = z, z2 = xf_mul(z, z);
-	u32 k;
+	static const u64 c[] = { C(1, 3), C(1, 5), C(1, 7), C(1, 9), C(1, 11), C(1, 13), C(1, 15), C(1, 17), C(1, 19), C(1, 21), C(1, 23), C(1, 25), C(1, 27),
+		C(1, 29), C(1, 31), C(1, 33), C(1, 35), C(1, 37), C(1, 39), C(1, 41), C(1, 43), C(1, 45), C(1, 47), C(1, 49), C(1, 51) };
+	struct xf z2 = xf_mul(z, z), t;
+	u32 n;
 
-	for (k = 3; k < 78 && p.cls == XF_NORM && p.e > sum.e - 90; k += 2) {
-		p = xf_mul(p, z2);
-		if (alternate)
-			p.s ^= 1;
-		sum = xf_add(sum, xf_mul(p, xf_inv(k)), 0);
+	if (z.cls != XF_NORM)
+		return z;
+	if (z.e < -33) {
+		t = xf_scale(xf_mul(xf_mul(z, z2), xf_c(0xaaaaaaaaaaaaaaaaULL, 0, 0)), -2);
+	} else {
+		u64 w = fixed(z2);
+
+		n = 64 / (-1 - z2.e) + 1;
+		t = xf_mul(z, unfixed(mulhi(w, horner(c, n < 24 ? n : 24, w, alternate)), -1));
 	}
-	return sum;
+	return alternate ? xf_sub(z, t, 0) : xf_add(z, t, 0);
 }
 static struct xf xf_log2(struct xf x)		/* x > 0 */
 {
@@ -172,26 +236,38 @@ static struct xf xf_atan(struct xf t)		/* 0 <= t <= 1 */
 /* sin or cos of |r| <= pi/4 */
 static struct xf xf_sincos(struct xf r, bool cos)
 {
-	struct xf r2 = xf_mul(r, r), t = cos ? xf_int(1) : r, sum = t;
-	u32 k;
+	static const u64 s[] = { C(2, F6), C(2, F6 * 20), C(2, F6 * 840), C(2, F6 * 60480), C(2, F6 * 6652800), C(2, F12 * 13), C(2, F12 * 2730),
+		C(2, F12 * 742560), C(2, F20 / 20), C(2, (u128)F20 * 21) };
+	static const u64 co[] = { C(4, F6 * 4), C(4, F6 * 120), C(4, F6 * 6720), C(4, F6 * 604800), C(4, F12), C(4, F12 * 182), C(4, F12 * 43680),
+		C(4, F12 * 13366080), C(4, F20) };
+	struct xf r2 = xf_mul(r, r), t;
+	u64 w = fixed(r2);
 
-	for (k = cos ? 1 : 2; k < 40 && t.cls == XF_NORM && t.e > sum.e - 90; k += 2) {
-		t = xf_mul(xf_mul(t, r2), xf_mul(xf_inv(k), xf_inv(k + 1)));
-		t.s ^= 1;
-		sum = xf_add(sum, t, 0);
+	if (cos) {
+		if (r.cls != XF_NORM)
+			return xf_int(1);
+		t = xf_sub(xf_int(1), xf_scale(r2, -1), 0);
+		return xf_add(t, unfixed(mulhi(mulhi(w, w), horner(co, 8, w, true)), -4), 0);
 	}
-	return sum;
+	if (r.cls != XF_NORM)
+		return r;
+	t = r.e < -33 ? xf_scale(xf_mul(r2, xf_c(0xaaaaaaaaaaaaaaaaULL, 0, 0)), -3) : unfixed(mulhi(w, horner(s, 9, w, true)), -2);
+	return xf_sub(r, xf_mul(r, t), 0);
 }
+#undef C
 /* reduce x modulo pi/2; returns the quadrant */
 static u32 xf_reduce(struct xf *x)
 {
+	static struct xf inv;
 	struct xf p2 = xf_scale(XF_PI66, -1), n;
 	u32 fl = 0, q;
 	bool up;
 
 	if (x->cls != XF_NORM || x->e < -1)
 		return 0;
-	n = xf_rint(xf_div(*x, p2), 0, &fl, &up);
+	if (inv.cls != XF_NORM)
+		inv = xf_div(xf_int(1), p2);
+	n = xf_rint(xf_mul(*x, inv), 0, &fl, &up);
 	if (n.cls != XF_NORM)
 		return 0;
 	q = n.e < 127 ? (u32)(n.m >> (127 - n.e)) & 3 : 0;
@@ -572,18 +648,14 @@ static void trig(struct x86_cpu *c, u32 what)
 		return;
 	}
 	q = xf_reduce(&x);
-	s = xf_sincos(x, false);
-	co = xf_sincos(x, true);
-	if (q & 1) {
-		struct xf t = s;
-
-		s = co;
-		co = xf_neg(t);
-	}
-	if (q & 2) {
-		s = xf_neg(s);
-		co = xf_neg(co);
-	}
+	if (what != 1)
+		s = xf_sincos(x, q & 1);
+	if (what)
+		co = xf_sincos(x, !(q & 1));
+	if (q & 2)
+		s.s ^= 1;
+	if ((q + 1) & 2)
+		co.s ^= 1;
 	switch (what) {
 	case 0:
 		setst(c, 0, pack(c, s, false));
@@ -1375,14 +1447,6 @@ static bool wanted(u32 before)
 	return true;
 }
 
-static inline void mul64(u64 a, u64 b, u64 *hi, u64 *lo)
-{
-	u64 al = (u32)a, ah = a >> 32, bl = (u32)b, bh = b >> 32;
-	u64 ll = al * bl, lh = al * bh, hl = ah * bl, mid = (ll >> 32) + (u32)lh + (u32)hl;
-
-	*lo = mid << 32 | (u32)ll;
-	*hi = ah * bh + (lh >> 32) + (hl >> 32) + (mid >> 32);
-}
 /* Round to nearest: m and what is behind it, with the lowest bit set for anything behind that. */
 static inline bool round80(struct fp80 *r, u32 s, s32 e, u64 m, u64 rest)
 {
