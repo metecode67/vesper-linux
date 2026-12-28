@@ -115,7 +115,13 @@ retry:
 		return -EFAULT;
 	}
 	fault = handle_mm_fault(vma, addr, flags, user ? regs : NULL);
-	if (fault_signal_pending(fault, regs))
+	/*
+	 * regs are those of the program, also when it is the kernel that needs
+	 * its memory.  That may fail only if the program ends anyway: an
+	 * execve() that has begun cannot go back for another signal.
+	 */
+	if (user ? fault_signal_pending(fault, regs) :
+		   (fault & VM_FAULT_RETRY) && fatal_signal_pending(current))
 		return -EINTR;
 	if (fault & VM_FAULT_COMPLETED)
 		return 0;
