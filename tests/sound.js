@@ -9,6 +9,7 @@ const recorder = () => {
     constructor() { super(); this.b = new Int16Array(4096); this.n = 0; }
     process([i]) { const c = i[0], d = i[1] || c; for (let k = 0; k < 128; k++) { this.b[this.n++] = c ? (c[k] + d[k]) * 16383 : 0; if (this.n === 4096) { this.port.postMessage(this.b); this.b = new Int16Array(4096); this.n = 0; } } return true; }
   })`;
+  const script = AudioContext.prototype.createScriptProcessor; AudioContext.prototype.createScriptProcessor = function (...a) { tap.page = true; return script.apply(this, a); };
   AudioNode.prototype.connect = function (to, ...a) {
     if (to instanceof AudioDestinationNode && !tap.ctx) {
       tap.ctx = this.context; tap.ctx.audioWorklet.addModule('data:text/javascript,' + encodeURIComponent(code)).then(() => {
@@ -45,7 +46,7 @@ echo ${MP3} | base64 -d > a.mp3`);
     const r = sh('time -p aplay -q a.wav 2>&1'); await wait(2300); const says = await button(), text = await r, s = +(/real (\S+)/.exec(text) || [])[1]; check('before the first click a program plays in time, and the page says what to do', /Click anywhere/.test(says) && s > 2.8 && s < 4, [says, text]); if (SHOT) await p.screenshot({ path: SHOT + '-click.jpg' });
   }
   const play = () => sh('setsid aplay -q long.wav > /dev/null 2>&1 & echo'), end = () => sh('pkill aplay');
-  await play(); await wait(700); check('the first click turns the sound on', await click() && await loud(440) > .4, await button()); await end();
+  await play(); await wait(700); check('the first click turns the sound on', await click() && await loud(440) > .4, await button()); check('the mixer has a thread of its own', !await js(() => tap.page)); await end();
   { const { x, text } = await heard('aplay -q a.wav 2>&1'), t = tone(x, 440, rate); check('aplay', whole(t, 3) && !text, text || t); }
   { const { x, text } = await heard('mpg123 -q a.mp3 2>&1'), t = tone(x, 440, rate); check('mpg123', Math.abs(t.hz - 440) < 1 && !t.gaps && Math.abs(t.len - .6) < .08 && !text, text || t); }
   { const { x, text } = await heard('(aplay -q a.wav & sleep .4; aplay -q b.wav; wait) 2>&1'), l = [440, 660].map(hz => strength(x.subarray(rate, 2.5 * rate), hz, rate)); check('two programs at the same time', l[0] > .4 && l[1] > .4 && !text, text || l); }
