@@ -21,3 +21,12 @@ $(OUT)/w-int128.o: $(EMU)/../lib/int128.c
 $(OUT)/jitdiff.wasm: jitdiff.c gen.h $(WOBJS)
 	$(CC) $(WCFLAGS) -nostdlib -Wl,--no-entry -Wl,--growable-table -Wl,--export-table -Wl,--allow-undefined -Wl,-z,stack-size=1048576 jitdiff.c $(WOBJS) -o $@
 jit: $(OUT)/jitdiff.wasm
+
+# one program without a kernel, to measure translated code; DEFS=-DJIT_STATS counts
+UOBJS = $(addprefix $(OUT)/u-,interp.o decode.o sse.o fpu.o jit.o jit_insn.o) $(OUT)/w-int128.o
+UCFLAGS = $(filter-out -DJIT_THRESHOLD=2 -DJIT_CHECK,$(WCFLAGS)) $(DEFS)
+$(OUT)/u-%.o: $(EMU)/%.c $(wildcard $(EMU)/*.h)
+	$(CC) $(UCFLAGS) -c $< -o $@
+$(OUT)/user.wasm: user.c $(UOBJS)
+	$(CC) $(UCFLAGS) -nostdlib -Wl,--no-entry -Wl,--growable-table -Wl,--export-table -Wl,--allow-undefined -Wl,-z,stack-size=1048576 user.c $(UOBJS) -o $@
+urun: $(OUT)/user.wasm
