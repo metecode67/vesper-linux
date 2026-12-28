@@ -30,7 +30,7 @@ const upload = (list, dir) => guard((async () => {
     if (q && q.left < n * 1.02 && q.more && await ask({ title: 'More room is needed', text: `This is ${mb(n)}, but the browser lets this page store only ${mb(Math.max(0, q.left))} more. Allow more? The browser may ask you, too.`, buttons: ['Cancel', 'Allow more'], parent: null })) { await askRoom(); q = await browserRoom(); }
     if (q && q.left < n * 1.02) throw new Error(`Not enough room: this is ${mb(n)}, and the browser lets this page store only ${mb(Math.max(0, q.left))} more.`);
   }
-  const tops = [...new Set(list.map(f => (f.dir || f.path).split('/')[0]))], label = `Bringing in ${some(tops)}`, r = await bring(label, 'a', dir, list);
+  const tops = [...new Set(list.map(f => (f.dir || f.path).split('/')[0]))], label = `Bringing in ${some(tops)}`, r = await bring(label, 'a', dir, list).catch(e => { if (e.id && fs.up) past.add({ label, id: e.id }); throw e; });
   past.add({ label, id: r.id }); const all = files.length - r.left; if (all > 0) toast(all === 1 ? `“${baseOf(files[0].path)}” is in ${dir}` : `${all.toLocaleString()} files are in ${dir}`);
 })());
 // writes into the file if there is one, and keeps its permissions.  data: text, bytes or a Blob

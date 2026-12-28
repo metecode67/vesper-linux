@@ -131,7 +131,7 @@ function softRun(p, how) {
         soft.jobs.delete(p.id); await softHave(); const app = softApp(p.id);
         if (how === 'install') toast(['', el('b', {}, name), ' is installed. ', app ? el('button', { class: 'btn', onclick: () => runApp(app) }, 'Open') : '']); else toast(`${name} is removed. ${(/, (.*) freed/.exec(rest || err) || [0, ''])[1].replace(/.+/, '$& are free again.')}`);
       } catch (e) {
-        soft.jobs.delete(p.id); if (e.message === GONE) { soft.queue = []; break; }
+        soft.jobs.delete(p.id); if (e.message === GONE) { soft.queue = []; soft.jobs.clear(); again(); break; }
         if (job.stopped) toast([`${name} was not installed. What has been loaded is kept for the next time. `, el('button', { class: 'btn', onclick: () => guard(fs.sh('vpkg clean').then(softHave).then(again)) }, 'Delete it')]);
         else toast([`${name}: ${e.message.replace(/^vpkg: /, '')} `, el('button', { class: 'btn', onclick: () => softRun(p, how) }, 'Try again')], true);
       }
