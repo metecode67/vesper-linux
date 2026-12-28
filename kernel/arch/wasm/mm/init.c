@@ -63,7 +63,17 @@ void switch_mm(struct mm_struct *prev, struct mm_struct *next, struct task_struc
 
 void x86_mm_forget(struct mm_struct *mm) { x86_ctx_forget(&x86, mm, mm->context.slot); }
 
-void x86_tlb_flush_all(void) { x86_tlb_clear(&x86); }
+/* fork() has only taken the right to write away, and keeps mm locked until flush_tlb_mm() */
+static struct mm_struct *forking;
+void x86_mm_forked(struct mm_struct *mm) { forking = mm; }
+void x86_tlb_flush_all(void)
+{
+	if (forking && forking == x86_loaded_mm)
+		x86_tlb_clear_w(&x86);
+	else
+		x86_tlb_clear(&x86);
+	forking = NULL;
+}
 
 void x86_tlb_flush_user(unsigned long start, unsigned long end) { x86_tlb_flush_range(&x86, start, end); }
 
@@ -73,9 +83,9 @@ void x86_tlb_flush_page(unsigned long va)
 
 	va &= PAGE_MASK;
 	if (x86.tlb_r[i].tag == va)
-		x86.tlb_r[i].tag = TLB_INVALID;
+		x86_tlb_drop(&x86, &x86.tlb_r[i]);
 	if (x86.tlb_w[i].tag == va)
-		x86.tlb_w[i].tag = TLB_INVALID;
+		x86_tlb_drop(&x86, &x86.tlb_w[i]);
 	x86_code_unmap(&x86, va);
 }
 
