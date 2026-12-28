@@ -15,7 +15,7 @@ const coarse = matchMedia('(pointer: coarse)'), small = () => space.clientWidth 
 const toast = (msg, bad) => {
   const t = el('div', { class: 'toast' + (bad ? ' bad' : ''), role: bad ? 'alert' : 'none' });
   t.append(...[].concat(msg)); $('#toasts').append(t);
-  const n = $('#toasts').childElementCount; if (n > 4) $('#toasts').firstElementChild.remove();
+  const l = [...$('#toasts').children]; if (l.length > 4) (l.find(x => !x.classList.contains('stay')) || l[0]).remove();      // those that wait for an answer stay as long as they can
   setTimeout(() => t.classList.contains('stay') || t.remove(), bad ? 9000 : 5000);
   return t;
 };

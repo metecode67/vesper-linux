@@ -22,8 +22,10 @@ const remote = REMOTE && (() => {
   const files = [], at = {}; for (const k of ['kernel', 'initrd', 'disk', 'root']) { at[k] = files.length; for (const x of $('#p-' + k).dataset.src.split(' ')) { const [name, size] = x.split(':'); files.push({ name, size: +size }); } }
   const first = [...['initrd', 'disk', 'kernel'].flatMap(k => Array.from({ length: Math.ceil(files[at[k]].size / STEP) }, (_, i) => [at[k], i])), ...[...firstPieces].map(i => [at.root + Math.floor(i / PER), i % PER])];
   const room = 'vesper-room', memory = { get() { try { return JSON.parse(localStorage.getItem(room)); } catch { return null; } }, set(v) { try { localStorage.setItem(room, JSON.stringify(v)); } catch {} }, forget() { try { localStorage.removeItem(room); } catch {} } };
+  // the page that starts without a connection (offline() below) goes together with its pieces, or it would start without them, and delete the new ones
+  const old = () => { if (self.caches) caches.open('vesper-page').then(c => c.delete(new URL('./', location.href).href)).catch(() => {}); };
   const r = new SiteFiles({ files, first, step: STEP, store: typeof indexedDB === 'object' && indexedDB ? new PieceStore() : null, fetch: (...a) => fetch(...a), locks: navigator.locks, memory, estimate: navigator.storage && navigator.storage.estimate && (() => navigator.storage.estimate()), hooks: {
-    lost(on) { toast(on ? 'A part of the system cannot be loaded. Programs wait for it until the connection is back.' : 'The connection is back.', on); },
+    old, lost(on) { toast(on ? 'A part of the system cannot be loaded. Programs wait for it until the connection is back.' : 'The connection is back.', on); },
     renewed(waits) {
       if (waits) { stop(); cover('There is a new version', 'Vesper was renewed on the web server while this page was open. Your files are safe.', [['Load it', () => location.reload(), true]]); }
       else if (!r.told) { r.told = true; toast('There is a new version of Vesper on the web server. This one goes on, but parts of it are missing: save your work, and reload the page.', true); }

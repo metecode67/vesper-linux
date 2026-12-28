@@ -1,4 +1,5 @@
-// The disks of the machine.  rw() gives true or false, or a promise of that when the machine has to wait for the browser.
+// The disks of the machine.  rw() gives true or false, or a promise of that when the browser has to fetch or store something first.  The machine
+// goes on meanwhile and may ask for more, so several may be under way; the kernel sees to it that they do not depend on one another.
 // The read-only one, which comes in pieces of STEP bytes: read(i) gives one, or a promise of it.  Starting takes a small part of them.
 class RomDisk {
   static STEP = 7 << 16; static MOST = 96;       // 458752 bytes are 2^19 characters of text7
@@ -36,15 +37,16 @@ function isZero(b, i, e) {
 /*
  * The writable one.  Its blocks are in a BlockStore; here are the ones used last, and those that are not stored yet.  All that
  * was changed up to some moment goes into one transaction: what is stored is always a state the disk really was in, and the
- * journal of its file system can deal with that.  When MOST blocks wait to be stored, the machine waits, too: so neither the
- * transactions nor the memory they need grow with the files.  Without a store everything stays here.
+ * journal of its file system can deal with that.  When MOST blocks wait to be stored, a write is done only when they are: so
+ * neither the transactions nor the memory they need grow with the files.  Without a store everything stays here.
  */
 class KeptDisk {
   static CACHE = 2048; static MOST = 512; static RETRY = 10000;
   constructor({ size, store, blocks, hold, tell, stored }) {
     Object.assign(this, { size, store, hold, tell, onstored: stored || (() => {}) });
-    this.cache = blocks || new Map(); this.have = new Set(this.cache.keys()); this.dirty = new Set(); this.sending = new Set();
-    this.count = { puts: 0, blocks: 0, ms: 0, flushes: 0, full: 0, reads: 0 }; this.ticket = this.stored = 0; this.waiting = []; this.next = -1; this.ahead = 1; this.timer = 0;
+    this.cache = blocks || new Map(); this.have = new Set(this.cache.keys()); this.dirty = new Set(); this.sending = new Set(); this.unsent = new Map();
+    this.count = { puts: 0, blocks: 0, ms: 0, flushes: 0, full: 0, reads: 0 }; this.ticket = this.stored = 0; this.waiting = []; this.timer = 0;
+    this.coming = new Map(); this.ends = new Map(); this.marks = new Map();       // blocks that are being fetched; what would follow on what was fetched, and how much; where to fetch that
   }
   async open() { if (this.store) { this.have = new Set(await this.store.keys()); this.opened = this.store.opened; this.kept = this.have.size > 0; } }
 
@@ -53,32 +55,33 @@ class KeptDisk {
     const from = Math.floor(off / BLOCK), to = Math.floor((off + b.length - 1) / BLOCK);
     for (let i = from; i <= to; i++)
       if (!this.cache.has(i) && this.have.has(i) && !(wr && i * BLOCK >= off && (i + 1) * BLOCK <= off + b.length))
-        return this.fetch(i).then(() => this.rw(wr, off, b));
+        return this.fetch(i, wr ? i : to).then(() => this.rw(wr, off, b));
     for (let p = 0; p < b.length;) {
       const i = Math.floor((off + p) / BLOCK), o = (off + p) % BLOCK, n = Math.min(BLOCK - o, b.length - p);
       let d = this.cache.get(i);
-      if (d && i !== this.last && this.store) { this.cache.delete(i); this.cache.set(i, d); this.last = i; }      // used last
+      if (d && i !== this.last && this.store) { this.cache.delete(i); this.cache.set(i, d); this.last = i; if (this.marks.has(i)) this.follow(i); }      // used last
       if (wr) {
         if (!d && !this.have.has(i) && isZero(b, p, p + n)) { p += n; continue; }
         if (!d) { this.cache.set(i, d = new Uint8Array(BLOCK)); this.have.add(i); }
-        d.set(b.subarray(p, p + n), o); this.touch(i);
+        this.own(i, d).set(b.subarray(p, p + n), o); this.touch(i);
       } else if (d) b.set(d.subarray(o, o + n), p); else b.fill(0, p, p + n);
       p += n;
     }
     return !wr || this.room();
   }
-  discard(off, len) {                  // zeroes, and whole blocks are given back
+  discard(off, len) {                  // zeroes, and whole blocks are given back -> as rw()
     for (const end = off + len; off < end;) {
       const i = Math.floor(off / BLOCK), o = off % BLOCK, n = Math.min(BLOCK - o, end - off);
       if (this.have.has(i)) {
         let d = this.cache.get(i);
         if (n < BLOCK && !d) return this.fetch(i).then(() => this.discard(off, end - off));
-        if (n < BLOCK) d.fill(0, o, o + n);
+        if (n < BLOCK) (d = this.own(i, d)).fill(0, o, o + n);
         if (n === BLOCK || isZero(d, 0, BLOCK)) { this.cache.delete(i); this.have.delete(i); }
         this.touch(i);
       }
       off += n;
     }
+    return true;
   }
   flush() {                            // -> 0, or the number that `stored` has to reach
     if (!this.store || this.bad || this.gone || this.hold === 'size' || !this.dirty.size && !this.sending.size) return 0;
@@ -86,17 +89,37 @@ class KeptDisk {
   }
 
   // ---- between here and the store
-  touch(i) { if (this.store) { this.dirty.add(i); this.timer ||= setTimeout(() => this.save(), 1200); } }
+  own(i, d) {                          // a block that is about to change.  The transaction under way gets it as it was
+    if (this.unsent.get(i) !== d) return d;
+    this.unsent.set(i, d.slice()); return d;
+  }
+  touch(i) { if (this.store) { this.coming.delete(i); this.dirty.add(i); this.timer ||= setTimeout(() => this.save(), 1200); } }
   room() {
     if (this.dirty.size < KeptDisk.MOST || !this.store || this.bad || this.gone || this.hold === 'size') return true;
     this.save();                       // takes what there is, unless it is at work or not allowed to
     if (this.dirty.size < KeptDisk.MOST) return true; this.count.full++; return new Promise(r => this.waiting.push(r));
   }
-  async fetch(i) {
-    this.count.reads++; this.ahead = i === this.next ? Math.min(32, this.ahead * 2) : 1; this.next = i + this.ahead;
-    for (const [k, d] of await this.store.range(i, i + this.ahead - 1)) if (!this.cache.has(k) && this.have.has(k)) this.cache.set(k, d);
-    if (!this.cache.has(i)) throw new Error(`block ${i} is gone`);
-    this.trim(i);
+  // Block i, those up to `to` that are missing, too, and more behind them when somebody seems to read on and on -> when they are here
+  fetch(i, to = i) {
+    if (this.coming.has(i)) return this.coming.get(i);
+    const more = Math.min(32, (this.ends.get(i) || 0) * 2), most = Math.max(to - i + 1, more); this.ends.delete(i); let n = 1;
+    while (n < most && !this.cache.has(i + n) && !this.coming.has(i + n)) n++;
+    this.count.reads++; this.ends.set(i + n, n); if (this.ends.size > 8) this.ends.delete(this.ends.keys().next().value);
+    if (more >= 8 && n === most) { this.marks.set(i + (n >> 1), i + n); if (this.marks.size > 8) this.marks.delete(this.marks.keys().next().value); }
+    // what was changed meanwhile is no longer `coming` (touch()): the store may have given its old bytes
+    const mine = f => { for (let k = i; k < i + n; k++) if (this.coming.get(k) === p) { this.coming.delete(k); f(k); } };
+    const p = this.store.range(i, i + n - 1).then(l => {
+      const got = new Map(l); let gone = false;
+      mine(k => { const d = got.get(k); if (d && !this.cache.has(k) && this.have.has(k)) this.cache.set(k, d); else if (!d && k === i && this.have.has(k)) gone = true; });
+      if (gone) throw new Error(`block ${i} is gone`);
+      this.trim(i);
+    }, e => { mine(() => {}); throw e; });
+    for (let k = i; k < i + n; k++) this.coming.set(k, p);
+    return p;
+  }
+  follow(i) {                          // half of what was fetched is read: the next part, before somebody waits for it
+    const k = this.marks.get(i); this.marks.delete(i);
+    if (this.have.has(k) && !this.cache.has(k)) this.fetch(k).catch(() => {});       // whoever really needs it gets the error
   }
   trim(but) {
     let n = this.cache.size - this.dirty.size - this.sending.size - KeptDisk.CACHE; if (n <= 0 || !this.store) return;
@@ -123,12 +146,13 @@ class KeptDisk {
           if (this.hold) return;
           // from here to the requests nothing else runs: this is the moment that is stored
           upto = this.ticket; this.sending = this.dirty; this.dirty = new Set();
-          const t = performance.now(); await this.store.put([...this.sending].map(i => [i, this.cache.get(i) || null])); this.count.puts++; this.count.blocks += this.sending.size; this.count.ms += performance.now() - t;
+          const t = performance.now(); for (const i of this.sending) this.unsent.set(i, this.cache.get(i) || null);
+          await this.store.putAll([...this.sending], i => { const d = this.unsent.get(i); if (!this.unsent.delete(i)) throw new Error(`block ${i} is not part of this`); return d; }); this.count.puts++; this.count.blocks += this.sending.size; this.count.ms += performance.now() - t;
           this.sending = new Set(); this.kept = again = true; this.stored = upto;
           if (this.bad) { this.bad = false; this.tell({ t: 'storing', ok: true }); }
           this.trim(); this.after();
         } catch (e) {
-          for (const i of this.sending) this.dirty.add(i);              // or later saves would lack them
+          this.unsent.clear(); for (const i of this.sending) this.dirty.add(i);              // or later saves would lack them
           this.sending = new Set();
           if (e.name === 'InvalidStateError' && again) { again = false; continue; }
           // The machine goes on, and all changes stay here.

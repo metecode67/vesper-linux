@@ -42,7 +42,7 @@ class Machine {
     this.past = 0;                     // what the clock showed when a loaded machine was saved, less what it showed at the start here
     this.waiting = new Map();          // task -> resume function
     this.wake = null;                  // resumes the idle loop
-    this.disks = opts.disks || [];
+    this.disks = opts.disks || []; this.diskAnswers = [];
     this.jitFree = [];
     this.conq = []; this.sizes = []; this.feeding = new Set(); this.full = new Set();
     this.stats = { switches: 0, idles: 0, idleMs: 0, jit: 0, jitBytes: 0, jitLive: 0 };
@@ -67,6 +67,12 @@ class Machine {
   // The kernel owns the tail, we own the head.  Data that does not fit waits
   // here and is retried shortly after.
   diskStored() { if (this.x && !this.halted) this.irq(IRQ.DISK); }
+  // r: true, false, or a promise -> 0: done, 1: failed, 2: host_disk_done() gives the answer after an interrupt
+  diskAsked(id, r) {
+    if (r === true) return 0; if (!r) return 1;
+    const answer = ok => { this.diskAnswers.push(id * 2 + !ok); this.diskStored(); };
+    r.then(answer, e => { this.o.log && this.o.log('disk: ' + e.message); answer(false); }); return 2;
+  }
   consoleInput(port, bytes) {
     const q = this.conq[port] || (this.conq[port] = []);
     if (bytes.length) q.push(bytes);
@@ -139,6 +145,7 @@ class Machine {
     if (!r) return false;
     const i = r >>> 2, R = 131072, head = this.u32[i];
     if (!this.u32[i + 2]) return false;
+    if (msg.length > 65536) { console.warn(`A message of ${msg.length} bytes is too long for the machine`); return true; }     // nobody there reads that much: it would block the others
     if (R - ((head - this.u32[i + 1]) >>> 0) < msg.length + 8) { this.u32[i + 3] = 1; return false; }        // it tells when there is room: a message without a byte
     const b = r + 16;
     this.u32[(b + head % R) >>> 2] = msg.length;
@@ -194,10 +201,11 @@ class Machine {
       },
       host_disk_sectors: d => m.disks[d] ? m.disks[d].size / 512 : 0,
       host_disk_flags: d => m.disks[d] && m.disks[d].readonly ? 1 : 0,
-      host_disk_rw: new S((d, wr, sector, p, n) => { p >>>= 0; const r = m.disks[d].rw(!!wr, sector * 512, m.u8.subarray(p, p + n)); return r === true ? 0 : r ? r.then(ok => ok ? 0 : 1, e => { m.o.log && m.o.log('disk: ' + e.message); return 1; }) : 1; }),
+      host_disk_rw: (d, wr, sector, p, n, id) => { p >>>= 0; return m.diskAsked(id, m.disks[d].rw(!!wr, sector * 512, m.u8.subarray(p, p + n))); },
+      host_disk_done: () => m.diskAnswers.shift() || 0,
       host_disk_flush: d => m.disks[d].flush ? m.disks[d].flush() : 0,
       host_disk_flushed: d => m.disks[d].stored || 0,
-      host_disk_discard: new S((d, sector, n) => m.disks[d].discard ? m.disks[d].discard(sector * 512, (n >>> 0) * 512) : undefined),
+      host_disk_discard: (d, sector, n, id) => m.diskAsked(id, m.disks[d].discard ? m.disks[d].discard(sector * 512, n * 512) : true),
       host_net_tx: (p, n) => { p >>>= 0; m.o.net && m.o.net.fromGuest(m.u8.slice(p, p + n)); },
       host_ctl: (channel, p, n) => { p >>>= 0; m.o.ctl && m.o.ctl(m.u8.slice(p, p + n), channel); },
       host_win_size: (id, w, h) => { m.o.win && m.o.win.size(id, w, h); },
