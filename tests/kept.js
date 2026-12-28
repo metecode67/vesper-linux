@@ -1,17 +1,19 @@
 // node tests/kept.js PAGE.html: the disk that a browser keeps.  A disk made by the published version goes on in this one; the browser is killed while files
 // are written, and every file that was reported as stored is there afterwards; a browser with no more room, or that stores nothing, is told as such.
-// Both versions are opened under the address of the website, because a browser keeps a disk for each address.
+// Both versions come from one server here, because a browser keeps a disk for each address: the page itself, or what the website has.
 'use strict';
-const { chromium } = require('playwright'), fs = require('fs'), os = require('os'), path = require('path'), https = require('https'), { execFileSync } = require('child_process');
-const ORIGIN = 'https://metecode67.github.io', URL_ = ORIGIN + '/vesper-linux/', dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kept-')), user = dir + '/user', page = path.resolve(process.argv[2] || 'vesper.html');
-let bad = 0, served = 0; const check = (n, ok, more = '') => { console.log(ok ? 'ok    ' : 'FAILED', n, ok ? '' : String(more).slice(0, 400)); bad += !ok; return ok; }, wait = ms => new Promise(r => setTimeout(r, ms));
+const { chromium } = require('playwright'), fs = require('fs'), os = require('os'), path = require('path'), http = require('http'), { execFileSync } = require('child_process');
+const SITE = 'https://metecode67.github.io/vesper-linux/', dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kept-')), user = dir + '/user', page = path.resolve(process.argv[2] || 'vesper.html');
+let bad = 0, published = false, ORIGIN; const check = (n, ok, more = '') => { console.log(ok ? 'ok    ' : 'FAILED', n, ok ? '' : String(more).slice(0, 400)); bad += !ok; return ok; }, wait = ms => new Promise(r => setTimeout(r, ms));
 setTimeout(() => { console.log('LIMIT'); process.exit(3); }, +(process.env.T || 600) * 1000);
-execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', dir + '/key', '-out', dir + '/cert', '-days', '2', '-subj', '/CN=metecode67.github.io'], { stdio: 'ignore' });
-const srv = https.createServer({ key: fs.readFileSync(dir + '/key'), cert: fs.readFileSync(dir + '/cert') }, (q, s) => { if (!/^\/vesper-linux\/(\?|$)/.test(q.url)) { s.writeHead(404); s.end(); return; } served++; s.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); fs.createReadStream(page).pipe(s); });
+const srv = http.createServer(async (q, s) => {
+  if (!published) { if (q.url !== '/') { s.writeHead(404); return s.end(); } s.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': fs.statSync(page).size }); return fs.createReadStream(page).pipe(s); }
+  try { const r = await fetch(SITE + q.url.slice(1), { headers: q.headers.range ? { range: q.headers.range } : {} }), h = { 'Cache-Control': 'no-store' }; for (const k of ['content-type', 'content-range', 'accept-ranges']) if (r.headers.get(k)) h[k] = r.headers.get(k); s.writeHead(r.status, h); s.end(Buffer.from(await r.arrayBuffer())); } catch (e) { s.writeHead(502); s.end(); }
+});
 async function open(ours, at = user, init) {
-  const c = await chromium.launchPersistentContext(at, { viewport: { width: 1000, height: 700 }, serviceWorkers: 'block', args: ours ? [`--host-resolver-rules=MAP metecode67.github.io:443 127.0.0.1:${srv.address().port}`, '--ignore-certificate-errors'] : [] });
-  const p = await c.newPage(), cdp = await c.newCDPSession(p), had = served; await cdp.send('Network.setCacheDisabled', { cacheDisabled: true }); if (init) await p.addInitScript(init); p.on('pageerror', e => console.log('page error:', e.message)); await p.goto(URL_);
-  await p.waitForFunction('document.body.dataset.ready==="1"', null, { timeout: 120000 }); if (ours !== served > had) throw new Error('that was the wrong version');
+  const c = await chromium.launchPersistentContext(at, { viewport: { width: 1000, height: 700 }, serviceWorkers: 'block' }); published = !ours;
+  const p = await c.newPage(), cdp = await c.newCDPSession(p); await cdp.send('Network.setCacheDisabled', { cacheDisabled: true }); if (init) await p.addInitScript(init); p.on('pageerror', e => console.log('page error:', e.message)); await p.goto(ORIGIN + '/');
+  await p.waitForFunction('document.body.dataset.ready==="1"', null, { timeout: 120000 }); console.log(ours ? 'this version' : 'the published version', 'has started');
   const sh = s => p.evaluate(async s => new TextDecoder().decode((await vesper.fs.call('exec', '/root', s)).data).trim(), s);
   return { c, p, cdp, sh, kill() { execFileSync('pkill', ['-9', '-f', '--', '--user-data-dir=' + at]); return wait(1500).then(() => c.close()).catch(() => {}); } };
 }
@@ -24,7 +26,7 @@ async function write(t, name, ms) {
 }
 const right = async (t, what) => { const have = new Map((await t.sh('cd /root/k; md5sum *')).split('\n').map(l => l.split(/\s+/).reverse())), l = [...sums].filter(([f, m]) => have.get(f) !== m).map(([f]) => f), e = await errors(t); check(`${what}: all ${sums.size} files are there that were reported as stored`, !l.length && sums.size > 5, l.join(' ')); check('  and the kernel has nothing to complain about', !e, e); };
 (async () => {
-  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  await new Promise(r => srv.listen(0, '127.0.0.1', r)); ORIGIN = `http://127.0.0.1:${srv.address().port}`;
   let t = await open(false); await t.p.waitForTimeout(8000); console.log('the published version wrote', await write(t, 'old', 9000), 'files and was killed');
   t = await open(true); await right(t, 'a disk of the published version'); await t.p.screenshot({ path: `${process.env.SHOT || '/tmp/kept'}-old.jpg`, type: 'jpeg', quality: 60 });
   for (let i = 1; i <= 3; i++) { await t.p.waitForTimeout(3000); console.log('this version wrote', await write(t, 'new' + i, 6000 + i * 1300), 'files and was killed'); t = await open(true); await right(t, `killed while it wrote, ${i}`); }
