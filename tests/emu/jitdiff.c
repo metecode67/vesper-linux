@@ -39,6 +39,9 @@ static u8 data[DSIZE] __attribute__((aligned(4096)));
 static u8 cnt[4096] __attribute__((aligned(4096)));
 static u8 init_data[DSIZE], init_cnt[4096];
 
+static bool calls;		/* programs of gen_calls(): they write into their code */
+static u8 code0[NCODE * 4096];
+
 void *x86_walk(struct x86_cpu *c, u64 va, u32 acc)
 {
 	u64 pg = va & PG_MASK;
@@ -49,7 +52,7 @@ void *x86_walk(struct x86_cpu *c, u64 va, u32 acc)
 		h = data + (pg - DATA);
 	else if (pg == CNT)
 		h = cnt;
-	else if (pg >= CODE && pg < CODE + NCODE * 4096 && !(acc & PF_WRITE))
+	else if (pg >= CODE && pg < CODE + NCODE * 4096 && (!(acc & PF_WRITE) || calls))
 		h = cpages + (pg - CODE);
 	if (!h) {
 		c->cr2 = va;
@@ -138,6 +141,11 @@ static void run(int w, u32 jit)
 	for (k = 0; k < DSIZE / 4096; k++)
 		x86_code_flush_page((u32)data / 4096 + k);
 	x86_code_flush_page((u32)cnt / 4096);
+	if (calls) {
+		for (k = 0; k < NCODE; k++)
+			x86_code_flush_page((u32)cpages / 4096 + k);
+		memcpy(cpages, code0, sizeof(cpages));
+	}
 	memcpy(data, init_data, DSIZE);
 	memcpy(cnt, init_cnt, 4096);
 	x86_tlb_clear(&x86);
@@ -160,7 +168,7 @@ static void run(int w, u32 jit)
 		x86.budget = 3000;
 		e = x86_run(&x86);
 		if (e == EXIT_BUDGET) {
-			if (++turns > 12) {
+			if (++turns > (calls ? jit ? 400 : 40 : 12)) {
 				gave_up = true;
 				break;
 			}
@@ -354,6 +362,144 @@ static void gen_prog(u32 what)
 
 		memcpy(init_cnt + 4 * j, &v, 4);
 	}
+}
+
+/* an instruction without rsp and without faults; many leave some of the flags as they are */
+static void gen_safe(void)
+{
+	static const u8 two[] = { 0x01, 0x03, 0x09, 0x0b, 0x11, 0x13, 0x19, 0x1b, 0x21, 0x23, 0x29, 0x2b, 0x31, 0x33, 0x39, 0x3b, 0x85, 0x87, 0x89 };
+	static const u8 regs[] = { 0, 1, 2, 3, 5, 6, 7 }, shifts[] = { 0, 1, 2, 3, 4, 5, 7 };
+	u8 c[12];
+	u32 n = 0, r = regs[rn(7)], m = 0xc0 | regs[rn(7)];
+
+	if (!m32 && rn(2))
+		c[n++] = 0x48;
+	switch (rn(10)) {
+	case 0: case 1:
+		c[n++] = two[rn(sizeof(two))]; c[n++] = m | r << 3;
+		break;
+	case 2: case 3:			/* inc, dec */
+		c[n++] = 0xff; c[n++] = m | rn(2) << 3;
+		break;
+	case 4:
+		c[n++] = rn(2) ? 0xc1 : 0xd3; c[n++] = m | shifts[rn(7)] << 3;
+		if (c[n - 2] == 0xc1)
+			c[n++] = rn(66);
+		break;
+	case 5:
+		c[n++] = 0x0f; c[n++] = 0x90 + rn(16); c[n++] = m & ~4;
+		break;
+	case 6:
+		c[n++] = 0x0f; c[n++] = 0x40 + rn(16); c[n++] = m | r << 3;
+		break;
+	case 7:
+		c[n++] = 0x83; c[n++] = m | rn(8) << 3; c[n++] = rnd();
+		break;
+	case 8:
+		c[n++] = 0x0f; c[n++] = rn(2) ? 0xaf : 0xa3; c[n++] = m | r << 3;
+		break;
+	default: {
+		static const u8 op[] = { 0x01, 0x03, 0x13, 0x29, 0x39, 0x89, 0x8b, 0xff };
+		u32 a = DATA + (rn(DSIZE - 1024) & ~7);
+
+		c[n++] = op[rn(8)];
+		c[n] = 0x04 | (c[n - 1] == 0xff ? rn(2) : r) << 3; n++;
+		c[n++] = 0x25;
+		memcpy(c + n, &a, 4);
+		n += 4;
+	}
+	}
+	put(c, n);
+}
+
+/*
+ * Functions that call others behind them and return, with translations so small that they call each other.
+ * Some write into the code of the others, while these wait for them to return or not.
+ */
+static void gen_calls(u32 start)
+{
+	u32 nf = 2 + rn(6), f, k, nfix = 0, npatch = 0, ncnt = 0, top;
+	struct { u32 pos, target; bool abs; } fix[256];
+	u32 at[9], patch[64], uses[64], nuses = 0;
+
+	plen = 0;
+#define B(...) do { u8 c_[] = { __VA_ARGS__ }; put(c_, sizeof(c_)); } while (0)
+#define W(v) do { u32 v_ = v; put((u8 *)&v_, 4); } while (0)
+#define TO(f, a) do { fix[nfix].pos = plen; fix[nfix].target = f; fix[nfix++].abs = a; W(0); } while (0)
+	B(0xbc); W(DATA + DSIZE - 64);		/* the first function: the main loop */
+	for (f = 0; f < nf; f++) {
+		u32 n = 2 + rn(7);
+
+		at[f] = plen;
+		top = plen;
+		for (k = 0; k < n && plen < 3300; k++) {
+			u32 to = f + 1 + rn(nf - f), more = f + 1 < nf && to < nf;
+
+			switch (rn(9)) {
+			case 0: case 1:
+				if (more)
+					{ B(0xe8); TO(to, false); }
+				break;
+			case 2:
+				if (more)
+					{ B(0xb8); TO(to, true); B(0xff, 0xd0); }
+				break;
+			case 3:
+				if (more)
+					{ B(0x70 + rn(16), 5, 0xe8); TO(to, false); }
+				break;
+			case 4:			/* a constant that may be changed */
+				B(0xb9 + rn(3)); patch[npatch++ & 63] = plen; W(rnd());
+				break;
+			case 5:
+				if (nuses < 64 && rn(3) == 0) {
+					B(0xc6, 0x04, 0x25); uses[nuses++] = plen; W(0); B(rnd());
+				}
+				break;
+			}
+			gen_safe();
+			if (rn(2))
+				gen_safe();
+		}
+		if (!f || !rn(4)) {		/* a loop */
+			B(0xff, 0x0c, 0x25); W(CNT + 4 * ncnt++);
+			B(0x0f, 0x8f); W(top - (plen + 4));
+		}
+		if (!f) {
+			put(sysc, 2);
+			B(0xf4);
+		} else if (f + 1 < nf && !rn(5)) {	/* others return for this one */
+			if (rn(2))
+				{ B(0xe9); TO(f + 1 + rn(nf - f - 1), false); }
+			else
+				{ B(0x68); TO(f + 1 + rn(nf - f - 1), true); B(0xc3); }
+		} else {
+			B(0xc3);
+		}
+		if (plen < 2400 && rn(2))
+			for (k = rn(600); k--;)
+				B(0xcc);
+		if (plen > 3300)
+			nf = f + 1;
+	}
+	for (k = 0; k < nfix; k++) {
+		u32 t = at[fix[k].target < nf ? fix[k].target : nf - 1], v = fix[k].abs ? CODE + start + t : t - (fix[k].pos + 4);
+
+		memcpy(prog + fix[k].pos, &v, 4);
+	}
+	for (k = 0; k < nuses; k++) {
+		u32 v = npatch ? CODE + start + patch[rn(npatch < 64 ? npatch : 64)] + rn(4) : DATA;
+
+		memcpy(prog + uses[k], &v, 4);
+	}
+	for (k = 0; k < 1024; k++) {
+		u32 v = k ? 1 + rn(4) : 30 + rn(60);
+
+		memcpy(init_cnt + 4 * k, &v, 4);
+	}
+#undef B
+#undef W
+#undef TO
 }
 
 static void dump(u32 off, u32 n)
@@ -577,9 +723,12 @@ u32 EXPORT(test)(u32 seed, u32 count, u32 what, u32 only)
 {
 	u32 t, k, bad = 0, quit = 0, events = 0;
 	static bool inited;
+	extern unsigned int x86_jit_insns;
+	u32 insns = x86_jit_insns;
 
-	m32 = what >= 5;		/* the same five kinds once more */
-	what %= 5;
+	calls = what >= 100;
+	m32 = calls ? what & 1 : what >= 5;	/* the same five kinds once more */
+	what = calls ? 0 : what % 5;
 	sysc[0] = m32 ? 0xcd : 0x0f;	/* int 0x80, syscall */
 	sysc[1] = m32 ? 0x80 : 0x05;
 	seg_ok = true;
@@ -601,12 +750,18 @@ u32 EXPORT(test)(u32 seed, u32 count, u32 what, u32 only)
 
 			memcpy(init_data + k, &v, 8);
 		}
-		gen_prog(what);
+		if (!calls)
+			gen_prog(what);
 		for (k = 0; k < NCODE; k++)
 			x86_code_flush_page((u32)cpages / 4096 + k);
 		memset(cpages, 0xcc, sizeof(cpages));
 		start = 4096 - rn(rn(2) ? 64 : 3000);
+		if (calls) {
+			gen_calls(start);
+			x86_jit_insns = 6 + rn(rn(2) ? 20 : 120);
+		}
 		memcpy(cpages + start, prog, plen);
+		memcpy(code0, cpages, sizeof(cpages));
 		st0.start = CODE + start;
 		for (k = 0; k < 16; k++)
 			st0.r[k] = rn(3) || k == RSP ? good(k) : m32 && k < 8 ? (u32)rval() : rval();
@@ -662,6 +817,7 @@ u32 EXPORT(test)(u32 seed, u32 count, u32 what, u32 only)
 				break;
 		}
 	}
+	x86_jit_insns = insns;
 	s_("ran "); x_(t); s_(" programs (hex), gave up on "); x_(quit); s_(", events "); x_(events); s_(", modules "); x_(njit); s_(", bytes "); x_(jitbytes); s_(", differ "); x_(bad); s_(", live "); x_(live_bytes);
 	flush();
 	return bad;

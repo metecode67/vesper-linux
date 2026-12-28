@@ -31,6 +31,6 @@ x.x86_set_simd(process.env.NOSIMD ? 0 : process.env.NOFMA ? 1 : require('../../w
 imp = { e: { m: x.memory, t: table } };
 for (const k in x) if (k.startsWith('x86_jh_')) imp.e[k.slice(7)] = x[k];
 const t0 = Date.now();
-const bad = x.test(+seed, only !== undefined ? 1 << 30 : +count, ['all', 'int', 'sse', 'x87', 'avx', '32all', '32int', '32sse', '32x87', '32avx'].indexOf(what), only !== undefined ? parseInt(only, 16) : 0xffffffff);
+const bad = x.test(+seed, only !== undefined ? 1 << 30 : +count, what === 'calls' ? 100 : what === '32calls' ? 101 : ['all', 'int', 'sse', 'x87', 'avx', '32all', '32int', '32sse', '32x87', '32avx'].indexOf(what), only !== undefined ? parseInt(only, 16) : 0xffffffff);
 console.log(`${what} seed ${seed}: ${bad} differ, ${Date.now() - t0} ms`);
 process.exit(bad ? 1 : 0);

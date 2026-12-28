@@ -298,9 +298,9 @@ static bool is_hot(struct x86_cpu *c, u64 home, s32 off)
 }
 
 #define COLD_MAX 12		/* cold code is included up to this size */
-#define CALL_MAX 700		/* and functions called up to this one */
+#define CALL_MAX 1600		/* and functions called up to this one, or 7/8 of what may be translated at all */
 
-static u32 n_leaders, w_head, w_tail, n_defer;
+static u32 n_leaders, w_head, w_tail, n_defer, call_max;
 static struct { s32 off; u8 kind; } defer[MAX_BLOCKS * 2];
 
 /*
@@ -372,8 +372,11 @@ static bool predict(struct x86_cpu *c, u64 home, s32 off, struct x86_insn *i)
 
 	if (t->rip != home + off || !in_span(to))
 		return false;
-	if ((i->modrm >> 3 & 7) == 4 && i->base != BASE_RIP && to > off - 0x10000 && to < off + 0x10000)
+	if ((i->modrm >> 3 & 7) == 4 && i->base != BASE_RIP && to > off - 0x10000 && to < off + 0x10000) {
+		/* but it may be a call through a small function, like qsort's: have the target here */
+		add_target(c, home, to, 1 | 2 | D_CALL);
 		return false;
+	}
 	i->pad = 1;
 	i->imm = to;
 	add_target(c, home, to, 1 | 2 | D_CALL);
@@ -432,7 +435,7 @@ static void discover(struct x86_cpu *c, u64 home, s32 start)
 			u32 kind = defer[d].kind;
 
 			off = defer[d++].off;
-			if (n_insns < (kind & D_COLD ? COLD_MAX : CALL_MAX))
+			if (n_insns < (kind & D_COLD ? COLD_MAX : call_max))
 				add_leader(c, home, off, kind & 3);
 			continue;
 		}
@@ -1607,6 +1610,7 @@ void x86_jit_compile(struct x86_cpu *c, struct x86_codepage *cp, struct x86_tb *
 	root_pfn = cp->pfn;
 	insn_limit = next_gen < 3 ? x86_jit_insns : x86_jit_insns < MAX_INSNS / 6 ? x86_jit_insns * 6 : MAX_INSNS;
 again:
+	call_max = insn_limit / 8 * 7 < CALL_MAX ? insn_limit / 8 * 7 : CALL_MAX;
 	n_insns = n_pages = last_page = 0;
 	discover(c, home, start);
 	if (!n_insns)
@@ -1673,6 +1677,7 @@ again:
 	/* twice: the first pass only finds out which registers are used */
 	J.fail = false;
 	J.uses_fp = false;
+	J.lazy = false;
 	J.x87pc = c->fpu.fcw >> 8 & 3;
 	J.fz = next_fz || fz_mode(c);
 	J.frame = false;

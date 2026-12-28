@@ -142,7 +142,7 @@ const handlers = {
         panic: s => { flushOut(); send({ t: 'panic', s }); },
         crash: e => { flushOut(); send({ t: 'crash', s: String(e && e.stack || e) }); },
         log: s => send({ t: 'log', s }),
-        ctl: (b, ch) => send({ t: 'ctl', ch, b }, [b.buffer]), win, gpu: d.gpu ? Gpu.create : null, save: saveState,
+        ctl: (b, ch) => { if (b.length) send({ t: 'ctl', ch, b }, [b.buffer]); else pumpCtl(); }, win, gpu: d.gpu ? Gpu.create : null, save: saveState,
       });
       break;
     } catch (e) { if (!st && d.start && d.memory > 512) { d.memory -= 512; continue; } send({ t: 'crash', s: `${d.memory} MB of memory could not be allocated: ${e.message}` }); return; }
