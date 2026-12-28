@@ -1483,6 +1483,46 @@ static struct root *roots(int *n)
 		closedir(d);
 	return r;
 }
+/* A program that `vpkg run` has started holds a lock on a file with its hash, as long as it goes on: what it needs is not swept away */
+#define RUNNING DB "/running"
+static void hold(struct path *p)
+{
+	char b[512];
+	int f, g;
+
+	mkdirs(RUNNING);
+	snprintf(b, sizeof(b), RUNNING "/%s%s", p->hash, everything ? "+" : "");
+	f = open(b, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+	g = f < 0 ? -1 : fcntl(f, F_DUPFD, 100);	/* this one stays open in the program */
+	if (g >= 0)
+		flock(g, LOCK_SH);
+}
+static struct root *held(struct root *r, int *n)	/* adds these to what is installed */
+{
+	DIR *d = opendir(RUNNING);
+	struct dirent *e;
+	char b[512];
+	int f;
+
+	while (d && (e = readdir(d))) {
+		if (strlen(e->d_name) < HASH)
+			continue;
+		snprintf(b, sizeof(b), RUNNING "/%s", e->d_name);
+		f = open(b, O_RDWR | O_CLOEXEC);
+		if (f >= 0 && flock(f, LOCK_EX | LOCK_NB)) {
+			r = grow(r, (*n + 1) * sizeof(*r));
+			r[*n] = (struct root){ .all = e->d_name[HASH] == '+' };
+			memcpy(r[(*n)++].hash, e->d_name, HASH);
+		} else {
+			unlink(b);
+		}
+		if (f >= 0)
+			close(f);
+	}
+	if (d)
+		closedir(d);
+	return r;
+}
 /*
  * Everyone is root here, and some programs do not like that.  Those built on Chromium start if they may do without their own sandbox
  * (they are in that of the browser already); one processor has to do everything, so no threads that only animate.  Others see
@@ -2029,6 +2069,7 @@ static int cmd_run(int argc, char **argv)
 		unknown(argv[0]);
 	p = install(k, false);
 	snprintf(b, sizeof(b), STORE "/%s/bin/%s", p->name, *k->prog ? k->prog : k->attr);
+	hold(p);
 	execv(b, argv);
 	die("%s: %s", b, strerror(errno));
 	return 1;
@@ -2043,6 +2084,7 @@ static void sweep(void)				/* what nobody needs any more */
 	char b[512];
 	DIR *d;
 
+	r = held(r, &n);
 	for (int i = 0; i < n; i++) {
 		everything = r[i].all;
 		do {		/* what is learnt here is on the disk, unless a description was damaged: then it comes once more */
