@@ -46,6 +46,10 @@ test('a closed window is asked about, and a machine that never answers is given 
   p.quiet = true; c.write(Buffer.from('nobody')); let lost = false; c.onclose = () => { lost = true; }; c.tries = 12; await until(() => lost); assert.equal(net.conns.size, 0);
 });
 
+test('addresses for names: none for a number, and they start again when all are used', () => {
+  const net = new Network({ toGuest: () => true }); for (const n of ['10.0.0.1', '192.168.1', '1.2', 'a.7']) assert.equal(net.lookup(n), 0, n);
+  const a = net.lookup('a.test'); assert.equal(a, 0xc6120001); assert.equal(net.lookup('a.test'), a); net.nextIp = 0xc613ffff; const b = net.lookup('b.test'); assert.equal(b, a); assert.equal(net.names.get(a), 'b.test'); assert.notEqual(net.lookup('a.test'), a);
+});
 test('without a relay, or when it is down, full or refuses, the browser fetches web sites', async () => {
   for (const [does, o, why] of [[null, {}, /no answer/], [null, { code: 1013 }, /nobody more/], [(k, id, d, tell) => { if (k === 1) tell(4, id, [0x48]); }, {}, null]]) {
     const r = relays(does, o), said = [], f = page('from the browser'), net = new Network({ wisp: 'wss://relay.test/', fetch: f, online: (on, w) => said.push([on, w]) });
