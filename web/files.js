@@ -129,7 +129,7 @@ class FileView {
     // Twice on the same name.  The browser's own dblclick wants the same element, and the list may be drawn anew in between
     let last = null; b.addEventListener('click', e => {
       const i = this.itemOf(document.elementFromPoint(e.clientX, e.clientY) || e.target), n = i && i.dataset.n, twice = last && n && last.n === n && (e.detail > 1 || e.timeStamp - last.t < 500) && !e.ctrlKey && !e.shiftKey && !e.metaKey;
-      last = twice || !n ? null : { n, t: e.timeStamp }; if (twice) this.open(n);
+      last = twice || !n || e.ctrlKey || e.shiftKey || e.metaKey ? null : { n, t: e.timeStamp }; if (twice) this.open(n);
     });
     b.addEventListener('contextmenu', e => { e.preventDefault(); const i = this.itemOf(e.target); if (i && !this.sel.has(i.dataset.n)) this.select([i.dataset.n]); else if (!i) this.select([]); this.menu(e.clientX, e.clientY, !!i); });
     b.addEventListener('keydown', e => this.key(e));

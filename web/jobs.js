@@ -59,7 +59,7 @@ const past = {
   async undo() {
     const o = this.done.pop(); if (!o) return toast('There is nothing to undo.');
     if (o.back) await o.back(); else { const [left, lost] = (await jobs.run(`Undoing: ${o.label}`, 'undo', o.id)).text.split(' ').map(Number); if (left) toast(`${left === 1 ? 'One item was' : `${left} items were`} changed or replaced since, and stayed as it is.`); if (lost) toast(`${lost === 1 ? 'One file' : `${lost} files`} that had been replaced could not be brought back.`, true); }
-    if (o.again) this.undone.push(o); toast(`Undone: ${o.label}`);
+    if (o.again) this.undone.push(o); if (this.said) this.said.remove(); this.said = toast(`Undone: ${o.label}`);
   },
   async redo() { const o = this.undone.pop(); if (!o) return toast('There is nothing to do again.'); const rest = this.undone; this.undone = []; try { await o.again(); } finally { this.undone = rest; } },
 };
