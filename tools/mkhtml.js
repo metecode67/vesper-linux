@@ -39,7 +39,7 @@ else require('child_process').execFileSync('clang', ['--target=wasm32-unknown-un
   '-idirafter', 'build/linux/include/linux', '-Wl,--no-entry', '-Wl,-z,stack-size=65536', '-Wl,--export=__heap_base', 'web/unpack.c', '-o', 'build/unpack.wasm'], { stdio: 'inherit', cwd: R });
 const inline = f => `Uint8Array.from(atob('${rd(f).toString('base64')}'), c => c.charCodeAt(0))`;
 const worker = strip(['tls', 'net', 'tgsi', 'gpu', 'gpudraw', 'text7', 'flat', 'soundcard', 'machine', 'blocks', 'disk', 'unpack', 'worker'].map(f => txt(`web/${f}.js`)).join('\n').replace('/*@chacha*/', () => `useChaCha(() => ${inline('build/chacha.wasm')}, () => ${inline('build/chacha0.wasm')});`).replace('/*@unpack*/null', () => inline('build/unpack.wasm')));
-const ui = strip("(() => {\n'use strict';\n" + ['blocks', 'text7', 'base', 'site', 'system', 'icons', 'desk', 'apps', 'mixer', 'sound', 'term', 'files', 'text', 'editor', 'media', 'webmedia', 'webscript', 'browser', 'guest', 'panel', 'touch', 'software', 'windows', 'monitor', 'state', 'main'].map(f => txt(`web/${f}.js`)).join('\n') + '\n})();').replace("/*@wisp*/''", () => JSON.stringify(txt('tools/wisp.py')).replace(/</g, '\\x3c')).replace('/*@apps*/[]', () => JSON.stringify(JSON.parse(txt('distro/apps.json'))));
+const ui = strip("(() => {\n'use strict';\n" + ['blocks', 'text7', 'base', 'site', 'system', 'icons', 'desk', 'apps', 'netui', 'mixer', 'sound', 'term', 'files', 'text', 'editor', 'media', 'webmedia', 'webscript', 'browser', 'guest', 'panel', 'touch', 'software', 'windows', 'monitor', 'state', 'main'].map(f => txt(`web/${f}.js`)).join('\n') + '\n})();').replace("/*@wisp*/''", () => JSON.stringify(txt('tools/wisp.py')).replace(/</g, '\\x3c')).replace('/*@apps*/[]', () => JSON.stringify(JSON.parse(txt('distro/apps.json'))));
 const data = { kernel: take('kernel', () => gz(rd('build/vmlinux.wasm'))), root: take('root', () => rd(env('ROOT') || 'build/root.sqfs')), initrd: take('initrd', () => gz(rd('build/initrd.cpio'))), disk: take('disk', () => gz(sparse('build/disk.img'))) };
 // a running machine can only go on with the very same kernel and programs
 const machine = [data.kernel, data.root].reduce((h, b) => h.update(b), require('crypto').createHash('sha256')).digest('hex').slice(0, 16);
@@ -59,6 +59,7 @@ if (env('SITE')) {
     return tag('p-' + k, `${k === 'root' ? about : ''} data-src="${l.join(' ')}"`);
   });
   fs.writeFileSync(path.join(out, 'index.html'), page.replace('</title>', () => '</title>\n<meta name="description" content="A Linux distribution in a web page: a real Linux kernel compiled to WebAssembly, with a desktop, Wayland, X11, Windows and Java programs.">').replace('<!--@meta-->\n', () => meta.join('')).replace('<!--@payload-->\n', () => tag('p-worker', '', worker)));
+  fs.writeFileSync(path.join(out, 'sw.js'), txt('web/sw.js'));
   fs.writeFileSync(path.join(out, '.nojekyll'), ''); console.log(out, id); process.exit(0);
 }
 const [before, after] = page.replace('<!--@meta-->\n', () => tag('p-root', about)).split('<!--@payload-->\n');
