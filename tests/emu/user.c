@@ -131,8 +131,7 @@ void *x86_walk(struct x86_cpu *c, u64 va, u32 acc)
 	    acc & PF_WRITE ? &c->tlb_w[(va >> 12) & (TLB_SIZE - 1)] : &c->tlb_r[(va >> 12) & (TLB_SIZE - 1)];
 	if (acc & PF_INSTR)
 		x86_note_code(c, va);
-	t->tag = pg;
-	t->add = (u64)h - pg;
+	x86_tlb_set(c, t, pg, h);
 	return (void *)(h + (va & 4095));
 }
 
