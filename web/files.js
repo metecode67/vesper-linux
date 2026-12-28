@@ -126,12 +126,15 @@ class FileView {
     Object.assign(this, { path: null, entries: [], byName: new Map(), sel: new Set(), shown: [], drawn: new Map(), rows: new Map(), geo: null, find: '', asked: 0, going: 0, got: 0 }, o);
     const b = this.el; b.classList.add('fileview'); b.tabIndex = 0; b.setAttribute('role', 'listbox'); b.setAttribute('aria-multiselectable', 'true'); this.id = 'files' + ++views;
     b.addEventListener('pointerdown', e => this.down(e));
-    // Twice on the same name.  The browser's own dblclick wants the same element, and the list may be drawn anew in between
+    // A finger opens with one tap; with "Select more" of the menu taps choose instead, until nothing is chosen any more.
+    // A mouse clicks twice on the same name.  The browser's own dblclick wants the same element, and the list may be drawn anew in between
     let last = null; b.addEventListener('click', e => {
-      const i = this.itemOf(document.elementFromPoint(e.clientX, e.clientY) || e.target), n = i && i.dataset.n, twice = last && n && last.n === n && (e.detail > 1 || e.timeStamp - last.t < 500) && !e.ctrlKey && !e.shiftKey && !e.metaKey;
+      const i = this.itemOf(document.elementFromPoint(e.clientX, e.clientY) || e.target), n = i && i.dataset.n;
+      if (this.finger) { if (e.target.closest('.head') || e.timeStamp - this.finger > 500) return; if (!n) this.select([]); else if (this.picking && this.sel.size) { if (!this.sel.delete(n)) this.sel.add(n); this.at = n; this.mark(); } else { this.select([n]); this.open(n); } return; }
+      const twice = last && n && last.n === n && (e.detail > 1 || e.timeStamp - last.t < 500) && !e.ctrlKey && !e.shiftKey && !e.metaKey;
       last = twice || !n || e.ctrlKey || e.shiftKey || e.metaKey ? null : { n, t: e.timeStamp }; if (twice) this.open(n);
     });
-    b.addEventListener('contextmenu', e => { e.preventDefault(); const i = this.itemOf(e.target); if (i && !this.sel.has(i.dataset.n)) this.select([i.dataset.n]); else if (!i) this.select([]); this.menu(e.clientX, e.clientY, !!i); });
+    b.addEventListener('contextmenu', e => { e.preventDefault(); this.picking = false; const i = this.itemOf(e.target); if (i && !this.sel.has(i.dataset.n)) this.select([i.dataset.n]); else if (!i) this.select([]); this.menu(e.clientX, e.clientY, !!i); });
     b.addEventListener('keydown', e => this.key(e));
     b.addEventListener('dragstart', e => {
       const i = this.itemOf(e.target); if (!i) return e.preventDefault();
@@ -235,8 +238,9 @@ class FileView {
   down(e) {
     if (e.target.closest('.head')) return;
     const i = this.itemOf(e.target); if (!this.desktop || !i) this.el.focus({ preventScroll: true });
+    this.finger = e.pointerType === 'touch' && e.timeStamp; if (i) i.draggable = !this.finger;      // else a long press would drag instead of opening the menu
     if (e.button === 1 && i) { const x = this.get(i.dataset.n); if (x && x.type === 'd') { e.preventDefault(); if (this.newTab) this.newTab(this.pathOf(x.name)); } return; }
-    if (e.button) return;
+    if (e.button || this.finger) return;
     const n = i && i.dataset.n;
     if (i) {
       if (e.shiftKey && this.at) { const l = this.shown.map(x => x.name), a = l.indexOf(this.at), b = l.indexOf(n), r = l.slice(Math.min(a, b), Math.max(a, b) + 1), keep = this.at; this.select(e.ctrlKey ? [...this.sel, ...r] : r); this.at = keep; }
@@ -247,7 +251,7 @@ class FileView {
     }
     // a rubber band
     const old = e.ctrlKey ? new Set(this.sel) : new Set(), r0 = this.el.getBoundingClientRect(), x0 = e.clientX - r0.left, y0 = e.clientY - r0.top + this.el.scrollTop, left = this.el.scrollLeft, bars = [r0.left + this.el.clientWidth, r0.top + this.el.clientHeight]; this.select([...old]);
-    if (e.clientX > bars[0] || e.clientY > bars[1] || e.pointerType === 'touch') return;
+    if (e.clientX > bars[0] || e.clientY > bars[1]) return;
     const band = el('div', { class: 'band' }), list = this.shown.map((x, i) => ({ n: x.name, ...this.box(i) }));
     this.el.append(band);
     track(e, ev => {
@@ -318,7 +322,7 @@ class FileView {
       '-', { label: 'Paste', icon: 'paste', key: 'Ctrl+V', off: !clip.mode, run: () => this.act('paste') }, { label: 'Paste as links', icon: 'link', off: !clip.mode, run: () => this.act('link') }, { label: 'Upload from your computer', icon: 'upload', sub: () => uploadMenu(this.path) }, '-', { label: 'Select all', key: 'Ctrl+A', run: () => this.select(this.shown.map(x => x.name)) }, { label: 'Open a terminal here', icon: 'terminal', run: () => termAt(this.path) },
       ...(this.desktop ? ['-', { label: 'Change the wallpaper…', icon: 'image', run: () => openSettings('look') }] : ['-', { label: 'Arrange by', sub: () => sortMenu() }, { label: 'Hidden files', key: 'Ctrl+H', check: cfg.hidden, run: () => { cfg.hidden = !cfg.hidden; saveCfg(); redrawFiles(); } }, { label: 'Properties…', icon: 'info', run: () => properties([this.path]) }])];
   }
-  menu(x, y, item) { popup(item ? this.fileMenu() : this.spaceMenu(), x, y); }
+  menu(x, y, item) { popup(!item ? this.spaceMenu() : this.finger ? [...this.fileMenu(), '-', { label: 'Select more', icon: 'check', run: () => { this.picking = true; } }] : this.fileMenu(), x, y); }
 }
 const sortMenu = () => [...Object.entries(cols).map(([k, [n]]) => ({ label: n, check: cfg.sort === k, run: () => { cfg.sort = k; saveCfg(); redrawFiles(); } })), '-', { label: 'The other way round', check: cfg.down, run: () => { cfg.down = !cfg.down; saveCfg(); redrawFiles(); } }];
 const zoomFiles = d => { cfg.zoom = d ? clamp(cfg.zoom + d, 0, 4) : 2; saveCfg(); redrawFiles(); };
