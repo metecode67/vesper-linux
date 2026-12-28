@@ -144,6 +144,7 @@ class Machine {
     if (!r) return false;
     const i = r >>> 2, R = 131072, head = this.u32[i];
     if (!this.u32[i + 2]) return false;
+    if (msg.length > 65536) { console.warn(`A message of ${msg.length} bytes is too long for the machine`); return true; }     // nobody there reads that much: it would block the others
     if (R - ((head - this.u32[i + 1]) >>> 0) < msg.length + 8) { this.u32[i + 3] = 1; return false; }        // it tells when there is room: a message without a byte
     const b = r + 16;
     this.u32[(b + head % R) >>> 2] = msg.length;
