@@ -1,12 +1,12 @@
 // Pictures, music and films, documents: shown and played by the browser around us, at its full speed.
 Object.assign(G, { pause: '<path d="M8 5v14M16 5v14" stroke-width="3.500"/>', prev: '<path d="M18 6v12l-9-6zM6 6v12"/>', next: '<path d="M6 6v12l9-6zM18 6v12"/>', subs: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 15h5M15 15h2M7 11.500h2M12 11.500h5"/>', turnl: '<path d="M7 5L3.500 8.500 7 12M4 8.500h9a6 6 0 1 1-6 6"/>', turnr: '<path d="M17 5l3.500 3.500L17 12M20 8.500h-9a6 6 0 1 0 6 6"/>', flip: '<path d="M12 3v18M9 7L3 17h6zM15 7l6 10h-6z"/>' });
-const PIECE = 4 << 20;
+const PART = 4 << 20;
 // A file as a Blob, in pieces, so that filesd can answer others in between and the memory of the page does not hold it all.  gone(): stop
 async function fileBlob(path, { type = MIME[extOf(path)] || '', progress = () => {}, gone = () => false } = {}) {
   const f = typeof hostFile === 'function' ? await hostFile(path) : null; if (f) return f.slice(0, f.size, type);
   const [st] = await fs.stat(path); if (!st) throw new Error(`${baseOf(path)} is not there`); if (st.type !== '-') throw new Error(`${baseOf(path)} is not a file`);
-  const done = [], read = async at => { const l = []; let n = 0; await fs.call('read', path, at, PIECE, { onpart: d => { l.push(d.slice()); n += d.length; } }); return [new Blob(l), n]; };
-  for (let at = 0, next = null, now = read(0); ; at += PIECE, now = next) { next = at + PIECE < st.size ? read(at + PIECE) : null; if (next) next.catch(() => {}); const [b, n] = await now; if (gone()) throw new Error('Stopped'); done.push(b); progress(at + n, st.size); if (!next) break; }
+  const done = [], read = async at => { const l = []; let n = 0; await fs.call('read', path, at, PART, { onpart: d => { l.push(d.slice()); n += d.length; } }); return [new Blob(l), n]; };
+  for (let at = 0, next = null, now = read(0); ; at += PART, now = next) { next = at + PART < st.size ? read(at + PART) : null; if (next) next.catch(() => {}); const [b, n] = await now; if (gone()) throw new Error('Stopped'); done.push(b); progress(at + n, st.size); if (!next) break; }
   return new Blob(done, { type });
 }
 // the files of these kinds in the same folder, in the order of the window they were opened from
@@ -131,7 +131,7 @@ class Player {
       on('loadedmetadata', () => { if (!trying) begun(); });
       // a long film comes in pieces while it plays, so it starts at once and does not fill the memory
       const [st] = film && typeof feedMedia === 'function' && !(typeof hostFile === 'function' && await hostFile(path)) ? await fs.stat(path) : [], go = () => m.play().catch(e => { if (here() && e.name === 'NotAllowedError') this.tick(); }); if (!here()) return;
-      if (st && st.size > PIECE) { trying = true; try { await feedMedia(m, { size: st.size, read: async (a, b) => { if (!here()) throw new Error('Stopped'); return (await fs.call('read', path, a, b - a)).data; } }); if (here()) { trying = false; begun(); go(); this.subtitles(path, here); } return; } catch { if (!here()) return; trying = false; m.removeAttribute('src'); } }
+      if (st && st.size > PART) { trying = true; try { await feedMedia(m, { size: st.size, read: async (a, b) => { if (!here()) throw new Error('Stopped'); return (await fs.call('read', path, a, b - a)).data; } }); if (here()) { trying = false; begun(); go(); this.subtitles(path, here); } return; } catch { if (!here()) return; trying = false; m.removeAttribute('src'); } }
       const blob = await fileBlob(path, { gone: () => !here(), progress: (n, all) => { if (here() && all > 8e6 && n < all) { if (film) this.say(`Loading, ${Math.round(n / all * 100)}%`, `${mb(all)}`); this.time.textContent = `${Math.round(n / all * 100)}%`; } } }); if (!here()) return;
       m.src = this.url(blob); go(); if (film) this.subtitles(path, here); else readTags(blob).then(t => { if (here()) this.cover(t, name); });
     } catch (e) { if (here()) this.say('This file could not be read', e.message); }

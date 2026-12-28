@@ -271,7 +271,7 @@ class WebTab {
   busy(on, what = '') { this.loading = on; this.what = what; this.tab.classList.toggle('busy', on); this.win.tell(); }
   stop() { if (this.id) this.end(this.id); this.id = null; this.forget(this.next); this.next = null; this.run = null; clearTimeout(this.timer); this.busy(false); }
   end(id) { fs.send('0', 'webstop', id); }
-  forget(P) { if (P) { for (const id of P.asked.values()) if (id) this.end(id); P.asked.clear(); } }
+  forget(P) { if (P) { P.gone = true; for (const id of P.asked.values()) if (id) this.end(id); P.asked.clear(); } }
   leave() { const P = this.page; this.page = null; this.forget(P); if (P && P.port) P.port.close(); }          // the page is gone, and what it asked for with it
   // P: what holds for this page as long as it is there, whatever the tab does next: { url, origin, inner: does it come from this machine or a private network?, entry, asked }
   static page(url, inner, entry) { return { url, origin: new URL(url).origin, inner, entry, asked: new Map(), key: crypto.getRandomValues(new Uint32Array(4)).join('') }; }
@@ -357,7 +357,7 @@ class WebTab {
   }
   // Of its own site a page gets WebSockets with the cookies.  Others see where they come from (Origin), and decide
   async socket(m, P, say) {
-    const u = new URL(real(m.sock)), own = new URL(P.url), same = u.host === own.host && u.protocol === own.protocol.replace('http', 'ws'); let r; if (!/^wss?:$/.test(u.protocol) || inside(u) && !same || P.asked.size > 200) throw new Error('not allowed');
+    const u = new URL(real(m.sock)), own = new URL(P.url), same = u.host === own.host && u.protocol === own.protocol.replace('http', 'ws'); let r; if (!/^wss?:$/.test(u.protocol) || inside(u) && !same || P.gone || P.asked.size > 500) throw new Error('not allowed');
     const l = (Array.isArray(m.protocols) ? m.protocols : []).filter(x => /^[\w.+~|!#$%&'*^`-]+$/.test(x)); await fs.call('websock', u.href, webHeads(new Map([['user-agent', WEBUA], ['origin', P.origin], ...(l.length ? [['sec-websocket-protocol', l.join(', ')]] : [])])), same ? P.inner ? '1' : '1o' : 'o',
       { id: id => P.asked.set(m.id, id), onpart: d => { if (r) { d = d.slice(); say({ part: d.buffer }, [d.buffer]); } else { r = webHead(d); if (r.status === 101) say({ status: 101, protocol: r.get('sec-websocket-protocol') }); else say({ err: 'refused' }); } } });
   }
@@ -367,7 +367,7 @@ class WebTab {
     const mine = P.asked, no = () => { throw new Error('not allowed'); }, drop = /^(cookie|host|origin|referer|connection|content-length|user-agent|accept-encoding|sec-.*|proxy-.*)$/i, at = P.url, own = P.origin;
     let u = new URL(real(m.get || m.load)), method = String(m.method || 'GET').toUpperCase(), body = m.body ?? null, headers = (m.headers || []).map(x => [String(x[0]), String(x[1])]).filter(x => !drop.test(x[0])), who = own, away_ = false;
     for (let n = 0; n < 20; n++) {
-      const same = !away_ && u.origin === own; if (!/^https?:$/.test(u.protocol) || inside(u) && !same) no();
+      if (P.gone || mine.size > 3000) no(); const same = !away_ && u.origin === own; if (!/^https?:$/.test(u.protocol) || inside(u) && !same) no();
       if (!same && (!/^(GET|HEAD|POST)$/.test(method) || headers.some(([k, v]) => !/^(accept|accept-language|content-language|content-type|range)$/i.test(k) || /^range$/i.test(k) && !/^bytes=\d+-\d*$/.test(v) || /content-type/i.test(k) && !/^(text\/plain|multipart\/form-data|application\/x-www-form-urlencoded)/i.test(v)))) no();
       let next = null, bad = false, told = false; const stop = () => { bad = true; const id = mine.get(m.id); if (id) this.end(id); };
       const r = await webGet(u.href, { method, body, how: 'm' + (P.inner && same ? '' : 'o') + (same && !m.omit ? '1' : ''), headers: [...headers, ['referer', same ? at.split('#')[0] : own + '/'], ...(same && /^(GET|HEAD)$/.test(method) ? [] : [['origin', who]])], id: id => { mine.set(m.id, id); },

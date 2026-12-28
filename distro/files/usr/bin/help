@@ -1,0 +1,138 @@
+#!/bin/bash
+# help [TOPIC|COMMAND]: what one can do here, with examples.  In a shell, "help cd" goes on to tell about the shell's own commands (~/.bashrc)
+# --shell: only what is known here; the exit status says whether it was a topic.  --test prints the examples that run by themselves (tests/terminal.js); behind the others is a w (a window, a key, or an end by hand), n (the network) or x (needs a file of yours)
+topics() { cat <<'T'
+=files	Files and folders
+ls -l	what is in this folder, with sizes and dates; `ls -a` shows hidden files, too
+cd /usr/share	go to a folder; `cd` alone goes home, `cd ..` one up, `cd -` back
+cat /etc/os-release	show a short file
+less /etc/profile	read a long one: space goes on, / finds a word, q leaves	w
+nano notes.txt	write a text: Ctrl+O and Enter save, Ctrl+X leaves	w
+echo hello > notes.txt	write what a command prints into a file; >> adds to it
+cp notes.txt copy.txt	copy a file; `cp -r` copies a folder
+mv copy.txt old.txt	give it another name, or put it into another folder
+rm old.txt	delete a file for good; `rm -r` deletes a folder with all that is in it
+mkdir -p new/folder	make a folder
+find . -name '*.txt'	look for files by their names
+grep -rn hello .	look for a word in all files of this folder
+tar -czf all.tar.gz notes.txt	pack files; `tar -xf all.tar.gz` unpacks, and so do `unzip` and `7z x`
+du -sh /usr/share	how much space a folder takes; `ncdu` shows what is large
+df -h /	how much space is left
+mc	two folders side by side, to copy and move with F5 and F6	w
+open .	this folder as a window; `open FILE` shows a text, a picture, a song or a film	w
+dl notes.txt	save a file on your computer. The other way: drop it on the page	w
+
+=software	More programs
+vpkg search editor	look through about 20,000 programs; "Software" in the menu does the same with the mouse	n
+vpkg install nodejs	get one, with everything it needs	n
+vpkg run cowsay hello	use one without installing it	n
+vpkg list	what is installed; `vpkg remove NAME` takes it away again
+vpkg info nodejs	what it is, how large, and where it comes from	n
+pip install rich	packages for Python; npm comes with nodejs	n
+apk add lynx	packages of Alpine Linux, which the system is made of	n
+chmod +x program	make a downloaded Linux program ready to run, then: `./program`. AppImages and 32-bit programs, too	x
+
+=windows	Programs for Windows
+wine notepad	a small one that is there already, like `winemine` and `winefile`	w
+wine setup.exe	install or start one; a double-click in the file manager does the same	x
+winecfg	settings, such as the version of Windows that programs see	w
+wine reg query HKCU	look into the registry	w
+wineserver -k	end all Windows programs, also those that hang	w
+ls ~/.wine/drive_c	the C: drive, once a program has run	x
+"Windows Programs" in the menu shows what is installed and what runs, ends or removes it, and has settings for old games.
+
+=net	The internet
+curl https://pypi.org/simple/six/	show what an address answers; `curl -O` or `wget` save it as a file	n
+git clone https://github.com/lua/lua	get a project	n
+ssh NAME@COMPUTER	a shell on another computer; `scp` copies files	x
+open https://example.org	show a site in the window "Web"	w
+python3 -m http.server	show this folder as a web site; `open 8000` in another tab looks at it	w
+ip address	the network card of this machine
+nslookup example.org	the number behind a name	n
+Most of this goes through a relay, a small server that connects the page with the internet. If something cannot be reached, look into
+Settings, Network: there you can choose another one, or run your own.
+
+=code	Write and run programs
+nano hello.c	write one; or right-click a folder in the file manager and make a new file	w
+tcc -run /usr/share/vesper/examples/hello.c	run a C program at once; `tcc hello.c -o hello` makes a file of it
+python3 -c 'print(2**200)'	Python; without anything behind it, it answers line by line, Ctrl+D ends it
+java /usr/share/vesper/examples/Clock.java	Java 25, here with a window of its own; `jshell` answers line by line	w
+qjs -e 'console.log(6 * 7)'	JavaScript; `vpkg install nodejs` gets Node.js
+lua5.4 /usr/share/vesper/examples/life.lua	Lua; Ctrl+C ends it	w
+sqlite3 :memory: 'select 6 * 7'	a database in a file, or only in memory
+strace -c ls	see what a program asks of the kernel
+git init project	keep the history of your work
+More examples are in /usr/share/vesper/examples. For larger languages: vpkg install go, gcc, rustc, ghc, ...
+
+=programs	What is running
+htop	all programs, how much they take, F9 ends one; "System monitor" in the menu does the same	w
+ps aux	the same as a list
+pkill -f NAME	end programs by name; `kill NUMBER` ends one by the number that ps shows	x
+sleep 5 &	run something and go on typing; `fg` brings it to the front, `jobs` lists them
+watch -n 1 date	run something every second	w
+time ls	how long something takes
+tmux	several shells in one terminal, which stay when it is closed; `tmux attach` comes back	w
+free -m	how much memory is used, in MB
+
+=terminal	This window and its keys
+Tab	finishes a command or a file name; twice: shows what there is
+Up, Down	earlier commands; with letters typed, only those that start with them. Ctrl+R searches all
+Ctrl+C	ends the program that runs; Ctrl+D says that there is no more to type, and closes a shell
+Ctrl+Shift+C, V	copy and paste; the middle button pastes what is selected
+Ctrl+Shift+F	finds text in the output
+Ctrl+Shift+Enter	a new tab, in the same folder; Alt+1 to Alt+9 go to a tab
+Ctrl+Shift+N	a new window, in the same folder
+Ctrl+Shift+Up	goes back to the command before, and Down to the next
+Ctrl+plus, minus	larger and smaller letters; Ctrl+0 is the usual size
+Ctrl+Alt+T	a terminal, from anywhere on the desktop
+The button with the lines in the title bar has the rest: colours, text size, "Copy the last output".
+
+=save	What is kept
+sync	write everything into the browser now; it happens by itself after two seconds, too
+dl notes.txt	save one file on your computer	w
+history	what you typed, also last time
+poweroff	turn the machine off; the page starts it again	w
+Files you change are kept in this browser, for this site. If you clear its data, they are gone, so copy what matters: Settings, Save and load
+makes a file of the whole disk, or of the machine with all programs that are open. "Sleep" in the menu does that inside the browser.
+
+=fun	For fun
+doom	arrow keys walk, Ctrl fires, Space opens doors	w
+minecraft	1.8.9, if you have bought it. The first start loads it from Mojang	n
+nethack	a dungeon made of letters	w
+glxgears	3D, drawn by the graphics card of your computer	w
+vfetch	shows off this machine
+cmatrix	green rain; q ends it	w
+sl	for those who type `ls` too fast	w
+figlet Vesper	large letters
+T
+}
+[ -t 1 ] && c=1 || c=; cols=$(stty size 2>/dev/null < /dev/tty | cut -d' ' -f2); case $cols in ''|0) cols=80;; esac
+[ "$1" = --test ] && { topics | awk -F '\t' '/^=/ { t = $1 } NF == 2 && t != "=terminal" && !/^=/ { print $1 }'; exit; }
+shell=; [ "$1" = --shell ] && { shell=1; shift; }
+topics | awk -F '\t' -v shell="$shell" -v want="$1" -v cols="$cols" -v colour="$c" '
+BEGIN { if (colour) { A = "\033[38;5;215m"; D = "\033[38;5;245m"; O = "\033[0m" } if (cols < 40) cols = 40; if (cols > 110) cols = 110; W = cols > 90 ? 34 : cols > 70 ? 28 : 18
+	if (want == "") printf "\n  %sWhat would you like to do?%s\n\n", A, O }
+# text in lines of n letters, `like this` in colour; the first line follows what is there already
+function wrap(text, n, indent, col, end,    k, i, w, l, len, on) {
+	k = split(text, w, " "); len = 0
+	for (i = 1; i <= k; i++) {
+		l = w[i]; gsub(/`/, "", l); if (len && len + 1 + length(l) > n) { printf "\n%*s", indent, ""; len = 0 } else if (len) { printf " "; len++ }
+		len += length(l); l = w[i]; while (match(l, /`/)) { on = !on; l = substr(l, 1, RSTART - 1) (on ? A : O col) substr(l, RSTART + 1) } printf "%s", l
+	}
+	printf "%s\n", end
+}
+function row(c, m) { if (length(c) > W) printf "  %s%s%s\n%*s", A, c, O, W + 4, ""; else printf "  %s%-*s%s  ", A, W, c, O; wrap(m, cols - W - 5, W + 4, "", "") }
+/^=/ { name = substr($1, 2); if (want == "") printf "  %shelp %-12s%s%s\n", A, name, O, $2; on = name == want; if (on) { found = topic = 1; printf "\n  %s%s%s\n\n", A, $2, O } next }
+want == "" || $0 == "" { next }
+on && NF > 1 { row($1, $2); next }
+on { if (!text++) print ""; printf "  %s", D; wrap($0, cols - 3, 2, D, O); next }
+NF > 1 && !topic { split($1, w, " "); if (w[1] == want) { also[++n] = $1; what[n] = $2 } }
+END {
+	if (want == "") { printf "\n  %shelp ls%s           what one command does; %sls --help%s says more\n  %stour%s              a short look around\n", A, O, A, O, A, O; exit }
+	if (!topic && n) { print ""; for (i = 1; i <= n; i++) row(also[i], what[i]); found = 1 }
+	if (found) print ""; exit !(shell ? topic : found)
+}' && exit
+[ -n "$shell" ] && exit 1
+[ -n "$1" ] || exit 0
+if where=$(command -v -- "$1"); then echo "  There is $where. This may tell more: $1 --help"
+else echo "  Nothing is known about \"$1\" here. \"help\" lists what there is, \"vpkg search $1\" looks for a program."; exit 1; fi
