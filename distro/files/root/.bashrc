@@ -1,4 +1,4 @@
-[ -r /usr/share/bash-completion/bash_completion ] && . /usr/share/bash-completion/bash_completion
+. /etc/bash/bash_completion.sh
 HISTSIZE=5000 HISTCONTROL=ignoreboth:erasedups
 shopt -s histappend checkwinsize globstar
 alias ls='ls --color=auto' ll='ls -lh --color=auto' la='ls -lah --color=auto' grep='grep --color=auto' ip='ip -c'
@@ -10,6 +10,11 @@ _ps() {
 	history -a
 }
 PROMPT_COMMAND=_ps
-[ "$SHLVL" = 1 ] && [ -z "$VESPER_GREETED" ] && [ "$(tty)" = /dev/hvc0 ] && export VESPER_GREETED=1 && welcome
-[ "$SHLVL" = 1 ] && [ "$(tty)" = /dev/tty1 ] && welcome
+# help alone or with a topic is Vesper's (/usr/bin/help).  For the shell's own commands it is the shell's, behind the example from there
+help() {
+	if (($# > 1)) || [[ $1 = -* ]]; then builtin help "$@"
+	elif [ -z "$1" ] || ! builtin help "$1" > /dev/null 2>&1; then /usr/bin/help "$@"
+	else /usr/bin/help --shell "$1" || builtin help "$1"; fi
+}
+if [ "$SHLVL" = 1 ] && [ -z "$VESPER_GREETED" ] && [[ /dev/fd/0 -ef /dev/hvc0 || /dev/fd/0 -ef /dev/tty1 ]]; then export VESPER_GREETED=1; welcome; fi
 :
