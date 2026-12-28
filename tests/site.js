@@ -86,6 +86,16 @@ test('a connection that breaks again and again', async () => {
     for (let i = 0; i < 20; i++) { const u = Math.floor(r() * s.count), b = await s.piece(u); assert.equal(b.length, s.bytesOf(u)); } await all; await whole(s); assert.equal(s.got, TOTAL); assert.notEqual(told.at(-1), true);
   }
 });
+test('a page of the network one is in, instead of a file, does not get into the pieces', async () => {
+  for (const length of [true, false]) for (const parts of [true, false]) {
+    const server = new Server(), store = new Store(), page = new TextEncoder().encode('<html>Please sign in to the network</html>'), real_ = server.fetch; let n = 0;
+    server.fetch = async (name, o = {}) => { if (n++ % 3) return real_(name, o); const m = parts && o.headers && /=(\d+)-/.exec(o.headers.Range); return new Response(page, { status: m ? 206 : 200, headers: { ...(length ? { 'content-length': page.length } : {}), ...(m ? { 'content-range': `bytes ${m[1]}-${+m[1] + page.length - 1}/${+m[1] + page.length}` } : {}) } }); };
+    const s = await visit(server, store); await s.fill(); await whole(s); const later = await visit(new Server(), store); await whole(later);
+  }
+});
+test('the page for a start without a connection goes with its pieces', async () => {
+  const store = new Store(); let gone = 0; const hooks = { old: () => { gone++; } }, one = await visit(new Server(), store, { hooks }); await one.fill(); assert.equal(gone, 0); await visit(new Server(), store, { hooks }); assert.equal(gone, 0, 'not while they are there'); await visit(new Server(2), store, { v: 2, hooks }); assert.equal(gone, 1);
+});
 test('a server that knows no parts', async () => { const server = new Server(1, { ranges: false }), s = await visit(server, new Store()), all = s.fill(); await s.piece(s.files[4].at + 30); await all; await whole(s); assert.ok(server.sent < TOTAL * 2); });
 test('a new version on the server', async () => {
   const locks = new Locks(), store = new Store(), told = [], server = new Server(1, { gap: 3 }), old = await visit(server, store, { locks, hooks: { renewed: w => told.push(w) } }); old.fill(); while (store.used < TOTAL / 4) await real(1);
