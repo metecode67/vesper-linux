@@ -31,6 +31,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include "winpe.h"
 
 #define PART 60000
 #define TRASH "/root/.local/share/Trash"
@@ -1695,6 +1696,34 @@ static void procs(void)
 	reply('e', "");
 }
 static const char *const app_dirs[] = { "/root/.local/share", "/usr/local/share", "/usr/share", "/nix/profile/share", "/root/.nix-profile/share" };
+/* what installers of Windows programs put into the start menu, as if there were .desktop files for it */
+static struct shortcut_seen { char command[600]; struct shortcut_seen *next; } *shortcuts;
+static void one_shortcut(struct shortcut *s, void *arg)
+{
+	char cmd[PATH_MAX * 2], id[PATH_MAX], dir[PATH_MAX];
+	struct shortcut_seen *q;
+
+	win_command(s, cmd, sizeof(cmd));
+	for (q = shortcuts; q; q = q->next)	/* most are on the desktop as well */
+		if (!strncmp(q->command, cmd, sizeof(q->command) - 1))
+			return;
+	q = calloc(1, sizeof(*q));
+	snprintf(q->command, sizeof(q->command), "%s", cmd);
+	q->next = shortcuts;
+	shortcuts = q;
+	snprintf(id, sizeof(id), "win:%s", s->folder);
+	field(id);
+	field(s->name);
+	field(s->l.about);
+	field(cmd);
+	field(s->path);
+	field("Wine;");
+	field("");
+	field("");
+	field(win_base(s->l.target));		/* the class of its windows */
+	field(s->hidden ? "true" : "");
+	field(*s->l.dir && win_path(s->l.dir, dir, sizeof(dir)) ? dir : "");
+}
 static void apps(void)
 {
 	char dir[PATH_MAX];
@@ -1711,6 +1740,49 @@ static void apps(void)
 				one_app(dir, e->d_name);
 		if (d)
 			closedir(d);
+	}
+	win_menu(one_shortcut, NULL);
+	while (shortcuts) {
+		struct shortcut_seen *q = shortcuts;
+
+		shortcuts = q->next;
+		free(q);
+	}
+	flush_part();
+	reply('e', "");
+}
+/* what a Windows program is, for the page: see struct win_look */
+static void look_at(const char *path)
+{
+	static struct win_look l;
+	char b[60];
+
+	win_look(&l, path);
+	head('d');
+	snprintf(b, sizeof(b), "%d %d %d %d", l.bad, l.bits, l.console, l.net);
+	field(b);
+	field(l.kind);
+	field(l.name);
+	field(l.company);
+	field(l.version);
+	field(l.path);
+	field(l.why);
+	flush_part();
+	reply('e', "");
+}
+static void own_icon(const char *path)
+{
+	size_t n, i, k;
+	u8 *b = win_icon(path, &n);
+
+	if (!b) {
+		reply('x', "No icon");
+		return;
+	}
+	head('d');
+	for (i = 0; i < n; i += k) {
+		k = n - i < 50000 ? n - i : 50000;
+		put(b + i, k);
 	}
 	flush_part();
 	reply('e', "");
@@ -1874,7 +1946,7 @@ static void handle(char *m, size_t n)
 			reply('e', "");
 	} else if (IS("apps", 0)) {
 		apps();
-	} else if (IS("icon", 1)) {
+	} else if (IS("icon", 1) && (a[2][0] != '/' || !win_has_icon(a[2]))) {
 		find_icon(a[2]);
 	} else if (IS("watch", 1)) {
 		for (i = 0; i < 63 && watches[i].wd; i++)
@@ -1987,6 +2059,10 @@ job:
 			for (i = 2; i < c; i++)
 				measure(a[i], &total, &n);
 			reply('e', "%lld %lld", total, n);
+		} else if (IS("icon", 1)) {		/* these two read what may be large, or change meanwhile */
+			own_icon(a[2]);
+		} else if (IS("winapp", 1)) {
+			look_at(a[2]);
 		} else if (IS("exec", 2) || IS("launch", 2)) {
 			run(a[2], a[3], w[0] == 'l', w[0] == 'e' && c > 4 ? a[4] : NULL);
 		} else {
