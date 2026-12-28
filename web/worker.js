@@ -192,7 +192,7 @@ const handlers = {
 };
 handlers.folder = async d => {
   if (d.op === 'add') { folders.connect(d.name, d.handle || new FolderList(d.name, d.files, d.paths), d.write); return; } if (d.op === 'drop') return folders.disconnect(d.name); if (d.op === 'write') return folders.allow(d.name, d.on);
-  try { send({ t: 'folder', id: d.id, r: d.op === 'file' ? await folders.file(d.name, d.path) : folders.unsaved(d.name) }); } catch (e) { send({ t: 'folder', id: d.id, err: typeof e === 'number' ? 'It is not there any more.' : e.message || String(e) }); }
+  try { send({ t: 'folder', id: d.id, r: await (d.op === 'file' ? folders.file(d.name, d.path) : folders.unsaved(d.name)) }); } catch (e) { send({ t: 'folder', id: d.id, err: typeof e === 'number' ? 'It is not there any more.' : e.message || String(e) }); }
 };
 onmessageerror = () => { send({ t: 'folder', what: 'refused' }); };
 onmessage = e => { const f = handlers[e.data.t]; if (f) f(e.data); };
