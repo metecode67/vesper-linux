@@ -61,10 +61,11 @@ class Folders {
 
 // What Linux has written to a file: blocks over the file as it was
 class Draft {
-  constructor(base) { this.base = base; this.from = this.size = base ? base.size : 0; this.blocks = new Map(); this.dirty = false; this.mtime = Date.now(); this.hot = 0; this.put = []; this.cut = Infinity; }       // put: [from, to] of each write, cut: the shortest it was
+  constructor(base) { this.base = base; this.from = this.size = base ? base.size : 0; this.blocks = new Map(); this.dirty = false; this.mtime = Date.now(); this.hot = 0; this.put = []; this.cut = Infinity; this.adds = true; }       // put: [from, to] of each write, cut: the shortest it was, adds: all of it was appended
   static length = b => b instanceof Blob ? b.size : b.length;
   // -> undefined, or a promise when something has to be read before
-  write(off, parts) {
+  write(off, parts, add = false) {
+    if (add) off = this.size; else this.adds = false;
     const B = Folders.BLOCK, end = off + parts.reduce((n, b) => n + b.length, 0), first = Math.floor(off / B), last = Math.floor((end - 1) / B), wait = [];
     for (let i = first; i <= last; i++) {
       const b = this.blocks.get(i), s = i * B, old = b ? 0 : Math.min(B, Math.max(0, this.from - s));
@@ -84,7 +85,7 @@ class Draft {
     return Promise.all(wait.map(async ([i, b]) => { this.blocks.set(i, new Uint8Array(await b.arrayBuffer())); this.hot++; })).then(go);
   }
   truncate(n) {
-    const B = Folders.BLOCK; this.dirty = true; this.mtime = Date.now(); this.cut = Math.min(this.cut, n); if (n < this.size) { this.put = this.put.filter(l => l[0] < n); for (const l of this.put) l[1] = Math.min(l[1], n);
+    const B = Folders.BLOCK; this.dirty = true; this.adds = false; this.mtime = Date.now(); this.cut = Math.min(this.cut, n); if (n < this.size) { this.put = this.put.filter(l => l[0] < n); for (const l of this.put) l[1] = Math.min(l[1], n);
       this.from = Math.min(this.from, n); for (const [i, b] of this.blocks) if (i * B >= n) { this.blocks.delete(i); if (!(b instanceof Blob)) this.hot--; } else if (i * B + Draft.length(b) > n) this.blocks.set(i, b.slice(0, n - i * B)); } this.size = n;
   }
   // [bytes or blobs] from a to z
@@ -97,8 +98,12 @@ class Draft {
     }
     return l;
   }
-  // The file was changed on the computer meanwhile: then it goes as on any computer, what Linux has written, and only that, is put over what is there now
+  // The file was changed on the computer meanwhile: then it goes as on any computer, what Linux has written, and only that, is put over what is there now, and what it has appended comes after it
   async rebase(f) {
+    if (this.adds) {
+      const d = new Draft(f); for (const b of this.parts(this.base ? this.base.size : 0, this.size)) await d.write(0, [b instanceof Blob ? new Uint8Array(await b.arrayBuffer()) : b], true);
+      const { base, from, size, blocks, hot, put } = d; Object.assign(this, { base, from, size, blocks, hot, put }); return;
+    }
     const B = Folders.BLOCK, from = Math.min(this.cut, f.size), size = this.cut < Infinity ? this.size : this.put.reduce((n, l) => Math.max(n, l[1]), f.size), blocks = new Map(); let hot = 0;
     for (const [i, b] of this.blocks) {
       const s = i * B, n = Draft.length(b), l = this.put.filter(l => l[0] < s + B && l[1] > s); if (!l.length) continue; if (l.some(l => l[0] <= s && l[1] >= Math.min(s + B, size))) { blocks.set(i, b); if (!(b instanceof Blob)) hot++; continue; }
@@ -107,21 +112,21 @@ class Draft {
     Object.assign(this, { base: f, from, size, blocks, hot });
   }
   get whole() { for (let a = 0; a < this.from; a += Folders.BLOCK) if (!this.blocks.has(a / Folders.BLOCK)) return false; return true; }       // nothing of it is only in the file as it was
-  // everything into the file, all or nothing
-  async store(h) {
+  // everything into the file, all or nothing.  same(): is what this was made from still there?  -> false: no, and nothing was written
+  async store(h, same) {
     const B = Folders.BLOCK, keep = !this.whole;
     const w = await h.createWritable({ keepExistingData: keep });
     try {
       if (keep && this.from < this.base.size) await w.truncate(this.from);
       for (const i of [...this.blocks.keys()].sort((a, b) => a - b)) { const b = this.blocks.get(i), n = Math.min(Draft.length(b), this.size - i * B); if (n > 0) await w.write({ type: 'write', position: i * B, data: b instanceof Blob ? b.slice(0, n) : b.subarray(0, n) }); }
-      await w.truncate(this.size); await w.close();
+      await w.truncate(this.size); if (same && !await same()) { await w.abort(); return false; } await w.close(); return true;
     } catch (e) { try { await w.abort(); } catch {} throw e; }
   }
 }
 
 // One folder as one mount sees it
 class FolderTree {
-  constructor(share, all) { Object.assign(this, { share, all, id: 0, nodes: new Map(), next: 1, dirs: new Map(), fh: 2 }); this.root = this.node(null, '', share.handle); this.root.look = 1; }
+  constructor(share, all) { Object.assign(this, { share, all, id: 0, nodes: new Map(), next: 1, dirs: new Map(), fh: 2, busy: new Set(), holds: new Set() }); this.root = this.node(null, '', share.handle); this.root.look = 1; }
   fail(e) { throw Folders.E[e]; }
   why(e) {               // what the browser says, in numbers of Linux
     if (typeof e === 'number') return e; const E = Folders.E;
@@ -182,7 +187,7 @@ class FolderTree {
   // what the browser says now, not what was known a moment ago
   async there(d, name) { const h = await this.handle(d); try { await h.getFileHandle(name); } catch (e) { if (e.name === 'NotFoundError') return false; if (e.name !== 'TypeMismatchError') throw e; } return true; }
   // The same before something is made or gets another name, so that nothing is lost that the person has just put there
-  async now(d, name) { const n = await this.lookup(d, name); if (n) return n; return await this.there(d, name) ? await this.alias(d, name) || this.fail('EXIST') : null; }
+  async now(d, name) { if (!name || name === '.' || name === '..' || /[/\\\0]/.test(name)) this.fail('INVAL'); const n = await this.lookup(d, name); if (n) return n; return await this.there(d, name) ? await this.alias(d, name) || this.fail('EXIST') : null; }
   lose(n) { n.gone = true; if (n.dir) for (const k of n.kids.values()) this.lose(k); if (n.look <= 0) this.drop(n); }
   // -> a node or null, or a promise of it
   lookup(d, name) {
@@ -213,8 +218,19 @@ class FolderTree {
   gotAttr(n) { const b = new Uint8Array(104), v = new DataView(b.buffer); v.setBigUint64(0, 1n, true); this.attr(v, 16, n); return b; }
   gotOpen(fh, flags = 0) { const b = new Uint8Array(16), v = new DataView(b.buffer); v.setUint32(0, fh, true); v.setUint32(8, flags, true); return b; }
 
-  request(p, len, msg) {
-    const { v, u8, dec } = this.all, op = v.getUint32(p + 4, true), a = p + 40, u32 = o => v.getUint32(a + o, true), u64 = o => v.getUint32(a + o, true) + v.getUint32(a + o + 4, true) * 2 ** 32, E = Folders.E, write = this.share.write;
+  // While something gets another name, whatever has to do with it waits, so that nothing is written to, or looked for in, a place that is about to go.
+  // hold: { dirs: folders whose names change, under: what moves or is replaced, over: a promise }; busy: what is being answered, { at: nodes, r: a promise }
+  touches(h, l) { return l.some(n => { if (h.dirs.includes(n)) return true; for (; n; n = n.parent) if (h.under.includes(n)) return true; return false; }); }
+  held(l) { for (const h of this.holds) if (this.touches(h, l)) return h.over; return null; }
+  async quiet(h, self) { await Promise.all([...this.busy].filter(x => x !== self && this.touches(h, x.at)).map(x => x.r.catch(() => {}))); }
+  request(p, len, msg) { return this.serve({ v: this.all.v, u8: this.all.u8, p, len, pages: () => this.all.pages(msg) }); }
+  serve(q) {
+    const { v, u8, p, len } = q, op = v.getUint32(p + 4, true), x = { at: [16, op === 12 || op === 45 ? 40 : 16].map(o => this.nodes.get(v.getUint32(p + o, true))).filter(n => n) }, over = this.holds.size ? this.held(x.at) : null;
+    if (over) { const b = u8.slice(p, p + len), l = op === 16 ? q.pages().map(b => b.slice()) : []; x.r = over.then(() => this.serve({ v: new DataView(b.buffer), u8: b, p: 0, len, pages: () => l })); } else { x.r = this.answer(q, op, x); if (!(x.r instanceof Promise)) return x.r; }
+    this.busy.add(x); return x.r.finally(() => this.busy.delete(x));
+  }
+  answer({ v, u8, p, len, pages }, op, self) {
+    const { dec } = this.all, a = p + 40, u32 = o => v.getUint32(a + o, true), u64 = o => v.getUint32(a + o, true) + v.getUint32(a + o + 4, true) * 2 ** 32, E = Folders.E, write = this.share.write;
     const names = o => dec.decode(u8.slice(a + o, p + len)).split('\0'), n = this.nodes.get(v.getUint32(p + 16, true)), then = (r, f) => r instanceof Promise ? r.then(f) : f(r), ro = () => { if (!write) throw E.ROFS; };
     if (op === 26) { const b = new Uint8Array(64), o = new DataView(b.buffer); o.setUint32(0, 7, true); o.setUint32(4, 45, true); o.setUint32(8, 1 << 20, true);       // INIT
       o.setUint32(12, 1 | 1 << 3 | 1 << 5 | 1 << 12 | 1 << 13 | 1 << 14 | 1 << 18 | 1 << 22, true); o.setUint16(16, 24, true); o.setUint16(18, 18, true); o.setUint32(20, 1 << 20, true); o.setUint32(24, 1e6, true); o.setUint16(28, 256, true); return b; }       // reads in advance, big writes, readdirplus; 1 MB, times in ms
@@ -237,8 +253,8 @@ class FolderTree {
       case 8: ro(); return (u32(0) & 0o170000) === 0o100000 ? this.create(n, names(16)[0], u32(0), 0, false) : E.PERM;
       case 9: ro(); return this.mkdir(n, names(8)[0], u32(0));
       case 10: case 11: ro(); return this.remove(n, names(0)[0], op === 11);
-      case 12: case 45: { ro(); const l = names(op === 12 ? 8 : 16), to = this.nodes.get(u32(0)); return to ? this.rename(n, l[0], to, l[1], op === 12 ? 0 : u32(8)) : E.STALE; }
-      case 16: ro(); return this.write(n, u64(8), this.all.pages(msg));
+      case 12: case 45: { ro(); const l = names(op === 12 ? 8 : 16), to = this.nodes.get(u32(0)); return to ? this.rename(n, l[0], to, l[1], op === 12 ? 0 : u32(8), self) : E.STALE; }
+      case 16: ro(); return this.write(n, u64(8), pages(), !!(u32(32) & 1024));       // O_APPEND: where the end is now, which Linux may not know yet
       case 35: ro(); return this.create(n, names(16)[0], u32(4), u32(0), true);
     }
     return E.NOSYS;
@@ -252,7 +268,7 @@ class FolderTree {
   // killed: a signal ended the program, so perhaps this is half of what it wanted to write
   release(n, w, killed) {
     n.opens--; if (w) n.writers--; const end = () => { if (!n.opens && n.draft && (n.gone || !n.draft.dirty)) n.draft = null; this.drop(n); return 0; }; if (!w || !n.draft || n.writers) return end();
-    if (killed && n.draft.dirty && !n.gone) { const d = n.draft; n.killed = true; setTimeout(() => { if (n.draft === d && n.killed && !n.writers && !this.all.stopped) { n.killed = false; this.inTurn(n, () => this.commit(n, !n.writers)); } }, Folders.LATE); return end(); }
+    if (killed && n.draft.dirty && !n.gone) { const d = n.draft; n.killed = true; setTimeout(() => { if (n.draft === d && n.killed && !n.writers && !this.all.stopped) { n.killed = false; this.whenFree(n, () => this.commit(n, !n.writers)); } }, Folders.LATE); return end(); }
     return this.inTurn(n, () => this.commit(n, !n.writers)).then(end);
   }
   read(n, off, size) {
@@ -282,20 +298,28 @@ class FolderTree {
   wrote(n) { n.set = null; if (!n.gone) this.all.note(n, true); }
   // f(), and once more if what the file held before cannot be read any more because it was changed on the computer
   again(n, f) { const r = f(); return !(r instanceof Promise) ? r : r.catch(async e => { if (n.gone || !['NotReadableError', 'NotFoundError'].includes(e.name)) throw e; await this.see(n); if (n.draft) await n.draft.rebase(n.file); return f(); }); }
-  write(n, off, parts) {
+  write(n, off, parts, add = false) {
     const now = n.draft || n.gone || n.file && this.fresh(n.at); if (n.turn || !now || (n.draft ? n.draft.from : n.file && n.file.size)) parts = parts.map(b => b.slice()); const size = parts.reduce((k, b) => k + b.length, 0), then = (r, f) => r instanceof Promise ? r.then(f) : f();
-    const go = () => then(this.again(n, () => this.draft(n).write(off, parts)), () => { this.wrote(n); const b = new Uint8Array(8); new DataView(b.buffer).setUint32(0, size, true); return b; });
+    const go = () => then(this.again(n, () => this.draft(n).write(off, parts, add)), () => { this.wrote(n); const b = new Uint8Array(8); new DataView(b.buffer).setUint32(0, size, true); return b; });
     return this.inTurn(n, () => n.draft || n.gone || n.file && this.fresh(n.at) ? go() : this.see(n).then(go));
   }
   // What Linux has written goes to the computer.  last: nobody has the file open for writing any more
   async commit(n, last = false) {
     const d = n.draft; if (!d || n.gone) return 0; if (!d.dirty) { if (last) n.draft = null; return 0; } if (this.share.gone) return Folders.E.NOTCONN; if (!this.share.write) return Folders.E.ROFS;
     try {
-      const h = await this.handle(n); try { if (d.from) { const f = await h.getFile(); if (f.size !== d.base.size || f.lastModified !== d.base.lastModified) await d.rebase(f); } await d.store(h); } catch (e) { if (e.name !== 'NotFoundError' || !d.whole) throw e; n.h = await (await this.handle(n.parent)).getFileHandle(n.name, { create: true }); await d.store(n.h); }       // somebody has deleted it on the computer
+      // What was in it counts, unless all of it was cut off: then the file must not change between here and the moment in which the new one takes its place
+      const old = d.base && (d.from || d.adds), same = f => f.size === d.base.size && f.lastModified === d.base.lastModified;
+      for (let i = 0; ; i++) try {
+        const h = await this.handle(n); if (old) { const f = await h.getFile(); if (!same(f)) await d.rebase(f); } if (await d.store(h, old && i < 9 ? async () => same(await h.getFile()) : null)) break;
+      } catch (e) {
+        if (e.name !== 'NotFoundError' || !d.whole || i > 9) throw e;       // somebody has deleted it on the computer: then it is made anew, or, when there is another one by now, that one is meant
+        try { n.h = (await this.make(await this.handle(n.parent), n.name, false))[0]; } catch (x) { if (x !== Folders.E.EXIST) throw x; n.h = null; continue; } await d.store(n.h); break;
+      }
       if (n.seeing) await n.seeing.catch(() => {}); d.dirty = n.killed = false; n.file = null; await this.see(n); n.stamp = n.file.size + '/' + n.file.lastModified; if (n.set) n.set.of = n.file.lastModified; n.draft = null; this.all.note(n, false); return 0;
     } catch (e) { const r = this.why(e); if (last) { n.draft = n.stamp = null; n.at = 0; this.all.note(n, false); this.all.tell(this.share.name, 'failed', { path: this.path(n), why: e.message || String(e) }); } return r; }
   }
-  async settle() { if (this.share.gone) return; await this.each([...this.all.dirty].filter(n => !n.writers && !n.killed && this.nodes.get(n.id) === n), 4, n => this.inTurn(n, () => this.commit(n))); }
+  async settle() { if (this.share.gone) return; await this.each([...this.all.dirty].filter(n => !n.writers && !n.killed && this.nodes.get(n.id) === n), 4, n => this.whenFree(n, () => this.commit(n))); }
+  async whenFree(n, f) { for (let h; (h = this.held([n]));) await h; return this.inTurn(n, f); }       // for what the kernel has not asked for
   // before d gets another name.  Files in it that programs are still writing go on afterwards, with what they have
   async settleBelow(d) { await this.each([...this.all.dirty].filter(n => { for (let x = n; x; x = x.parent) if (x === d) return this.nodes.get(n.id) === n; return false; }), 4, async n => { const r = await this.inTurn(n, () => n !== d && (n.writers || n.killed) ? 0 : this.commit(n)); if (r) throw r; }); if (d.turn) await d.turn.catch(() => {}); }
   added(d, name, h, mode) { const n = this.node(d, name, h); n.own = { mode: mode & 0o7777 }; n.at = performance.now(); n.mtime = Date.now(); this.keep(d, n); this.touched(d); return n; }
@@ -312,23 +336,27 @@ class FolderTree {
   async mkdir(d, name, mode) { if (await this.now(d, name)) return Folders.E.EXIST; const n = this.added(d, name, (await this.make(await this.handle(d), name, true))[0], mode); n.listed = performance.now(); return this.gotEntry(n); }
   // A program that has a file open goes on with it when its name is gone.  The browser would not let it: so take a copy
   async orphan(n) {
-    if (n.dir || !n.opens) return; if (n.turn) await n.turn.catch(() => {}); if (!n.file && !n.draft) await this.see(n); const d = this.draft(n), l = [], B = 8 << 20; if (!d.base || d.from > 256 << 20) return;
+    if (n.dir || !n.opens) return; if (!n.file && !n.draft) await this.see(n); const d = this.draft(n), l = [], B = 8 << 20; if (!d.base || d.from > 256 << 20) return;
     for (let a = 0; a < d.from; a += B) l.push(new Blob([await d.base.slice(a, Math.min(a + B, d.from)).arrayBuffer()])); d.base = new Blob(l);
   }
   left(d, name, n) { if (d.kids.get(name) === n) d.kids.delete(name); this.touched(d); this.all.note(n, false); n.own = { ...n.own }; this.lose(n); }
   async remove(d, name, dir) {
-    const n = await this.lookup(d, name); if (!n) return Folders.E.NOENT; if (n.dir !== dir) return dir ? Folders.E.NOTDIR : Folders.E.ISDIR; if (n.turn) await n.turn.catch(() => {}); await this.orphan(n);
-    await (await this.handle(d)).removeEntry(n.name); this.left(d, n.name, n); return 0;
+    const n = await this.lookup(d, name); if (!n) return Folders.E.NOENT; if (n.dir !== dir) return dir ? Folders.E.NOTDIR : Folders.E.ISDIR; 
+    return this.inTurn(n, async () => { await this.orphan(n); await (await this.handle(d)).removeEntry(n.name); this.left(d, n.name, n); return 0; });       // in turn: what a program has just closed is not written after that
   }
   moved(n) { n.h = null; n.at = 0; if (n.dir) { n.listed = 0; for (const k of n.kids.values()) this.moved(k); } }
   // Browsers can rename files only in some places.  Elsewhere a copy is made, and when it is complete the old one goes
-  async rename(d, name, e, to, flags) {
-    const E = Folders.E, n = await this.lookup(d, name); if (!n) return E.NOENT; if (flags & ~1) return E.INVAL; name = n.name; let t = await this.now(e, to), done = false; if (t === n) return 0;
-    if (t && flags & 1) return E.EXIST; if (t && t.dir !== n.dir) return t.dir ? E.ISDIR : E.NOTDIR; await this.settleBelow(n);
+  async rename(d, name, e, to, flags, self) {
+    let open; const hold = { dirs: [d, e], under: [], over: new Promise(r => { open = r; }) }; this.holds.add(hold);
+    try { await this.quiet(hold, self); return await this.renamed(d, name, e, to, flags, async (...l) => { hold.under = l; await this.quiet(hold, self); }); } finally { this.holds.delete(hold); open(); }
+  }
+  async renamed(d, name, e, to, flags, hold) {
+    const E = Folders.E, n = await this.lookup(d, name); if (!n) return E.NOENT; if (flags & ~1) return E.INVAL; name = n.name; let t = await this.now(e, to), done = false; if (t === n) return 0; for (let x = e; x; x = x.parent) if (x === n) return E.INVAL;       // not into itself
+    if (t && flags & 1) return E.EXIST; if (t && t.dir !== n.dir) return t.dir ? E.ISDIR : E.NOTDIR; await hold(n, ...(t ? [t] : [])); await this.settleBelow(n);
     if (t && t.dir) { await (await this.handle(e)).removeEntry(t.name); this.left(e, t.name, t); t = null; } else if (t) { if (t.turn) await t.turn.catch(() => {}); await this.orphan(t); to = t.name; }
     const h = await this.handle(n), from = await this.handle(d), into = await this.handle(e), time = n.dir ? 0 : this.mtime(n), made = [], can = 'nomove ' + h.kind;
     try {
-      if (typeof h.move === 'function' && !this.share[can]) try { await (d === e ? h.move(to) : h.move(into, to)); done = true; } catch (x) { if (x.name === 'NotFoundError') throw x; if (!t) this.share[can] = true; }
+      if (typeof h.move === 'function' && !this.share[can]) try { if (!t) { await this.make(into, to, n.dir); await into.removeEntry(to); } await (d === e ? h.move(to) : h.move(into, to)); done = true; } catch (x) { if (typeof x === 'number' || x.name === 'NotFoundError') throw x; if (!t) this.share[can] = true; }
       if (!done) { let l; try { l = await this.copy(h, into, to, name, made, t); } catch (x) { await this.unmake(made); throw x; } await this.erase(from, l); }
     } catch (x) { d.listed = e.listed = 0; throw x; }
     if (t) this.left(e, to, t); d.kids.delete(name); this.touched(d); n.parent = e; n.name = to; this.keep(e, n); this.touched(e); this.moved(n);
