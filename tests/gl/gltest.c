@@ -256,6 +256,29 @@ static void second(void)
 	if (on("mask and clear")) { target(GL_RGBA8, 8, 8); program(VS, "#version 330\nin vec4 c; out vec4 o; void main() { o = c; }"); glColorMask(1, 0, 0, 0); quad(); glColorMask(1, 1, 1, 1); glClearColor(.1, .2, .3, .4); glClear(GL_COLOR_BUFFER_BIT); glColorMask(1, 0, 0, 0); quad(); glColorMask(1, 1, 1, 1); show("mask and clear"); }
 }
 
+/* many small batches in one go, a square of the picture each, with little that changes between them: the card draws them together */
+static void batches(void)
+{
+	static const char *V = "#version 330\nlayout(location=0) in vec2 p; layout(location=1) in vec2 q; uniform vec4 k[3]; uniform vec2 at; noperspective out vec2 v; out vec4 a; void main() { v = q; a = k[1] + vec4(0., float(gl_VertexID & 3) * .1, 0., 0.); float w = 1. + q.x; gl_Position = vec4((p + at) * w, 0., w); }";
+	static const char *F = "#version 330\nnoperspective in vec2 v; in vec4 a; uniform sampler2D t; layout(location=0, index=0) out vec4 o; layout(location=0, index=1) out vec4 o2; void main() { o = a + vec4(v * .2, 0., 0.) + texture(t, v) * .3; o2 = vec4(.5, v, .25); }";
+	float x[64][6][4]; unsigned short ix[64 * 6 + 1]; GLuint b, ib, tx[3], q, n, fb, va; char name[60]; if (!on("batches")) return; glGenVertexArrays(1, &va); glBindVertexArray(va);
+	for (int i = 0; i < 64; i++) for (int j = 0; j < 6; j++) { static const int c[] = { 0, 1, 2, 2, 1, 3 }; int u = c[j] & 1, v = c[j] >> 1; x[i][j][0] = (i % 8 + u) / 4. - 1; x[i][j][1] = (i / 8 + v) / 4. - 1; x[i][j][2] = u; x[i][j][3] = v; ix[i * 6 + j] = i * 6 + j; } ix[64 * 6] = 65535;
+	glGenBuffers(1, &b); glBindBuffer(GL_ARRAY_BUFFER, b); glBufferData(GL_ARRAY_BUFFER, sizeof(x), x, GL_STATIC_DRAW); glGenBuffers(1, &ib); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ib); glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(ix), ix, GL_DYNAMIC_DRAW); glGenQueries(1, &q); glGenTextures(3, tx);
+	for (int i = 0; i < 3; i++) { unsigned char p[16]; for (int j = 0; j < 16; j++) p[j] = i * 60 + j * 9; glBindTexture(GL_TEXTURE_2D, tx[i]); glTexImage2D(GL_TEXTURE_2D, 0, i == 2 ? GL_RG8 : GL_RGBA8, 2, 2, 0, i == 2 ? GL_RG : GL_RGBA, GL_UNSIGNED_BYTE, p); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); }
+	for (int k = 0; k < 8; k++) {	/* 1: with indices, 2: two colours for blending, 4: strips, whose parts must stay apart */
+		target(GL_RGBA32F, 32, 32); glClearColor(.1, .2, .3, .4); glClear(GL_COLOR_BUFFER_BIT); program(V, F); glBindBuffer(GL_ARRAY_BUFFER, b); glEnableVertexAttribArray(0); glEnableVertexAttribArray(1); glVertexAttribPointer(0, 2, GL_FLOAT, 0, 16, 0); glVertexAttribPointer(1, 2, GL_FLOAT, 0, 16, (void *)8); glBindTexture(GL_TEXTURE_2D, tx[0]);
+		if (k & 2) { glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC1_COLOR); } glBeginQuery(GL_PRIMITIVES_GENERATED, q);
+		for (int i = 0; i < 64; i++) {
+			int s = (i * (k & 4 ? 37 : 1)) % 64, m = k & 4 ? GL_TRIANGLE_STRIP : GL_TRIANGLES, c = i % 13 == 5 ? 3 : i % 11 == 7 ? 4 : 6; if (i % 5 == 2) glUniform4f(U("k[1]"), i / 64., .2, 1 - i / 64., .5); if (i % 9 == 4) glUniform2f(U("at"), i % 2 / 32., 0); if (i % 7 == 6) glBindTexture(GL_TEXTURE_2D, tx[i % 3]); if (i == 40) { ix[s * 6 + 4] = 65535; glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, sizeof(ix), ix); ix[s * 6 + 4] = s * 6 + 4; } if (i == 41) glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, sizeof(ix), ix);
+			if (i == 40 && k & 1) continue; if (!(k & 1)) glDrawArrays(m, s * 6, c); else if (i % 6 == 5) glDrawElementsBaseVertex(m, c, GL_UNSIGNED_SHORT, (void *)0, s * 6); else if (i % 17 == 3) glDrawElementsInstanced(m, c, GL_UNSIGNED_SHORT, (void *)(s * 12l), 2); else glDrawElements(m, c, GL_UNSIGNED_SHORT, (void *)(s * 12l));
+		}
+		glEndQuery(GL_PRIMITIVES_GENERATED); glDisable(GL_BLEND); glGetQueryObjectuiv(q, GL_QUERY_RESULT, &n); snprintf(name, sizeof(name), "%s %d", k & 2 ? "second colour batches" : "batches", k);
+		float p[32 * 32 * 4]; glReadPixels(0, 0, 32, 32, GL_RGBA, GL_FLOAT, p); printf("%s:", name); for (int i = 0; i < 64; i++) { float *o = p + ((i / 8 * 4 + 1) * 32 + i % 8 * 4 + 1) * 4; printf(" %.3f,%.3f,%.3f,%.3f", o[0], o[1], o[2], o[3]); } printf("\n"); errors(name); printf("batches count %d: %u\n", k, n);
+	}
+	/* each of them written by transform feedback, one behind the other */
+	static const char *VAR[] = { "a" }; glGenBuffers(1, &fb); glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, fb); glBufferData(GL_TRANSFORM_FEEDBACK_BUFFER, 1600, NULL, GL_DYNAMIC_COPY); cur = glCreateProgram(); glAttachShader(cur, shader(GL_VERTEX_SHADER, V)); glAttachShader(cur, shader(GL_FRAGMENT_SHADER, F)); glTransformFeedbackVaryings(cur, 1, VAR, GL_INTERLEAVED_ATTRIBS); glLinkProgram(cur); glUseProgram(cur);
+	glBeginTransformFeedback(GL_TRIANGLES); for (int i = 0; i < 16; i++) { if (i % 3 == 1) glUniform4f(U("k[1]"), i, 0, 0, 1); glDrawArrays(GL_TRIANGLES, i * 6, 6); } glEndTransformFeedback(); bytes("batches feedback", fb, 384); glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
+}
 int main(int c, char **v)
 {
 	EGLDisplay d; EGLConfig cfg; EGLint n, a[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_SURFACE_TYPE, 0, EGL_NONE }, x[] = { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3, EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT, EGL_NONE };
@@ -263,5 +286,5 @@ int main(int c, char **v)
 	only = c > 1 ? v[1] : NULL; d = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL); if (!eglInitialize(d, NULL, NULL)) { printf("no EGL\n"); return 1; }
 	eglBindAPI(EGL_OPENGL_API); eglChooseConfig(d, a, &cfg, 1, &n); EGLContext k = eglCreateContext(d, cfg, EGL_NO_CONTEXT, x); if (!eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, k)) { printf("no context\n"); return 1; }
 	fprintf(stderr, "%s, %s\n", glGetString(GL_RENDERER), glGetString(GL_VERSION)); setvbuf(stdout, NULL, _IOLBF, 0);
-	glGenFramebuffers(1, &fbo); glGenVertexArrays(1, &vao); glGenBuffers(1, &vbo); shaders(); vertices(); textures(); state(); feedback(); second(); printf("done\n"); return 0;
+	glGenFramebuffers(1, &fbo); glGenVertexArrays(1, &vao); glGenBuffers(1, &vbo); shaders(); vertices(); textures(); state(); feedback(); second(); batches(); printf("done\n"); return 0;
 }
