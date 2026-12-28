@@ -93,6 +93,10 @@ static bool all_quiet(void)
 	struct task_struct *g, *p;
 	const char *what = NULL;
 
+	if (wasm_disk_busy()) {		/* the answers would not come in the loaded machine */
+		snprintf(why, sizeof(why), "the disk is at work");
+		return false;
+	}
 	read_lock(&tasklist_lock);
 	for_each_process_thread(g, p) {
 		unsigned int st = READ_ONCE(p->__state);
@@ -154,21 +158,21 @@ static int save(void)
 		return err;
 	ksys_sync();
 	err = freeze_kernel_threads();
+	free_map = err ? NULL : kvzalloc(BITS_TO_LONGS(max_pfn) * sizeof(long), GFP_KERNEL);
 	for (i = 0; !err && !all_quiet(); i++) {
 		if (i == 100)
 			err = -EBUSY;
 		schedule_timeout_uninterruptible(1);
 	}
 	if (!err) {
-		free_map = kvzalloc(BITS_TO_LONGS(max_pfn) * sizeof(long), GFP_KERNEL);
 		drain_all_pages(NULL);
 		local_irq_disable();
 		if (free_map)
 			mark_free_pages_in(free_map);
 		host_save(A32(free_map), max_pfn, 0, 0);
 		local_irq_enable();
-		kvfree(free_map);
 	}
+	kvfree(free_map);
 	thaw_processes();
 	return err;
 }
