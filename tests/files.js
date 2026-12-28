@@ -67,8 +67,8 @@ async function measure(b, url) {
     await open('/root/out'); await item('pics').click(); for (const [kind, name] of [['.zip', 'pics.zip'], ['.tar.gz', 'pics.tar.gz'], ['.7z', 'pics.7z'], ['.tar.xz', 'pics.tar.xz']]) {
       await js(() => fw.view.select(['pics'])); await js(() => fw.view.el.focus()); await item('pics').click({ button: 'right' }); await p.locator('.menu button, .menu .mi', { hasText: 'Compress' }).first().click(); await p.locator('.dialog select').selectOption(kind); await dialog('Compress'); const there = await until(n => fw.view.get(n), name, 30000); await quiet();
       await js(async n => { const v = fw.view; v.select([n]); v.open(n); }, name); const ok = there && await until(() => fw.view.get('pics (2)'), null, 30000); check(`${name}: made and opened`, ok && await sh(`cd out; diff -r pics "pics (2)" && echo same`) === 'same\n', await names()); await quiet(); await sh(`cd out; rm -rf "pics (2)" ${name}`); await shows('pics'); }
-    await sh('cd out; tar czf big.tar.gz ../big'); await shows('big.tar.gz,pics'); await js(() => fw.view.open('big.tar.gz')); const at = await until(() => document.querySelector('.job .btn'), null, 20000); if (at) await p.locator('.job .btn', { hasText: 'Stop' }).click(); await quiet();
-    check('one that is stopped leaves nothing behind', at && await later(async () => { const r = await vesper.fs.call('exec', '/root/out', 'ls -A'); return new TextDecoder().decode(r.data) === 'big.tar.gz\npics\n'; }), await sh('ls -A out')); await sh('rm -r out/big.tar.gz');
+    await sh('cd out; tar cf big.tar ../big'); await shows('big.tar,pics'); await js(() => fw.view.open('big.tar')); const at = await until(() => document.querySelector('.job .btn'), null, 20000); if (at) await p.locator('.job .btn', { hasText: 'Stop' }).click(); await quiet();
+    check('one that is stopped leaves nothing behind', at && await later(async () => { const r = await vesper.fs.call('exec', '/root/out', 'ls -A'); return new TextDecoder().decode(r.data) === 'big.tar\npics\n'; }), await sh('ls -A out')); await sh('rm out/big.tar');
   });
 
   await part('finding, permissions, many names', async () => {
