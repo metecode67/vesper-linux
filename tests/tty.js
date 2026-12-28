@@ -8,15 +8,17 @@ let bad = 0, slow = 0, m; const check = (what, ok, more = '') => { if (!MARK) co
 setTimeout(() => { console.log('TIME LIMIT', JSON.stringify((ports[0].out || '').slice(-300))); process.exit(3); }, (+process.env.T || 110) * 1000);
 // a page: what comes in is read at a speed (bytes per ms), and only then acknowledged
 class Port {
-  got = 0; queued = 0; max = 0; calls = 0; parts = [];
+  q = []; got = 0; queued = 0; max = 0; calls = 0; parts = [];
   get out() { if (this.parts.length > 1) this.parts = [Buffer.concat(this.parts).subarray(-300000)]; return this.parts.length ? this.parts[0].toString('latin1') : ''; }
   set out(s) { this.parts = []; }
-  add(b) { this.parts.push(Buffer.from(b)); if (this.parts.length > 20000) this.out; }
+  // what comes between two @ goes into a sum
+  watch(b) { while (b.length && this.sum[0] < 2) { const i = b.indexOf(64), part = i < 0 ? b : b.subarray(0, i); if (this.sum[0]) this.sum[1].update(part); if (i < 0) return; this.sum[0]++; b = b.subarray(i + 1); } }
+  add(b) { if (this.sum) this.watch(b); this.parts.push(Buffer.from(b)); if (this.parts.length > 20000) this.out; }
 }
 const ports = Array.from({ length: 64 }, () => new Port());
 function output(port, b) {
-  const p = ports[port]; p.calls++; p.queued += b.length; p.max = Math.max(p.max, p.queued);
-  const take = () => { p.queued -= b.length; p.got += b.length; p.add(b); if (m.consoleRead) m.consoleRead(port, b.length); };
+  const p = ports[port]; p.calls++; p.queued += b.length; p.max = Math.max(p.max, p.queued); p.q.push(b);
+  const take = () => { const b = p.q.shift(); p.queued -= b.length; p.got += b.length; p.add(b); if (m.consoleRead) m.consoleRead(port, b.length); };
   if (!slow) take(); else { p.at = Math.max(p.at || 0, now()) + b.length / slow; setTimeout(take, Math.max(0, p.at - now())); }
 }
 const plain = p => Buffer.from(ports[p].out, 'latin1').toString().replace(/\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\r/g, ''), type = (s, p = 0) => m.consoleInput(p, Buffer.from(s));
@@ -48,7 +50,20 @@ const open = p => { m.resize(p, 100, 30); ports[p].out = ''; m.ctlInput(Buffer.c
     for (let p = 2; p < 20; p++) { open(p); if (!await until(() => prompt(p), 5000)) { check(`terminal ${p}`, false, plain(p)); break; } } check('twenty terminals at the same time', prompt(19), plain(19)); check('each has its size', await sh('stty size; tty', 5000, 19) === '30 100\n/dev/hvc19', plain(19));
     m.resize(19, 133, 41); await wait(100); check('a new size', await sh('stty size', 5000, 19) === '41 133', plain(19));
     await sh('stty raw -echo; dd bs=1 count=3 2>/dev/null | od -An -tx1; stty sane', 100); ports[0].out = ''; type('\x0fo\x0f'); check('Ctrl+O reaches the program, also in the first terminal', await until(() => /0f 6f 0f/.test(plain(0)), 3000), plain(0)); await wait(200);
-    type('trap "echo hung up > /tmp/hup" HUP\n', 19); await wait(300); m.ctlInput(Buffer.from([72, 19])); check('a window that is closed hangs up', await until(() => false, 700) || await sh('cat /tmp/hup') === 'hung up', plain(0));
+    // the program in front in a shell, and one that has a terminal of its own, are told that their window is gone
+    const hup = 'trap "echo hung up >> /tmp/hup; exit" HUP; while :; do sleep .05; done'; type(`sh -c '${hup}'\n`, 19); ports[21].out = ''; m.ctlInput(Buffer.concat([Buffer.from('R'), Buffer.from([21]), Buffer.from(`echo on; ${hup}`)])); await until(() => /on/.test(plain(21)));
+    await wait(300); for (const p of [19, 21]) m.ctlInput(Buffer.from([72, p])); check('a window that is closed hangs up', await sh('for i in 1 2 3 4 5 6 7 8 9; do sleep .1; done; cat /tmp/hup') === 'hung up\nhung up', plain(0));
+    // Ctrl+S and Ctrl+Q; a new size while output runs; keys while output runs
+    slow = 20000; type('yes\n', 1); await wait(300); const go = async (c, more) => { type(c, 1); await wait(100); const n = p1.got; await wait(300); check(`${more ? 'the output goes on after' : 'the output stops at'} ${{ '\x13': 'Ctrl+S', '\x11': 'Ctrl+Q', x: 'any key' }[c]}`, more ? p1.got > n + 1e5 : p1.got === n, p1.got - n); }; await go('\x13'); await go('\x11', true); await go('\x13'); await go('x', true);
+    m.resize(1, 91, 27); type('\x13', 1); await wait(50); type('\x03', 1); check('Ctrl+C after Ctrl+S', await until(() => /\$ $/.test(plain(1)), 5000), plain(1)); check('a new size while output runs', await sh('stty size', 5000, 1) === '27 91', plain(1));
+    slow = 0; type('(seq 300000; echo done) & cat > /tmp/typed\n', 1); for (let i = 0; i < 200; i++) { type(i % 20 === 19 ? '\n' : 'abcdefghij'[i % 10], 1); await wait(1); } await until(() => /done/.test(plain(1))); type('\x04', 1); check('keys while output runs', (await sh('tr -d "\\n" < /tmp/typed; wc -l < /tmp/typed', 5000, 1)).includes(Array.from({ length: 200 }, (_, i) => i % 20 === 19 ? '' : 'abcdefghij'[i % 10]).join('') + '10'), plain(1));
+    // every byte once and in order, to a page that draws slowly, from two programs at once
+    slow = 8000; [2, 3].forEach(p => { ports[p].sum = [0, crypto.createHash('sha256')]; type(`${p === 3 ? 'stty -opost; ' : ''}printf '\\100'; cat /tmp/b; printf '\\100'; stty sane\n`, p); });
+    const whole = [2, 3].map(p => sum((p === 3 ? text : text.replace(/\n/g, '\r\n')).repeat(5))); await until(() => [2, 3].every(p => ports[p].sum[0] === 2), 30000); slow = 0;
+    check('every byte once and in order, on two slow pages', [2, 3].every((p, i) => ports[p].sum[0] === 2 && ports[p].sum[1].digest('hex') === whole[i]) && ports[2].max < 6e5, [2, 3].map(p => [ports[p].sum[0], ports[p].max]));
+    // programs that fill the screen
+    m.resize(4, 100, 30); for (const [c, see, keys] of [['less /tmp/b', /0 [0-9a-f]{76}/, 'Gq'], ['vi /tmp/part', /- \/tmp\/part/, 'G:q\r'], ['htop', /Load average/, 'q'], ['tmux -f /dev/null', /\[0\] 0:/, 'exit\r'], ['nano /tmp/part', /GNU nano/, '\x18']]) {
+      await until(() => prompt(4)); ports[4].out = ''; type(c + '\n', 4); const up = await until(() => see.test(plain(4)), 8000); await wait(300); for (const k of keys.match(/exit\r|:q\r|[^]/g)) { type(k, 4); await wait(400); } check(`${c.split(' ')[0]} and back`, up && await until(() => prompt(4), 5000), plain(4)); }
     check('nothing in the log of the kernel', !/WARN|BUG|Call|stack/i.test(await sh('dmesg | grep -i "warn\\|bug\\|stall" | head -5')), plain(0));
   }
   console.log(MARK ? '' : bad ? `${bad} FAILED` : 'all good'); process.exit(bad && !MARK ? 1 : 0);

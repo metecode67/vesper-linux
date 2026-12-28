@@ -739,7 +739,7 @@ static void open_shell(int port, const char *cmd, const char *dir)
 			_exit(1);
 		ioctl(fd, TIOCSCTTY, 1);
 		if (!tcgetattr(fd, &t)) {	/* whatever the last user left behind */
-			t.c_iflag = ICRNL | IXON | IUTF8; t.c_oflag = OPOST | ONLCR;
+			t.c_iflag = ICRNL | IXON | IXANY | IUTF8; t.c_oflag = OPOST | ONLCR;
 			t.c_lflag = ISIG | ICANON | ECHO | ECHOE | ECHOK | ECHOCTL | ECHOKE | IEXTEN;
 			tcsetattr(fd, TCSANOW, &t);
 		}

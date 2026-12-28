@@ -100,6 +100,8 @@ static unsigned int con_write_room(struct tty_struct *tty)
 	struct con *c = tty->driver_data;
 	u32 n = con_ahead(c);
 
+	if (tty->flow.stopped)		/* Ctrl+S; start_tty() wakes the writer */
+		return 0;
 	/* never just a few: the line discipline needs two for a newline and eight for a tab, and would sleep without a word to us */
 	if (n <= WINDOW / 2)
 		c->window = WINDOW;
@@ -293,7 +295,7 @@ static int __init con_init(void)
 	d->type = TTY_DRIVER_TYPE_SYSTEM;
 	d->init_termios = tty_std_termios;
 	d->init_termios.c_cflag |= CLOCAL;
-	d->init_termios.c_iflag |= IUTF8;
+	d->init_termios.c_iflag |= IUTF8 | IXANY;	/* after Ctrl+S any key goes on */
 	tty_set_operations(d, &con_ops);
 	for (i = 0; i < PORTS; i++) {
 		tty_port_init(&cons[i].port);
