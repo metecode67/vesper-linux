@@ -218,6 +218,72 @@ static void set_c1(struct x86_cpu *c, bool v)
 {
 	F->fsw = (F->fsw & ~SW_C1) | (v ? SW_C1 : 0);
 }
+/*
+ * Translated code keeps the registers as doubles where that is exact: see jit_x87.h.
+ * What is in fv[] counts unless it is a NaN, which stands for "look into st[]".
+ */
+static struct fp80 to80(double d)		/* no NaN */
+{
+	struct fp80 r = { 0 };
+	u64 v;
+	u32 e;
+
+	__builtin_memcpy(&v, &d, 8);
+	e = v >> 52 & 0x7ff;
+	r.se = v >> 48 & 0x8000;
+	if (likely(e && e != 0x7ff)) {
+		r.m = 1ULL << 63 | v << 11;
+		r.se |= e + 16383 - 1023;
+	} else if (e) {
+		r.m = 1ULL << 63;
+		r.se |= 0x7fff;
+	} else if (v << 1) {
+		u32 n = __builtin_clzll(v << 1) + 1;
+
+		r.m = v << n;
+		r.se |= 16383 - 1022 + 12 - n - 1;
+	}
+	return r;
+}
+/* The same value as a double, or a NaN if there is none. */
+static double from80(struct fp80 v)
+{
+	u32 e = (v.se & 0x7fff) - (16383 - 1023);
+	double d;
+	u64 r;
+
+	if (likely(e - 1 < 0x7fe && !(v.m & 0x7ff) && v.m >> 63))
+		r = (u64)e << 52 | v.m << 1 >> 12;
+	else if (!(v.se & 0x7fff) && !v.m)
+		r = 0;
+	else if ((v.se & 0x7fff) == 0x7fff && v.m == 1ULL << 63)
+		r = 0x7ffULL << 52;
+	else
+		r = 0x7ff8ULL << 48;
+	r |= (u64)(v.se >> 15) << 63;
+	__builtin_memcpy(&d, &r, 8);
+	return d;
+}
+void x86_fpu_plain(struct x86_fpu *f)
+{
+	static const u64 nan = 0x7ff8ULL << 48;
+	u32 k;
+
+	for (k = 0; k < 8; k++) {
+		if (f->fv[k] == f->fv[k])
+			f->st[k] = to80(f->fv[k]);
+		__builtin_memcpy(&f->fv[k], &nan, 8);
+#ifdef JIT_CHECK			/* what is in empty registers does not count */
+		if (!(f->tags >> k & 1))
+			f->st[k].m = f->st[k].se = 0;
+#endif
+	}
+	f->fvs = 0;
+}
+static __always_inline struct fp80 reg(struct x86_cpu *c, u32 p)
+{
+	return F->fvs && F->fv[p] == F->fv[p] ? to80(F->fv[p]) : F->st[p];
+}
 static struct fp80 getst(struct x86_cpu *c, u32 i)
 {
 	u32 p = phys(c, i);
@@ -227,7 +293,7 @@ static struct fp80 getst(struct x86_cpu *c, u32 i)
 		set_c1(c, false);
 		return fp80_ind;
 	}
-	return F->st[p];
+	return reg(c, p);
 }
 static void setst(struct x86_cpu *c, u32 i, struct fp80 v)
 {
@@ -235,6 +301,7 @@ static void setst(struct x86_cpu *c, u32 i, struct fp80 v)
 
 	F->st[p].m = v.m;
 	F->st[p].se = v.se;
+	F->fv[p] = __builtin_nan("");
 	F->tags |= 1 << p;
 }
 static void fpush(struct x86_cpu *c, struct fp80 v)
@@ -292,7 +359,7 @@ static struct xf getx(struct x86_cpu *c, u32 i)
 		getst(c, i);
 		return xf_bad();
 	}
-	return xf_from80(F->st[phys(c, i)]);
+	return xf_from80(reg(c, phys(c, i)));
 }
 static bool is_snan(struct xf a) { return a.cls == XF_NAN && !(a.m >> 126 & 1); }
 
@@ -702,7 +769,8 @@ static void fxtract(struct x86_cpu *c)
 static void fxam(struct x86_cpu *c)
 {
 	u32 p = phys(c, 0), f;
-	struct xf a = xf_from80(F->st[p]);
+	struct fp80 v = reg(c, p);
+	struct xf a = xf_from80(v);
 
 	F->fsw &= ~SW_CC;
 	if (!(F->tags >> p & 1)) {
@@ -710,18 +778,24 @@ static void fxam(struct x86_cpu *c)
 	} else {
 		switch (a.cls) {
 		case XF_ZERO: f = SW_C3; break;
-		case XF_NORM: f = F->st[p].se & 0x7fff ? SW_C2 : SW_C2 | SW_C3; break;
+		case XF_NORM: f = v.se & 0x7fff ? SW_C2 : SW_C2 | SW_C3; break;
 		case XF_INF: f = SW_C2 | SW_C0; break;
 		case XF_NAN: f = SW_C0; break;
 		default: f = 0;
 		}
 	}
-	F->fsw |= f | (F->st[p].se >> 15 ? SW_C1 : 0);
+	F->fsw |= f | (v.se >> 15 ? SW_C1 : 0);
 }
 
 /* ---------------------------------------------------- state load / store */
 
-static u32 fsw_with_top(struct x86_fpu *f) { return (f->fsw & ~0x3800) | f->top << 11; }
+#ifdef JIT_CHECK
+#define SW_LOOSE (FE_P | SW_C1)		/* translated code does not say whether, and how, something was rounded */
+#else
+#define SW_LOOSE 0
+#endif
+#define FCW(v) (((v) & 0x1f3f) | 0x40 | (SW_LOOSE & FE_P))
+static u32 fsw_with_top(struct x86_fpu *f) { return (f->fsw & ~(0x3800 | SW_LOOSE)) | f->top << 11; }
 static void set_fsw(struct x86_fpu *f, u32 v)
 {
 	f->top = v >> 11 & 7;
@@ -733,6 +807,7 @@ static u32 full_tags(struct x86_fpu *f)
 {
 	u32 k, t = 0;
 
+	x86_fpu_plain(f);
 	for (k = 0; k < 8; k++) {
 		u32 e = f->st[k].se & 0x7fff, v;
 
@@ -762,7 +837,8 @@ static void load_env(struct x86_fpu *f, const u32 *e)
 {
 	u32 k;
 
-	f->fcw = (e[0] & 0x1f3f) | 0x40;
+	x86_fpu_plain(f);
+	f->fcw = FCW(e[0]);
 	set_fsw(f, e[1]);
 	f->tags = 0;
 	for (k = 0; k < 8; k++)
@@ -776,6 +852,7 @@ static void load_env(struct x86_fpu *f, const u32 *e)
 void x86_fpu_init_state(struct x86_fpu *f)
 {
 	__builtin_memset(f, 0, sizeof(*f));
+	x86_fpu_plain(f);
 	f->fcw = 0x37f;
 	f->mxcsr = 0x1f80;
 }
@@ -795,6 +872,7 @@ void x86_fxsave(struct x86_fpu *f, void *buf512)
 	u32 k;
 
 	__builtin_memset(b, 0, 512);
+	x86_fpu_plain(f);
 	*(u16 *)(b + 0) = f->fcw;
 	*(u16 *)(b + 2) = fsw_with_top(f);
 	b[4] = f->tags;
@@ -813,13 +891,14 @@ void x86_fxrstor(struct x86_fpu *f, const void *buf512)
 	const u8 *b = buf512;
 	u32 k;
 
-	f->fcw = (*(const u16 *)(b + 0) & 0x1f3f) | 0x40;
+	f->fcw = FCW(*(const u16 *)(b + 0));
 	set_fsw(f, *(const u16 *)(b + 2));
 	f->tags = b[4];
 	f->fop = *(const u16 *)(b + 6);
 	__builtin_memcpy(&f->fip, b + 8, 8);
 	__builtin_memcpy(&f->fdp, b + 16, 8);
 	f->mxcsr = *(const u32 *)(b + 24) & 0xffff;
+	x86_fpu_plain(f);
 	for (k = 0; k < 8; k++)
 		__builtin_memcpy(&f->st[(f->top + k) & 7], b + 32 + 16 * k, 10);
 	__builtin_memcpy(f->xmm, b + 160, 256);
@@ -863,6 +942,7 @@ int x86_exec_x87(struct x86_cpu *c, const struct x86_insn *i)
 	struct fp80 v;
 	struct xf a, b;
 	u64 ea, t;
+	u32 fsw = F->fsw;
 	bool up;
 
 	/* pending unmasked exception: everything but the no-wait forms */
@@ -912,7 +992,9 @@ push_m:
 			if (a.cls == XF_BAD)
 				raise(c, FE_I);
 			w = xf_to32(a, rc_of(c), &fl, &up);
-			LD(st32(c, ea, w));
+			st32(c, ea, w);
+			if (unlikely(c->exc))
+				goto undo;
 			set_c1(c, up);
 			raise(c, fl);
 			if (n == 3)
@@ -925,7 +1007,12 @@ push_m:
 			if (a.cls == XF_BAD)
 				raise(c, FE_I);
 			t = xf_to64(a, rc_of(c), &fl, &up);
-			LD(st64(c, ea, t));
+			st64(c, ea, t);
+			if (unlikely(c->exc)) {
+undo:
+				F->fsw = fsw;
+				return 1;
+			}
 			set_c1(c, up);
 			raise(c, fl);
 			if (n == 3)
@@ -965,7 +1052,7 @@ ist_pop:
 			return 0;
 		case 015:
 			LD(t = ld16(c, ea));
-			F->fcw = (t & 0x1f3f) | 0x40;
+			F->fcw = FCW(t);
 			F->fsw &= ~(SW_ES | SW_B);
 			raise(c, F->fsw & 0x3f);
 			return 0;
@@ -996,6 +1083,7 @@ ist_pop:
 			if (!x86_rd_buf(c, ea, buf, 108))
 				return 1;
 			load_env(F, (u32 *)buf);
+			x86_fpu_plain(F);
 			for (k = 0; k < 8; k++)
 				__builtin_memcpy(&F->st[phys(c, k)], buf + 28 + 10 * k, 10);
 			return 0;
@@ -1246,4 +1334,394 @@ ist_pop:
 ud:
 	c->exc = EXIT_UD;
 	return 1;
+}
+
+/* ------------------------------------- what translated code cannot do itself */
+
+/*
+ * jit_x87.h describes how translated code keeps the registers.  A NaN as an
+ * operand means that the value is in xext[], and that is where results go
+ * that are no double, with a NaN returned.
+ */
+#ifdef __wasm__
+#define JH(name) __attribute__((export_name("x86_jh_" #name), used)) x86_jh_##name
+#else
+#define JH(name) x86_jh_##name
+#endif
+#define X x86.xext
+
+static struct fp80 xarg(u32 v, double d)
+{
+	return d == d ? to80(d) : X[v];
+}
+static double xres(u32 v, struct fp80 r)
+{
+	double d = from80(r);
+
+	if (d != d)
+		X[v] = r;
+	return d;
+}
+/*
+ * An exception that the program wants to hear about: nothing has happened
+ * yet, and the interpreter does the instruction once more.
+ */
+static bool wanted(u32 before)
+{
+	if (likely(!(x86.fpu.fsw & SW_ES)))
+		return false;
+	x86.fpu.fsw = before;
+	x86.exc = EXIT_STEP;
+	return true;
+}
+
+static inline void mul64(u64 a, u64 b, u64 *hi, u64 *lo)
+{
+	u64 al = (u32)a, ah = a >> 32, bl = (u32)b, bh = b >> 32;
+	u64 ll = al * bl, lh = al * bh, hl = ah * bl, mid = (ll >> 32) + (u32)lh + (u32)hl;
+
+	*lo = mid << 32 | (u32)ll;
+	*hi = ah * bh + (lh >> 32) + (hl >> 32) + (mid >> 32);
+}
+/* Round to nearest: m and what is behind it, with the lowest bit set for anything behind that. */
+static inline bool round80(struct fp80 *r, u32 s, s32 e, u64 m, u64 rest)
+{
+	m += rest >> 63 & (rest << 1 != 0 | m);
+	if (unlikely(!m)) {
+		m = 1ULL << 63;
+		e++;
+	}
+	if (unlikely((u32)e - 1 >= 0x7ffe))
+		return false;
+	r->m = m;
+	r->se = s << 15 | e;
+	return true;
+}
+/* The four operations with all 64 bits, for normal numbers and results; false: the long way. */
+static bool quick80(u32 op, struct fp80 a, struct fp80 b, struct fp80 *r)
+{
+	s32 ea = a.se & 0x7fff, eb = b.se & 0x7fff, d;
+	u32 sa = a.se >> 15, sb = b.se >> 15;
+	u64 m, rest;
+
+	if (!((a.m & b.m) >> 63) || ea == 0x7fff || eb == 0x7fff || !ea || !eb)
+		return false;
+	switch (op) {
+	case 4:
+		sb ^= 1;
+		/* fall through */
+	case 0:
+		if (ea < eb || (ea == eb && a.m < b.m)) {
+			struct fp80 t = a;
+			u32 st = sa;
+
+			a = b; b = t;
+			sa = sb; sb = st;
+			d = eb - ea;
+			ea = eb;
+		} else {
+			d = ea - eb;
+		}
+		if (!d)
+			m = b.m, rest = 0;
+		else if (d < 64)
+			m = b.m >> d, rest = b.m << (64 - d);
+		else			/* a bit that is lost only counts as one more behind the others */
+			m = 0, rest = d == 64 ? b.m : d == 65 ? b.m >> 1 | (b.m & 1) : 1;
+		if (sa == sb) {
+			m += a.m;
+			if (m < a.m) {
+				rest = m << 63 | rest >> 1 | (rest & 1);
+				m = m >> 1 | 1ULL << 63;
+				ea++;
+			}
+			return round80(r, sa, ea, m, rest);
+		}
+		m = a.m - m - (rest != 0);
+		rest = -rest;
+		if (!m) {
+			if (!rest) {
+				*r = (struct fp80){ 0 };
+				return true;
+			}
+			m = rest;
+			rest = 0;
+			ea -= 64;
+		}
+		d = __builtin_clzll(m);
+		if (d) {
+			m = m << d | rest >> (64 - d);
+			rest <<= d;
+		}
+		return round80(r, sa, ea - d, m, rest);
+	case 1:
+		mul64(a.m, b.m, &m, &rest);
+		ea += eb - 16382;
+		if (!(m >> 63)) {
+			m = m << 1 | rest >> 63;
+			rest <<= 1;
+			ea--;
+		}
+		return round80(r, sa ^ sb, ea, m, rest);
+	case 6: {
+		u64 dh = b.m >> 32, dl = (u32)b.m, n, q1, q0, t;
+
+		/* a / b with 64 bits and the rest, a < b; two steps of 32 bits */
+		ea += 16383 - eb;
+		n = a.m;
+		rest = 0;
+		if (n >= b.m) {
+			rest = n << 63;
+			n >>= 1;
+		} else {
+			ea--;
+		}
+		q1 = n / dh;
+		t = n - q1 * dh;
+		while (q1 >> 32 || q1 * dl > (t << 32 | rest >> 32)) {
+			q1--;
+			t += dh;
+			if (t >> 32)
+				break;
+		}
+		n = (n << 32 | rest >> 32) - q1 * b.m;
+		q0 = n / dh;
+		t = n - q0 * dh;
+		while (q0 >> 32 || q0 * dl > t << 32) {
+			q0--;
+			t += dh;
+			if (t >> 32)
+				break;
+		}
+		n = (n << 32) - q0 * b.m;
+		m = q1 << 32 | q0;
+		/* the rest against half of b */
+		rest = !n ? 0 : n > b.m - n ? ~0ULL : n < b.m - n ? 1 : 1ULL << 63;
+		return round80(r, sa ^ sb, ea, m, rest);
+	}
+	}
+	return false;
+}
+
+/* The square root of a normal number, with all 64 bits. */
+static bool quick_sqrt(struct fp80 a, struct fp80 *r)
+{
+	s32 e = (a.se & 0x7fff) - 16383;
+	u32 odd = e & 1;
+	u128 n = (u128)a.m << 63 + odd;
+	s64 q, d, m;
+	double x;
+	__int128 rest;
+
+	if (!(a.m >> 63) || a.se >> 15 || e == -16383 || e == 16384)
+		return false;
+	x = __builtin_sqrt((double)a.m) * (odd ? 0x1p32 : 0x1.6a09e667f3bcdp31);
+	q = x < 0x1p64 ? (u64)x : ~0ULL;
+	rest = n - (u128)(u64)q * (u64)q;
+	/* that was good for some 52 bits */
+	d = (s64)(((double)(s64)(rest >> 64) * 0x1p64 + (double)(u64)rest) / ((double)(u64)q * 2));
+	m = (u64)q + d;
+	if (d > 0 && (u64)m < (u64)q)
+		m = -1;
+	rest = n - (u128)(u64)m * (u64)m;
+	while (rest < 0) {
+		m--;
+		rest += (u128)(u64)m * 2 + 1;
+	}
+	while (rest > (__int128)((u128)(u64)m * 2)) {
+		rest -= (u128)(u64)m * 2 + 1;
+		m++;
+	}
+	return round80(r, 0, (e - (s32)odd) / 2 + 16383, m, rest > (__int128)(u64)m ? ~0ULL : 0);
+}
+
+/*
+ * What ^ va << 4 ^ vb << 8 ^ vd << 12 ^ precision when translated << 16.  What: as in arith(), but never reversed;
+ * 2: square root, 3: round to an integer, 8 to 14: the constants.
+ */
+double JH(xa)(u32 what, double x, double y, u32 region);
+double JH(xa)(u32 what, double x, double y, u32 region)
+{
+	struct x86_cpu *c = &x86;
+	u32 op = what & 15, va = what >> 4 & 15, vb = what >> 8 & 15, vd = what >> 12 & 15, fsw = F->fsw, fl = 0;
+	u32 mode = F->fcw >> 8 & 15;
+	struct fp80 a, b, r;
+	bool up;
+	double d;
+
+	if (op >= 8) {
+		const struct xf k[7] = { xf_int(1), XF_L2T, XF_L2E, XF_PI, XF_LG2, XF_LN2, xf_zero(0) };
+
+		return xres(vd, xf_to80(k[op - 8], 64, rc_of(c), &fl, &up));
+	}
+#ifdef __wasm__
+	if (unlikely((mode & 3) != what >> 16))
+		x86_jit_fpu_mode(c, region);
+#endif
+	if (mode < 3 && F->fcw & FE_P && x == x && y == y && op != 3) {
+		d = op == 2 ? __builtin_sqrt(x) : op == 0 ? x + y : op == 1 ? x * y : op == 4 ? x - y : x / y;
+		if (mode == 2) {
+			double m = __builtin_fabs(d);
+
+			if (likely(m < __builtin_inf() && (m >= 0x1p-1022 || (op == 1 ? !x || !y : op == 6 ? !x : true)) && (op != 6 || y)))
+				return d;
+		} else if (mode == 0) {
+			double s = (float)d, m = __builtin_fabs(s);
+			u64 v;
+
+			__builtin_memcpy(&v, &d, 8);
+			if (likely(m < __builtin_inf() && (v & 0x1fffffff) != 0x10000000 && (m >= 0x1p-126 || (!d && (op == 1 ? !x || !y : op == 6 ? !x : true))) && (op != 6 || y)))
+				return s;
+		}
+	}
+	a = xarg(va, x);
+	if (op == 2 || op == 3) {
+		struct xf t = xf_from80(a);
+
+		if (op == 2 && mode == 3 && F->fcw & FE_P && quick_sqrt(a, &r))
+			return xres(vd, r);
+		if (nanish(t))
+			t = nan2(c, t, t);
+		else if (op == 3)
+			t = xf_rint(t, rc_of(c), &fl, &up);
+		else if (t.cls != XF_ZERO && t.s)
+			t = xf_bad();
+		else if (t.cls == XF_NORM)
+			t = xf_sqrt(t);
+		r = pack(c, t, op == 2);
+		raise(c, fl);
+	} else {
+		b = xarg(vb, y);
+		if (mode == 3 && F->fcw & FE_P && likely(quick80(op, a, b, &r)))
+			return xres(vd, r);
+		r = arith(c, op, xf_from80(a), xf_from80(b));
+	}
+	return wanted(fsw) ? 0 : xres(vd, r);
+}
+/* a register as translated code finds it */
+double JH(xldr)(u32 p, u32 v);
+double JH(xldr)(u32 p, u32 v) { return xres(v, x86.fpu.st[p]); }
+void JH(xstr)(u32 v, u32 p);
+void JH(xstr)(u32 v, u32 p)
+{
+	x86.fpu.st[p] = X[v];
+	x86.fpu.fv[p] = __builtin_nan("");
+}
+/* v ^ to << 4 ^ what << 8; what: 0 copy, 1 change the sign, 2 clear it */
+void JH(xcp)(u32 w);
+void JH(xcp)(u32 w)
+{
+	struct fp80 r = X[w & 15];
+
+	if (w >> 8 == 1)
+		r.se ^= 0x8000;
+	else if (w >> 8)
+		r.se &= 0x7fff;
+	X[w >> 4 & 15] = r;
+}
+/* load; what: 0 float, 1 double, 2 80 bits, 3 64-bit integer; 8 for an operand, nothing is pushed; ^ v << 4 */
+double JH(xld)(u64 va, u32 w);
+double JH(xld)(u64 va, u32 w)
+{
+	struct x86_cpu *c = &x86;
+	struct fp80 r = { 0 };
+	struct xf x;
+	u32 fsw = F->fsw, fl = 0, v = w >> 4;
+	bool up;
+
+	switch (w & 7) {
+	case 0: x = xf_from32(ld32(c, va)); break;
+	case 1: x = xf_from64(ld64(c, va)); break;
+	case 2:
+		if (!x86_rd_buf(c, va, &r, 10))
+			return 0;
+		return xres(v, r);
+	default: x = xf_int(ld64(c, va)); break;
+	}
+	if (c->exc)
+		return 0;
+	if (w & 8) {			/* signaling NaNs stay what they are, for arith() to see */
+		u32 s = is_snan(x);
+
+		r = xf_to80(x, 64, 0, &fl, &up);
+		if (s)
+			r.m &= ~(1ULL << 62);
+		return xres(v, r);
+	}
+	x = quiet_load(c, x);
+	return wanted(fsw) ? 0 : xres(v, xf_to80(x, 64, 0, &fl, &up));
+}
+/* store; what: 0 float, 1 double, 2 80 bits, 3 to 5 integers of 16, 32, 64 bits, 8 for these: cut off; ^ v << 4 */
+void JH(xst)(u64 va, u32 w, double x);
+void JH(xst)(u64 va, u32 w, double x)
+{
+	struct x86_cpu *c = &x86;
+	struct fp80 r = xarg(w >> 4, x);
+	u32 fsw = F->fsw, fl = 0, drops = c->drops;
+	u64 v = 0;
+	bool up;
+
+	if ((w & 7) == 2) {
+		x86_wr_buf(c, va, &r, 10);
+	} else {
+		struct xf a = xf_from80(r);
+
+		if ((w & 7) >= 3) {
+			v = xf_to_int(a, 16 << (w & 7) - 3, w & 8 ? 3 : rc_of(c), &fl, &up);
+		} else {
+			a = quiet_load(c, a);
+			if (a.cls == XF_BAD)
+				raise(c, FE_I);
+			v = w & 7 ? xf_to64(a, rc_of(c), &fl, &up) : xf_to32(a, rc_of(c), &fl, &up);
+		}
+		raise(c, fl);
+		if (wanted(fsw))
+			return;
+		switch (w & 7) {
+		case 0: case 4: st32(c, va, v); break;
+		case 3: st16(c, va, v); break;
+		default: st64(c, va, v);
+		}
+		if (c->exc)
+			F->fsw = fsw;
+	}
+	if (unlikely(c->drops != drops) && !c->exc)
+		c->exc = EXIT_STEP;
+}
+/* compare; ^ va << 4 ^ vb << 8, 1: quietly.  The result is less than, equal to, greater than or unordered to 0. */
+double JH(xcmp)(u32 w, double x, double y);
+double JH(xcmp)(u32 w, double x, double y)
+{
+	struct x86_cpu *c = &x86;
+	u32 fsw = F->fsw;
+	int r = do_cmp(c, xf_from80(xarg(w >> 4 & 15, x)), xf_from80(xarg(w >> 8 & 15, y)), w & 1);
+
+	return wanted(fsw) || r == 2 ? __builtin_nan("") : r;
+}
+/* Translated code is left in the middle: its registers go where they belong. */
+void JH(xflush)(u64 w, u32 top);
+void JH(xflush)(u64 w, u32 top)
+{
+	struct x86_fpu *f = &x86.fpu;
+	u32 k;
+
+	for (k = 0; k < 8; k++) {
+		u32 v = w >> 4 * k & 15, p = (top + k) & 7;
+
+		if (!(v & 8))
+			continue;
+		f->fv[p] = x86.xv[v & 7];
+		if (f->fv[p] != f->fv[p])
+			f->st[p] = X[v & 7];
+	}
+	f->fvs = 1;
+	for (k = 0; k < 8; k++) {
+		u32 p = 1 << (top + k & 7);
+
+		if (w >> 36 + k & 1)
+			f->tags |= p;
+		if (w >> 44 + k & 1)
+			f->tags &= ~p;
+	}
+	f->top = (top + (w >> 32)) & 7;
 }

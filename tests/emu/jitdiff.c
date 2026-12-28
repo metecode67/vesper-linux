@@ -118,6 +118,7 @@ struct ev {
 	u64 rip, r[16], q[32];
 	u32 exc, fl, mxcsr, fpu;
 	u64 cr2, st;
+	struct fp80 f[8];
 };
 #define MAXEV 600
 static struct ev ev[2][MAXEV];
@@ -171,10 +172,20 @@ static void run(int w, u32 jit)
 		v->fl = x86_get_eflags(&x86);
 		v->cr2 = e == EXIT_PF ? x86.cr2 : 0;
 		v->mxcsr = x86.fpu.mxcsr;
-		v->fpu = x86.fpu.fsw | x86.fpu.top << 16 | x86.fpu.tags << 24;
-		v->st = 0;
-		for (k = 0; k < 8; k++)
-			v->st = v->st * 31 + x86.fpu.st[k].m * 7 + x86.fpu.st[k].se;
+		/* not compared: whether, and how, the x87 has rounded, and what is in empty registers */
+		v->fpu = (x86.fpu.fsw & ~0x220) | x86.fpu.top << 16 | x86.fpu.tags << 24;
+		v->st = x86.fpu.fcw;
+		if (n % 3 || jit == 0)
+			x86_fpu_plain(&x86.fpu);
+		{
+			struct x86_fpu f = x86.fpu;
+
+			x86_fpu_plain(&f);
+			for (k = 0; k < 8; k++)
+				if (f.tags >> k & 1)
+					v->st = v->st * 31 + f.st[k].m * 7 + f.st[k].se;
+			memcpy(v->f, f.st, sizeof(v->f));
+		}
 		memcpy(v->r, x86.r, sizeof(v->r));
 		memcpy(v->q, x86.fpu.xmm, sizeof(v->q));
 		n++;
@@ -392,6 +403,10 @@ static bool compare(u32 t, u32 start)
 			s_("flags "); x_(b->fl); s_(", interp "); x_(a->fl);
 		} else if ((a->mxcsr ^ b->mxcsr) & ~0x3f || a->fpu != b->fpu || a->st != b->st) {
 			s_("fpu "); x_(b->mxcsr); s_("/"); x_(b->fpu); s_(", interp "); x_(a->mxcsr); s_("/"); x_(a->fpu);
+			for (k = 0; k < 8; k++)
+				if (a->fpu >> 24 + k & 1 && (a->f[k].m != b->f[k].m || a->f[k].se != b->f[k].se)) {
+					s_(" st"); x_(k); s_(" "); x_(b->f[k].se); s_(":"); x_(b->f[k].m); s_(", interp "); x_(a->f[k].se); s_(":"); x_(a->f[k].m);
+				}
 		} else {
 			for (k = 0; k < 16 && !on; k++)
 				if (a->r[k] != b->r[k]) {
@@ -436,6 +451,23 @@ static bool compare(u32 t, u32 start)
 	return true;
 }
 
+static bool same_x87(const struct x86_fpu *a, const struct x86_fpu *b)
+{
+	static struct x86_fpu f, g;
+	u32 k;
+
+	f = *a;
+	g = *b;
+	x86_fpu_plain(&f);
+	x86_fpu_plain(&g);
+	if ((f.fsw ^ g.fsw) & ~0x220 || f.top != g.top || f.tags != g.tags || f.fcw != g.fcw)
+		return false;
+	for (k = 0; k < 8; k++)
+		if (f.tags >> k & 1 && (f.st[k].m != g.st[k].m || f.st[k].se != g.st[k].se))
+			return false;
+	return true;
+}
+
 /* With a single program: check every call of translated code by itself. */
 static bool checking;
 void x86_check_fn(u32 fn, u32 entry)
@@ -470,7 +502,7 @@ void x86_check_fn(u32 fn, u32 entry)
 			for (k = 0; k < 16; k++)
 				if (!same_x(x86.fpu.xmm[k].q, post.fpu.xmm[k].q))
 					break;
-			if (k == 16)
+			if (k == 16 && same_x87(&x86.fpu, &post.fpu))
 				goto same;
 		}
 		if (last)
@@ -500,6 +532,8 @@ void x86_check_fn(u32 fn, u32 entry)
 				if (!same_x(x86.fpu.xmm[j].q, post.fpu.xmm[j].q)) {
 					s_(" x"); x_(j); s_(" "); x_(x86.fpu.xmm[j].q[1]); s_(":"); x_(x86.fpu.xmm[j].q[0]); s_(" not "); x_(post.fpu.xmm[j].q[1]); s_(":"); x_(post.fpu.xmm[j].q[0]);
 				}
+			if (!same_x87(&x86.fpu, &post.fpu))
+				s_(" x87");
 			s_(" fl "); x_(x86_get_arith_flags(&x86)); s_("]");
 		}
 		x86_run(&x86);
@@ -558,8 +592,10 @@ u32 EXPORT(test)(u32 seed, u32 count, u32 what, u32 only)
 			rvec(st0.f.xmm[k].b);
 		if (!rn(8))
 			st0.f.mxcsr = 0x1f80 | rn(4) << 13 | rn(2) << 15 | rn(2) << 6;
-		st0.f.tags = rnd();
 		st0.f.top = rn(8);
+		st0.f.tags = rn(4) ? ((1 << rn(7)) - 1) * 0x101 >> (8 - st0.f.top) : rnd();	/* in order, or not */
+		if (rn(3))
+			st0.f.fcw = (const u16[]){ 0x27f, 0x07f, 0x37f, 0x127f, 0x1332, 0x27f, 0x07f, 0x37f, 0x60 }[rn(9)] | (rn(4) ? 0 : rn(4) << 10);
 		for (k = 0; k < 8; k++)
 			st0.f.st[k] = rf80();
 		gave_up = false;

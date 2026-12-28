@@ -148,6 +148,7 @@ static bool near80(const u8 *a, const u8 *b, u64 tol)
 	return x - y + tol <= 2 * tol;
 }
 
+#include "x87.h"
 int main(int argc, char **argv)
 {
 	u64 seed = argc > 1 ? strtoull(argv[1], 0, 0) : 1, count = argc > 2 ? strtoull(argv[2], 0, 0) : 1000000, t, bad = 0, ran = 0, faults = 0, ill = 0;
@@ -177,6 +178,8 @@ int main(int argc, char **argv)
 	for (k = 0; k < DSIZE; k += 8)
 		*(u64 *)(init + k) = k & 64 ? rf64() : rval();
 
+	if (!m32 && (what[0] == 'a' || what[0] == 'x') && !x87_helpers(count))
+		bad++;
 	for (t = 0; t < count; t++) {
 		int kind = what[0] == 'i' ? G_INT : what[0] == 's' ? G_SSE : what[0] == 'x' ? G_X87 : rn(3), len, esig, csig, n;
 		u32 ecs;

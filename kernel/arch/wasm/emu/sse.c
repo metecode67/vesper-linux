@@ -364,22 +364,36 @@ static __always_inline bool stv(struct x86_cpu *c, const struct x86_insn *i, con
 	}
 	return x86_wr_buf(c, ea, v, 16);
 }
+static void mmx_plain(struct x86_cpu *c)
+{
+#ifndef JIT_CHECK
+	if (likely(!F->fvs))
+		return;
+#endif
+	x86_fpu_plain(F);
+}
+static struct fp80 *mmx(struct x86_cpu *c, u32 r)
+{
+	mmx_plain(c);
+	return &F->st[r];
+}
 static void mmx_enter(struct x86_cpu *c)
 {
+	mmx_plain(c);
 	F->top = 0;
 	F->tags = 0xff;
 }
 static bool ldm(struct x86_cpu *c, const struct x86_insn *i, union vr *v)
 {
 	v->q[1] = 0;
-	v->q[0] = i->mod3 ? F->st[i->rm & 7].m : ld64(c, x86_ea(c, i));
+	v->q[0] = i->mod3 ? mmx(c, i->rm & 7)->m : ld64(c, x86_ea(c, i));
 	return !c->exc;
 }
 static void setm(struct x86_cpu *c, u32 r, u64 v)
 {
+	mmx_enter(c);
 	F->st[r & 7].m = v;
 	F->st[r & 7].se = 0xffff;
-	mmx_enter(c);
 }
 
 /* ---------------------------------------------------- packed integers */
@@ -638,7 +652,7 @@ static int sse_0f38(struct x86_cpu *c, const struct x86_insn *i, u32 op, u32 pp)
 
 	if (op <= 0x0b || (op >= 0x1c && op <= 0x1e)) {
 		if (pp == 0) {
-			union vr m = { .q = { F->st[i->reg & 7].m, 0 } };
+			union vr m = { .q = { mmx(c, i->reg & 7)->m, 0 } };
 
 			if (!ldm(c, i, &s))
 				return 1;
@@ -759,7 +773,7 @@ static int sse_0f3a(struct x86_cpu *c, const struct x86_insn *i, u32 op, u32 pp)
 			if (!ldm(c, i, &s))
 				return 1;
 			__builtin_memcpy(t, &s, 8);
-			__builtin_memcpy(t + 8, &F->st[i->reg & 7].m, 8);
+			__builtin_memcpy(t + 8, &mmx(c, i->reg & 7)->m, 8);
 			__builtin_memcpy(&r, t + (imm > 16 ? 16 : imm), 8);
 			setm(c, i->reg, r.q[0]);
 			return 0;
@@ -1255,7 +1269,7 @@ static int sse_0f(struct x86_cpu *c, const struct x86_insn *i, u32 op, u32 pp)
 			d->q[1] = 0;
 			return 0;
 		}
-		v = pp == 0 ? F->st[i->reg & 7].m : d->q[0];
+		v = pp == 0 ? mmx(c, i->reg & 7)->m : d->q[0];
 		if (i->mod3)
 			c->r[i->rm] = i->rex & 8 ? v : (u32)v;
 		else if (i->rex & 8)
@@ -1279,7 +1293,7 @@ static int sse_0f(struct x86_cpu *c, const struct x86_insn *i, u32 op, u32 pp)
 		return 0;
 	case 0x7f:
 		if (pp == 0) {
-			v = F->st[i->reg & 7].m;
+			v = mmx(c, i->reg & 7)->m;
 			if (i->mod3) {
 				setm(c, i->rm, v);
 				return 0;
@@ -1345,7 +1359,7 @@ static int sse_0f(struct x86_cpu *c, const struct x86_insn *i, u32 op, u32 pp)
 			int_op(o, &r, d, &s);
 			*d = r;
 		} else {
-			union vr m = { .q = { F->st[i->rm & 7].m, 0 } };
+			union vr m = { .q = { mmx(c, i->rm & 7)->m, 0 } };
 
 			int_op(o, &r, &m, &s);
 			setm(c, i->rm, r.q[0]);
@@ -1417,7 +1431,7 @@ static int sse_0f(struct x86_cpu *c, const struct x86_insn *i, u32 op, u32 pp)
 		if (c->exc)
 			return 1;
 		if (pp == 0) {
-			s.q[0] = F->st[i->reg & 7].m;
+			s.q[0] = mmx(c, i->reg & 7)->m;
 			s.w[imm & 3] = v;
 			setm(c, i->reg, s.q[0]);
 		} else {
@@ -1463,7 +1477,7 @@ static int sse_0f(struct x86_cpu *c, const struct x86_insn *i, u32 op, u32 pp)
 		if (!i->mod3 || pp == 0)
 			UD();
 		if (pp == 2) {			/* movq2dq */
-			d->q[0] = F->st[i->rm & 7].m;
+			d->q[0] = mmx(c, i->rm & 7)->m;
 			d->q[1] = 0;
 			mmx_enter(c);
 		} else {
@@ -1490,7 +1504,7 @@ static int sse_0f(struct x86_cpu *c, const struct x86_insn *i, u32 op, u32 pp)
 		if (i->mod3)
 			UD();
 		if (pp == 0) {
-			st64(c, x86_ea(c, i), F->st[i->reg & 7].m);
+			st64(c, x86_ea(c, i), mmx(c, i->reg & 7)->m);
 			if (c->exc)
 				return 1;
 			mmx_enter(c);
@@ -1516,7 +1530,7 @@ static int sse_0f(struct x86_cpu *c, const struct x86_insn *i, u32 op, u32 pp)
 			ea = (u32)ea;
 		if (pp == 0) {
 			ldm(c, i, &s);
-			r.q[0] = F->st[i->reg & 7].m;
+			r.q[0] = mmx(c, i->reg & 7)->m;
 		} else {
 			SRC(16);
 			r = *d;
@@ -1542,7 +1556,7 @@ static int sse_0f(struct x86_cpu *c, const struct x86_insn *i, u32 op, u32 pp)
 		return 0;
 	}
 	if (pp == 0) {
-		union vr m = { .q = { F->st[i->reg & 7].m, 0 } };
+		union vr m = { .q = { mmx(c, i->reg & 7)->m, 0 } };
 		bool high = op == 0x68 || op == 0x69 || op == 0x6a;
 
 		if (op == 0x6c || op == 0x6d)

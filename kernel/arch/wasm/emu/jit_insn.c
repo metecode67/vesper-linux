@@ -157,9 +157,12 @@ static void cur_rip(void)
 {
 	lget(L_PC0); c64(J.off); O(I64_ADD); lset(L_RIP);
 }
+static void fleave(void);
+static u64 fstate(void);
 /* leave for good at this instruction; a helper has set exc */
 static void leave_here(void)
 {
+	fleave();
 	c32(J.off); lset(L_FO);
 	j_br_fault();
 }
@@ -176,11 +179,22 @@ static void step_if(void)		/* pops a condition */
 	END();
 }
 /* a helper that may fault; exc is on top of what it returns */
+static void leave_if(void)		/* pops exc; L_FO is set */
+{
+	if (!fstate()) {
+		j_br_if_fault();
+		return;
+	}
+	j_hint(0); IF();
+	fleave();
+	j_br_fault();
+	END();
+}
 static void call_exc(u32 h)
 {
 	c32(J.off); lset(L_FO);
 	call(h);
-	j_br_if_fault();
+	leave_if();
 }
 
 static void ea_noseg(void)
@@ -332,7 +346,7 @@ static void mptr(u32 lsz)
 	ELSE();
 	c32(J.off); lset(L_FO);
 	lget(L_VA); c32(1 << lsz); call(H_WPTR); ltee(L_HA); O(I32_EQZ);
-	j_br_if_fault();
+	leave_if();
 	lget(L_HA);
 	END();
 	lset(L_HA);
@@ -616,6 +630,7 @@ static void alu(u32 n, u32 z)
 /* rare instructions: the interpreter does them on the spot */
 static void fallback(void)
 {
+	j_x87_flush();
 	cur_rip();
 	c32(0); lget(L_RIP); O(I64_STORE); O(3); ULEB(X86 + offsetof(struct x86_cpu, rip));
 	j_spill();
@@ -1647,6 +1662,8 @@ static void to_int(bool d, bool w)
 	O(SELECT);
 }
 
+#include "jit_x87.h"
+
 static bool sse_0f(u32 op, u32 pp)
 {
 	const struct x86_insn *i = J.i;
@@ -1792,18 +1809,7 @@ static bool sse_0f(u32 op, u32 pp)
 			F64_GET(0), lset(L_FX);
 		else
 			F32_GET(0), lset(L_GX);
-		if (J.live) {
-			u32 x = pp ? L_FX : L_GX, y = pp ? L_FY : L_GY;
-
-			c32(FL_CF);
-			c32(FL_ZF); c32(FL_ZF | FL_PF | FL_CF);
-			lget(x); lget(y); O(pp ? F64_EQ : F32_EQ); O(SELECT);
-			lget(x); lget(y); O(pp ? F64_LT : F32_LT); O(SELECT);
-			lset(L_T32);
-			c32(0); lget(L_T32); lget(x); lget(y); O(pp ? F64_GT : F32_GT); O(SELECT);
-			flags_word();
-			J.kind = pp ? K_FCMP64 : K_FCMP32;
-		}
+		fcmp_flags(pp);
 		return true;
 	case 0x50:
 		if (!i->mod3 || pp > 1)
@@ -2313,9 +2319,15 @@ void j_insn(void)
 	const struct x86_insn *i = J.i;
 	u32 op = i->op, z = op & 1 ? i->lsz : 0, n = i->modrm >> 3 & 7;
 
+	if (x86_insn_ends_block(i))
+		j_x87_flush();
 	if (i->pfx & P_A16)		/* nobody uses it */
 		goto rare;
 	switch (op) {
+	case 0xd8 ... 0xdf:
+		if (!x87())
+			break;
+		return;
 	case 0x00 ... 0x3f:
 		n = op >> 3;
 		/* xor r,r and sub r,r */

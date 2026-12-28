@@ -10,15 +10,18 @@ enum {
 	L_R0, L_PC0 = L_R0 + 16, L_RIP, L_CCD, L_CCS, L_FA, L_VA, L_A, L_B, L_T, L_M1, L_M2, L_M3,
 	L_STAG, L_RA,			/* page of the stack; where the last call returns to */
 	L_S0, L_S1, L_S2, L_S3, L_S4, L_S5, L_S6, L_S7,		/* halves of vectors, without SIMD */
+	L_XD,				/* x87: what is where, when leaving from the middle of a block */
 	/* i32 */
 	L_CCOP, L_NEXT, L_TI, L_HA, L_A32, L_B32, L_T32,
 	L_BUD, L_FO,			/* x86.budget; where to leave: an offset */
 	L_SADD, L_RN,			/* host address - guest address there; dispatch index of L_RA */
 	L_SC,
+	L_FT, L_FG,			/* x87: top and tags at the start of the block */
 	/* v128; without SIMD each is two i64 */
 	L_X0, L_V = L_X0 + 16, L_W,
 	/* f64 */
 	L_FX, L_FY, L_FR,
+	L_F0, L_FM = L_F0 + 8, L_FL,	/* x87: registers, operand from memory, limit for results; see jit_x87.h */
 	/* f32 */
 	L_GX, L_GY, L_GR,
 	N_LOCALS
@@ -26,10 +29,12 @@ enum {
 
 /* imported helpers; function index = value */
 enum {
-	H_LD, H_ST, H_WPTR, H_LDV, H_STV, H_EXEC, H_COND, H_FLAGS, H_NAN64, H_NAN32, H_REP, H_NR,
+	H_LD, H_ST, H_WPTR, H_LDV, H_STV, H_EXEC, H_COND, H_FLAGS, H_NAN64, H_NAN32, H_REP,
+	H_XA, H_XLDR, H_XSTR, H_XCP, H_XLD, H_XST, H_XCMP, H_XFLUSH, H_NR,
 	/* functions of the module itself: the helpers for when the TLB does not know, with exc behind the result */
 	W_LD = H_NR, W_ST, W_LDV, W_STV,
 	W_LDS, W_STS, W_STACK,		/* and the page of the stack looked up again */
+	W_XA, W_XLD, W_XST, W_XCMP,	/* x87 */
 	F_NR
 };
 
@@ -73,6 +78,16 @@ struct jctx {
 	bool frame;			/* the code uses rbp as a frame pointer */
 	int depth;
 	bool m32;			/* 32-bit code */
+	u32 x87pc;			/* how the x87 rounded when this was translated: 0 to 24 bits, 2 to 53, 3 to 64 */
+	struct {			/* the x87 within a block: see jit_x87.h */
+		bool on;		/* L_FT and L_FG are set */
+		bool mode;		/* L_FL is, too */
+		u8 delta;		/* how far the top has moved */
+		u8 map[8], orig[8];	/* register, counted from L_FT -> local; and where that came from, if it has not changed */
+		u8 full, empty;		/* known about the registers now, */
+		u8 was_full, was_empty;	/* and at the start of the block */
+		u8 busy, finite;	/* locals in use; those that are no NaN */
+	} x;
 	const struct x86_insn *insn0;	/* work copy and final address of the instructions */
 	u32 insns;
 };
@@ -185,4 +200,6 @@ void j_cond(u32 cc);			/* pushes 0 or 1 */
 void j_loop_cond(void);			/* loop, loopz, loopnz, jrcxz */
 void j_spill(void);
 void j_reload(void);
+void j_x87_start(void);			/* of a block */
+void j_x87_flush(void);			/* at its end: the registers go to memory */
 #endif
