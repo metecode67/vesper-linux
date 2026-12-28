@@ -114,7 +114,7 @@ static const struct user_regset regsets[] = {
 	  .regset_get = genregs_get, .set = genregs_set },
 	{ .core_note_type = NT_PRFPREG, .n = sizeof(struct user_i387_struct) / 8, .size = 8, .align = 8,
 	  .regset_get = fpregs_get, .set = fpregs_set },
-	{ .core_note_type = NT_X86_XSTATE, .n = X86_XSAVE_SIZE / 8, .size = 8, .align = 8,
+	{ .core_note_type = NT_X86_XSTATE, .core_note_name = "LINUX", .n = X86_XSAVE_SIZE / 8, .size = 8, .align = 8,
 	  .regset_get = xstate_get, .set = xstate_set },
 };
 static const struct user_regset_view view = {

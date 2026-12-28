@@ -275,6 +275,11 @@ void x86_fpu_forget(struct task_struct *t);
 void x86_clear_sel(int seg);
 void x86_fpu_reset(struct task_struct *t);
 void x86_fpu_reload(struct task_struct *t);	/* thread_struct changed */
+/* The FP state in the frame of a signal: an FXSAVE image, and more behind it for programs that use AVX or were told of it. */
+#define X86_FRAME_MAX (X86_XSAVE_SIZE + 4)
+u32 x86_frame_size(void);			/* after x86_fpu_sync(): 512 or X86_FRAME_MAX */
+void x86_frame_save(void *buf, u32 size);
+void x86_frame_upper(const void *fx, const void __user *from);	/* fx: the first 512 bytes */
 void __attribute__((noreturn)) x86_user_loop(bool from_fork);
 void x86_show_cpuinfo(struct seq_file *m);
 #endif

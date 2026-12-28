@@ -84,6 +84,8 @@ static void handler(int sig, siginfo_t *si, void *uc)
 	struct _libc_fpstate *fp = u->uc_mcontext.fpregs;
 	int k;
 
+	/* popf may have switched alignment checks on, and memcpy() here does not always stay aligned */
+	asm volatile("sub $128, %%rsp; pushfq; andq $~0x40000, (%%rsp); popfq; add $128, %%rsp" ::: "cc", "memory");
 	if (!phase) {
 		if (g[REG_RIP] != (greg_t)enter_insn) {
 			signal(sig, SIG_DFL);
@@ -143,6 +145,16 @@ static bool uses_stack(const struct x86_insn *i)
 
 	return (op >= 0x50 && op < 0x60) || op == 0x68 || op == 0x6a || is_far(i) || op >= 0x400 || op == 0x8f || op == 0x9c || op == 0x9d || op == 0xc2 || op == 0xc3 ||
 		op == 0xc8 || op == 0xe8 || op == 0xff;
+}
+
+/* AMD has movntss and movntsd (SSE4A), and its movsxd reads four bytes also where two are wanted; we do as Intel */
+static bool amd_own(const struct x86_insn *i)
+{
+	static int amd = -1;
+
+	if (amd < 0)
+		amd = __builtin_cpu_is("amd");
+	return amd && ((i->op == M1(0x2b) && i->pfx & (P_F3 | P_F2)) || (!m32 && i->op == 0x63 && i->pfx & P_66));
 }
 
 static bool near80(const u8 *a, const u8 *b, u64 tol)
@@ -253,7 +265,7 @@ int main(int argc, char **argv)
 		}
 		f.upper = avx;
 		if (len > 0) {
-			if (skip(&ins))
+			if (skip(&ins) || amd_own(&ins))
 				continue;
 			codelen = len;
 			if (is_gather(&ins)) {		/* the index is a vector: near each other, mostly */
