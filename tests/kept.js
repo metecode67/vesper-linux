@@ -12,7 +12,7 @@ const srv = http.createServer(async (q, s) => {
 });
 async function open(ours, at = user, init) {
   const c = await chromium.launchPersistentContext(at, { viewport: { width: 1000, height: 700 }, serviceWorkers: 'block' }); published = !ours;
-  const p = await c.newPage(), cdp = await c.newCDPSession(p); await cdp.send('Network.setCacheDisabled', { cacheDisabled: true }); if (init) await p.addInitScript(init); p.on('pageerror', e => console.log('page error:', e.message)); await p.goto(ORIGIN + '/');
+  const p = await c.newPage(), cdp = await c.newCDPSession(p); await cdp.send('Network.setCacheDisabled', { cacheDisabled: true }); await p.addInitScript("window.said = []; window.Worker = class extends Worker { constructor(...a) { super(...a); this.addEventListener('message', e => { if (e.data && e.data.t === 'storing') said.push([Math.round(performance.now()), e.data.ok, e.data.first, e.data.name, e.data.message].join(' ')); }); } }"); if (init) await p.addInitScript(init); p.on('pageerror', e => console.log('page error:', e.message)); await p.goto(ORIGIN + '/');
   await p.waitForFunction('document.body.dataset.ready==="1"', null, { timeout: 120000 }); console.log(ours ? 'this version' : 'the published version', 'has started');
   const sh = s => p.evaluate(async s => new TextDecoder().decode((await vesper.fs.call('exec', '/root', s)).data).trim(), s);
   return { c, p, cdp, sh, kill() { execFileSync('pkill', ['-9', '-f', '--', '--user-data-dir=' + at]); return wait(1500).then(() => c.close()).catch(() => {}); } };
@@ -33,7 +33,7 @@ const right = async (t, what) => { const have = new Map((await t.sh('cd /root/k;
   // no more room
   await t.sh('rm -f /root/fill*; sync'); await t.p.waitForTimeout(3000); const usage = await t.p.evaluate(async () => (await navigator.storage.estimate()).usage);
   await t.cdp.send('Storage.overrideQuotaForOrigin', { origin: ORIGIN, quotaSize: usage + 2e7 }); const big = await t.sh('head -c 90000000 /dev/urandom > /root/k/big; sync; md5sum < /root/k/big | cut -c1-32');
-  const told = await t.p.waitForFunction(() => /Changes are not stored/.test(document.body.innerText), null, { timeout: 60000 }).then(() => true, () => false); check('no more room: the page says that changes are not stored', told); await t.p.screenshot({ path: `${process.env.SHOT || '/tmp/kept'}-full.jpg`, type: 'jpeg', quality: 60 });
+  const told = await t.p.waitForFunction(() => /Changes are not stored/.test(document.body.innerText), null, { timeout: 60000 }).then(() => true, () => false); check('no more room: the page says that changes are not stored', told, await t.p.evaluate(async u => JSON.stringify([Math.round(performance.now()), said, u, await navigator.storage.estimate(), document.querySelector('.modal, dialog, .dialog')?.innerText]), usage)); await t.p.screenshot({ path: `${process.env.SHOT || '/tmp/kept'}-full.jpg`, type: 'jpeg', quality: 60 });
   check('  the machine goes on', await t.sh('echo a > /root/k/a; sync; cat /root/k/a') === 'a'); await t.sh('rm /root/k/a'); await t.cdp.send('Storage.overrideQuotaForOrigin', { origin: ORIGIN });
   check('  with room again, everything is stored', await t.p.waitForFunction(() => /Everything is stored again/.test(document.body.innerText), null, { timeout: 60000, polling: 100 }).then(() => true, () => false)); await t.sh('sync'); sums.set('big', big); await t.kill();
   t = await open(true); await right(t, 'after that'); await t.c.close();
