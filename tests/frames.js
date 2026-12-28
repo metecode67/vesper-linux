@@ -111,7 +111,7 @@ async function whole(page) {
   const browser = await chromium.launch({ args: SOFTWARE });
   try {
     const cards = { 'this one': path.join(__dirname, '../web') };
-    for (const ref of ['main']) {
+    for (const ref of ['main', '99ea283c414fcf83f96e6696bf8c7f3a630f45a1']) {
       const web = published(ref, path.join(tmp, ref));
       if (web) cards[ref] = web; else console.log('no', ref, 'to compare with');
     }
