@@ -5,7 +5,7 @@ const { chromium } = require('playwright'), path = require('path'), fs = require
 const LIVE = 'https://metecode67.github.io/vesper-linux/', HERE = 'file://' + path.resolve(process.argv[2] || 'vesper.html');
 // page; vars: put in front of the command; options: of the game, other than the launcher writes them; edit: a sed script for the launcher; before: a command; prof: with profiles; loud: with sounds;
 // term: end the program in its menu, for a second start
-const RUNS = JSON.parse(E.RUNS || 'null') || [{ name: 'published', page: 'live' }, { name: 'this page' }];
+const RUNS = JSON.parse(E.RUNS || 'null') || [{ name: 'this page' }, { name: 'published', page: 'live' }];
 const t0 = Date.now(), s = () => ((Date.now() - t0) / 1000).toFixed(0).padStart(4), wait = ms => new Promise(r => setTimeout(r, ms)), say = (...a) => console.log(s(), ...a);
 setTimeout(() => { say('TIME LIMIT'); process.exit(3); }, (+E.LIMIT || 1100) * 1000);
 let p, c;
