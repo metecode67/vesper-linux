@@ -10,7 +10,7 @@ hand it around.  The key is kept in ~/.vesper-relay, so the address stays the sa
 internet cannot pass itself off as one of your devices: a name such as git.example.com that leads into your network is refused, unless
 you name it: --name git.example.com=10.1.2.3.  If HTTPS_PROXY is set, TCP goes through that.
 """
-import argparse, asyncio, base64, errno, hashlib, hmac, ipaddress, os, re, secrets, socket, struct, sys, urllib.parse
+import argparse, asyncio, base64, concurrent.futures, errno, hashlib, hmac, ipaddress, os, re, secrets, socket, struct, sys, urllib.parse
 
 a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 a.add_argument('--listen', default='127.0.0.1:8771'); a.add_argument('--lan', action='store_true', help='allow addresses and devices of the local network and of this computer')
@@ -158,6 +158,7 @@ class Client:
         if isinstance(e, Refused): return 0x48
         if isinstance(e, (asyncio.TimeoutError, TimeoutError)): return 0x43
         if isinstance(e, ConnectionRefusedError): return 0x44
+        if getattr(e, 'errno', 0) in (errno.EMFILE, errno.ENFILE): return 0x49      # this computer allows no more; the page tries again
         return 0x42 if isinstance(e, (socket.gaierror, UnicodeError)) or getattr(e, 'errno', 0) in (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EADDRNOTAVAIL) else 3
 
     async def tcp(self, sid, host, port, q):
@@ -203,7 +204,15 @@ async def visit(r, w):
     w.write(f'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {ok}\r\n\r\n'.encode())
     say('a page has connected'); await Client(r, w).run(); say('a page has left')
 
+def more_files():
+    """macOS lets a program have 256 files and connections unless it asks for more."""
+    try:
+        import resource; n, most = resource.getrlimit(resource.RLIMIT_NOFILE); want = 4096 if most == resource.RLIM_INFINITY else min(most, 4096)
+        if n != resource.RLIM_INFINITY and n < want: resource.setrlimit(resource.RLIMIT_NOFILE, (want, most))
+    except (ImportError, OSError, ValueError): pass         # Windows
+
 async def main():
+    more_files(); asyncio.get_running_loop().set_default_executor(concurrent.futures.ThreadPoolExecutor(64))     # names that nobody answers for must not hold up the others
     host, _, port = a.listen.rpartition(':')
     try: s = await asyncio.start_server(visit, host.strip('[]'), int(port), limit=1 << 20)
     except OSError as e: sys.exit(f'The relay cannot listen at {a.listen}: {e.strerror or e}.  Perhaps it runs already.  Another port: --listen 127.0.0.1:8772')

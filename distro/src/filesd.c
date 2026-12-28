@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/inotify.h>
 #include <sys/sendfile.h>
 #include <sys/socket.h>
@@ -82,6 +83,16 @@ static void mkdirs(const char *path)
 			*p = '/';
 		}
 	mkdir(b, 0755);
+}
+static void above(char *p)		/* the directories that it is in */
+{
+	char *s = strrchr(p, '/');
+
+	if (!s || s == p)
+		return;
+	*s = 0;
+	mkdirs(p);
+	*s = '/';
 }
 static const char *base(const char *p)
 {
@@ -218,7 +229,6 @@ static void read_file(const char *path, long long at, long long n)
  */
 #define UNDO "/root/.cache/vesper/undo"
 
-static bool busy(const char *id);	/* the job goes on */
 static long long total, done, files, skipped;
 static struct timespec told;
 static char policy = 'o';
@@ -275,6 +285,23 @@ static void begin_notes(void)
 	mkdirs(undo_dir(req));
 	snprintf(b, sizeof(b), "%s/log", undo_dir(req));
 	notes = fopen(b, "we");
+	if (notes)
+		flock(fileno(notes), LOCK_EX | LOCK_NB);	/* see held() */
+}
+/* a job works with this directory below UNDO, writes into it or takes back what it says: hands off */
+static bool held(const char *id)
+{
+	char b[400];
+	bool is;
+	int fd;
+
+	snprintf(b, sizeof(b), UNDO "/%s/log", id);
+	fd = open(b, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return false;
+	is = flock(fd, LOCK_EX | LOCK_NB) && errno == EWOULDBLOCK;
+	close(fd);
+	return is;
 }
 /* the end of a job: how much was left out, or why it did not work */
 static void finish(bool ok)
@@ -317,9 +344,19 @@ static void measure(const char *p, long long *bytes, long long *n)
 			measure(b, bytes, n);
 	closedir(d);
 }
+static size_t cut(const char *s, size_t most)	/* how much of a name fits, whole letters */
+{
+	size_t n = strlen(s);
+
+	if (n > most)
+		for (n = most; n && (s[n] & 0xc0) == 0x80; n--)
+			;
+	return n;
+}
+static size_t longest = NAME_MAX;	/* a name may be */
 static void free_name(char *to, size_t cap)	/* "a.txt" -> "a (2).txt" */
 {
-	char dir[PATH_MAX + 260], stem[PATH_MAX], ext[256] = "", *s, *dot;
+	char dir[PATH_MAX + 260], stem[PATH_MAX], ext[256] = "", no[24], *s, *dot;
 	int k = 2, n;
 
 	snprintf(dir, sizeof(dir), "%s", to);
@@ -340,9 +377,10 @@ static void free_name(char *to, size_t cap)	/* "a.txt" -> "a (2).txt" */
 		s[-1] = 0, k++;
 	else
 		k = 2;
-	do
-		snprintf(to, cap, "%s/%s (%d)%s", dir, stem, k++, ext);
-	while (there(to));
+	do {
+		n = sprintf(no, " (%d)", k++) + strlen(ext);
+		snprintf(to, cap, "%s/%.*s%s%s", dir, (int)cut(stem, longest - n), stem, no, ext);
+	} while (there(to));
 }
 static int remove_all(const char *p)
 {
@@ -373,14 +411,24 @@ static int remove_all(const char *p)
 	return r ? r : rmdir(p);
 }
 #define OLD "/root/.cache/vesper/old"
-static void forget(const char *dir)
+static void forget(const char *id)	/* NULL: all, but not what a job is still busy with */
 {
 	static int n;
-	char b[100];
+	char a[400], b[100];
+	struct dirent *e;
+	DIR *d = id ? NULL : opendir(UNDO);
 
 	mkdirs(OLD);			/* out of the way at once, it is taken away in the background */
-	snprintf(b, sizeof(b), OLD "/%lld-%d", (long long)time(NULL), ++n);
-	rename(dir, b);
+	while (id || (d && (e = readdir(d)))) {
+		snprintf(a, sizeof(a), UNDO "/%s", id ? id : e->d_name);
+		snprintf(b, sizeof(b), OLD "/%lld-%d", (long long)time(NULL), ++n);
+		if (id || (strcmp(e->d_name, ".") && strcmp(e->d_name, "..") && !held(e->d_name)))
+			rename(a, b);
+		if (id)
+			break;
+	}
+	if (d)
+		closedir(d);
 	if (!fork()) {
 		nice(5);
 		remove_all(OLD);
@@ -396,7 +444,7 @@ static bool forget_all(void)
 	DIR *d = opendir(UNDO);
 
 	while (d && (e = readdir(d)))
-		if (e->d_name[0] != '.' && strcmp(e->d_name, req) && !busy(e->d_name)) {
+		if (e->d_name[0] != '.' && strcmp(e->d_name, req) && !held(e->d_name)) {
 			long long bytes = 0, n = 0;
 
 			snprintf(b, sizeof(b), UNDO "/%s", e->d_name);
@@ -463,9 +511,9 @@ static bool again(const char *path)
 	return false;
 }
 
-/* What is at `path` makes room, but not for good */
+/* What is at `path` makes room, but not for good: it is there until the new one is complete, however this ends */
 static char aside[PATH_MAX + 260];
-static bool aside_near;		/* on another file system it waits next to its place, until the new one is there */
+static bool aside_near;		/* on another file system, or when there is no room for notes, it waits next to its place */
 static int set_aside(const char *path)
 {
 	aside[0] = 0;
@@ -476,25 +524,29 @@ static int set_aside(const char *path)
 			note('B', aside, path);
 			return 0;
 		}
-		aside[0] = 0;
 	}
-	if (errno == EXDEV && strlen(path) < PATH_MAX) {
-		strcpy(aside, path);
+	strcpy(aside, path);
+	do
 		sprintf(strrchr(aside, '/') + 1, ".replaced-%s-%d", req, ++kept);
-		aside_near = !rename(path, aside);
-		if (aside_near)
-			return 0;
-		aside[0] = 0;
-	}
-	note('L', path, "");
-	return remove_all(path);
+	while (there(aside));
+	aside_near = !rename(path, aside);
+	if (aside_near)
+		return 0;
+	aside[0] = 0;
+	if (errno == EXDEV)		/* a directory of the image cannot get another name */
+		errno = EISDIR;
+	return -1;
 }
 /* the new one is there */
 static void replaced(void)
 {
+	sig_atomic_t s = stopped;
+
 	if (aside[0] && aside_near) {
 		note('L', to, "");
+		stopped = 0;		/* this much is still to be done */
 		remove_all(aside);
+		stopped |= s;
 	}
 	aside[0] = 0;
 }
@@ -570,6 +622,7 @@ static int copy_data(int in, int o, const struct stat *s)
 			}
 		} else {
 			n = pread(in, buf, sizeof(buf), at);
+			errno = ENOSPC;		/* if only a part of it is written */
 			if (n > 0 && write(o, buf, n) != n)
 				return -1;
 			if (n > 0)
@@ -700,13 +753,14 @@ retry:
 	d = opendir(from);
 	if (!d)
 		goto bad;
-	while (!r && (e = readdir(d))) {
+	while (!r && (errno = 0, e = readdir(d))) {
 		size_t n = strlen(e->d_name), nt = strlen(to);
 
-		if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || n > 255)
+		if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
 			continue;
-		if (nf + n + 2 > PATH_MAX || nt + n + 2 > PATH_MAX) {
+		if (n > 255 || nf + n + 2 > PATH_MAX || nt + n + 2 > PATH_MAX) {
 			errno = ENAMETOOLONG;
+			failed(e->d_name);
 			again(e->d_name);
 			r = asks && !stopped ? 0 : -1;
 			continue;
@@ -717,11 +771,15 @@ retry:
 		r = carry(move, false);
 		from[nf] = to[nt] = 0;
 	}
+	err = r ? 0 : errno;
 	closedir(d);
 	if (r)
 		return -1;
 	if (made)
 		same_as(to, &s);
+	errno = err;
+	if (err)			/* it could not be read to its end */
+		goto bad;
 	if (move && !rmdir(from)) {	/* it stays if something in it does */
 		snprintf(b, sizeof(b), "%o", s.st_mode & 07777);
 		note('R', from, b);
@@ -758,6 +816,12 @@ static bool inside(const char *dir, const char *p)	/* p is dir or somewhere in i
 	n = strlen(a);
 	return !strncmp(a, b, n) && (!b[n] || b[n] == '/' || n == 1);
 }
+static bool same_link(const char *a, const char *b)	/* one that leads nowhere has no real path */
+{
+	struct stat s, t;
+
+	return !lstat(a, &s) && !lstat(b, &t) && S_ISLNK(s.st_mode) && s.st_ino == t.st_ino && s.st_dev == t.st_dev;
+}
 /* "copy", "move", "link": c, m, l */
 static void transfer(char how, const char *dir, char **src, int n)
 {
@@ -782,7 +846,7 @@ static void transfer(char how, const char *dir, char **src, int n)
 			reply('x', "%s cannot go into itself", base(src[i]));
 			return;
 		}
-		if (there(b) && (how == 'l' || (inside(b, src[i]) && inside(src[i], b)))) {	/* onto itself */
+		if (there(b) && (how == 'l' || (inside(b, src[i]) && inside(src[i], b)) || same_link(src[i], b))) {	/* onto itself */
 			if (how == 'm')
 				continue;
 			free_name(b, sizeof(b));
@@ -853,14 +917,38 @@ static void renames(const char *dir, char **v, int n)
 
 /* ---------------------- the trash, as freedesktop.org describes it */
 
+#define INFO ".trashinfo"
+static bool write_info(const char *info, const char *path, const char *when)
+{
+	FILE *f = fopen(info, "we");
+	const char *p;
+	bool bad;
+
+	if (!f)
+		return false;
+	fputs("[Trash Info]\nPath=", f);
+	for (p = path; *p; p++)
+		if (isalnum((unsigned char)*p) || strchr("/._-~", *p))
+			fputc(*p, f);
+		else
+			fprintf(f, "%%%02X", (unsigned char)*p);
+	fprintf(f, "\nDeletionDate=%s\n", when);
+	bad = ferror(f);
+	if (!fclose(f) && !bad)
+		return true;
+	unlink(info);			/* half of it would lead back to another place */
+	errno = ENOSPC;
+	return false;
+}
 static void trash(char **src, int n)
 {
 	char b[PATH_MAX], info[PATH_MAX + 32], when[40];
 	time_t t = time(NULL);
-	FILE *f, *log;
-	const char *p;
+	struct stat s;
+	FILE *log;
 	int i, r = 0;
 
+	longest = NAME_MAX - (sizeof(INFO) - 1);
 	mkdirs(TRASH "/files");
 	mkdirs(TRASH "/info");
 	begin_notes();
@@ -875,24 +963,15 @@ static void trash(char **src, int n)
 			reply('x', "%s holds the trash", base(src[i]));
 			return;
 		}
-		snprintf(b, sizeof(b), TRASH "/files/%s", base(src[i]));
-		snprintf(info, sizeof(info), TRASH "/info/%s.trashinfo", base(b));
+		snprintf(b, sizeof(b), TRASH "/files/%.*s", (int)cut(base(src[i]), longest), base(src[i]));
+		snprintf(info, sizeof(info), TRASH "/info/%s" INFO, base(b));
 		if (there(b) || there(info))
 			free_name(b, sizeof(b));
-		snprintf(info, sizeof(info), TRASH "/info/%s.trashinfo", base(b));
-		f = fopen(info, "we");
-		if (!f) {
+		snprintf(info, sizeof(info), TRASH "/info/%s" INFO, base(b));
+		if (!write_info(info, src[i], when) && !(errno == ENOSPC && forget_all() && write_info(info, src[i], when))) {
 			finish(failed(info));
 			return;
 		}
-		fputs("[Trash Info]\nPath=", f);
-		for (p = src[i]; *p; p++)
-			if (isalnum((unsigned char)*p) || strchr("/._-~", *p))
-				fputc(*p, f);
-			else
-				fprintf(f, "%%%02X", (unsigned char)*p);
-		fprintf(f, "\nDeletionDate=%s\n", when);
-		fclose(f);
 		files++;
 		progress(base(src[i]), false);
 		if (rename(src[i], b)) {	/* from another disk: whole, or not at all */
@@ -910,17 +989,22 @@ static void trash(char **src, int n)
 				r = go(src[i], b, false);
 				notes = log;
 				if (!r && remove_all(src[i])) {
-					r = -1;
 					failed(src[i]);
+					if (!lstat(src[i], &s) && !S_ISDIR(s.st_mode)) {
+						r = -1;
+					} else {	/* a part of it is gone: the trash has the only whole one */
+						finish(false);
+						return;
+					}
 				}
 			}
 			if (r) {
-				sig_atomic_t s = stopped;
+				sig_atomic_t was = stopped;
 
 				stopped = 0;
 				remove_all(b);
 				unlink(info);
-				stopped = s;
+				stopped = was;
 				break;
 			}
 		}
@@ -937,14 +1021,14 @@ static bool trashed_from(const char *name, char *path, char *when)
 	FILE *f;
 
 	*when = 0;
-	snprintf(info, sizeof(info), TRASH "/info/%s.trashinfo", name);
+	snprintf(info, sizeof(info), TRASH "/info/%s" INFO, name);
 	f = fopen(info, "re");
 	while (f && fgets(line, sizeof(line), f))
 		if (!ok && !strncmp(line, "Path=", 5)) {
 			for (p = line + 5; *p && *p != '\n' && o < path + PATH_MAX - 1; p++) {
 				unsigned c;
 
-				if (*p == '%' && sscanf(p + 1, "%2x", &c) == 1)
+				if (*p == '%' && isxdigit((unsigned char)p[1]) && isxdigit((unsigned char)p[2]) && sscanf(p + 1, "%2x", &c) == 1)
 					*o++ = c, p += 2;
 				else
 					*o++ = *p;
@@ -978,28 +1062,23 @@ static void trashed(void)
 /* data: where they are now */
 static void restore(char **names, int n)
 {
-	char a[PATH_MAX], b[PATH_MAX], dir[PATH_MAX], *s;
+	char a[PATH_MAX], b[PATH_MAX], when[32];
 	int i;
 
 	for (i = 0; i < n; i++) {
 		snprintf(a, sizeof(a), TRASH "/files/%s", base(names[i]));
-		if (!trashed_from(base(names[i]), b, dir)) {
+		if (!trashed_from(base(names[i]), b, when) || b[0] != '/') {
 			reply('x', "It is not known where %s was", base(names[i]));
 			return;
 		}
-		strcpy(dir, b);
-		s = strrchr(dir, '/');
-		if (s && s != dir) {
-			*s = 0;
-			mkdirs(dir);
-		}
+		above(b);
 		if (there(b))
 			free_name(b, sizeof(b));
 		if (go(a, b, true)) {
 			finish(false);
 			return;
 		}
-		snprintf(a, sizeof(a), TRASH "/info/%s.trashinfo", base(names[i]));
+		snprintf(a, sizeof(a), TRASH "/info/%s" INFO, base(names[i]));
 		unlink(a);
 		head('d');
 		field(b);
@@ -1018,18 +1097,19 @@ static void delete(char **src, int n)
 			return;
 		}
 		if (!strncmp(src[i], TRASH "/files/", sizeof(TRASH "/files/") - 1)) {
-			snprintf(info, sizeof(info), TRASH "/info/%s.trashinfo", base(src[i]));
+			snprintf(info, sizeof(info), TRASH "/info/%s" INFO, base(src[i]));
 			unlink(info);
 		}
 	}
 	finish(true);
 }
 
-/* takes back what the job with this number did, last things first: "LEFT LOST" */
+/* takes back what the job with this number did, last things first: "LEFT LOST", and " BESIDE" if there are any: how many got another name, because theirs is taken */
 static void undo(const char *id)
 {
 	char path[200], b[80], *m, **r, *p;
-	long long left = 0, lost = 0, n = 0;
+	long long left = 0, lost = 0, beside = 0, n = 0;
+	bool keep = false;
 	struct stat s;
 	FILE *f;
 
@@ -1039,13 +1119,14 @@ static void undo(const char *id)
 		reply('x', "This can no longer be undone");
 		return;
 	}
-	fclose(f);
+	flock(fileno(f), LOCK_EX | LOCK_NB);	/* until the end, see held() */
 	m[s.st_size] = 0;
 	r = malloc((s.st_size / 3 + 2) * sizeof(*r));		/* each: a letter, two strings with their ends */
 	for (p = m; p < m + s.st_size; n++) {
 		r[n] = p;
 		p += strlen(p) + 1;
-		p += strlen(p) + 1;
+		if (p >= m + s.st_size || (p += strlen(p) + 1) > m + s.st_size)
+			break;			/* the disk was full, and this one is cut off */
 	}
 	total = 0;
 	while (n-- > 0) {
@@ -1070,8 +1151,18 @@ static void undo(const char *id)
 				chmod(x, strtol(y, NULL, 8));
 			break;
 		case 'B':
-			if (there(x) && (there(y) || rename(x, y)))
+			if (!there(x))
+				break;
+			snprintf(to, sizeof(to), "%s", y);
+			above(to);
+			if (there(to)) {	/* what is in its place was changed since: both stay */
+				free_name(to, sizeof(to));
+				beside++;
+			}
+			if (rename(x, to)) {
 				left++;
+				keep = true;
+			}
 			break;
 		case 'L':
 			lost++;
@@ -1079,28 +1170,31 @@ static void undo(const char *id)
 		case 'P': {
 			unsigned mode, uid, gid;
 
-			if (sscanf(y, "%o %u %u", &mode, &uid, &gid) == 3 && (lchown(x, uid, gid) || chmod(x, mode)))
+			if (sscanf(y, "%o %u %u", &mode, &uid, &gid) == 3 && !lstat(x, &s) && (lchown(x, uid, gid) || (!S_ISLNK(s.st_mode) && chmod(x, mode))))
 				left++;
 			break;
 		}
 		case 'M':
 		case 'T': {
-			char a[PATH_MAX], dir[PATH_MAX];
+			char a[PATH_MAX], dir[PATH_MAX], when[32];
 
 			snprintf(a, sizeof(a), "%s%s", r[n][0] == 'T' ? TRASH "/files/" : "", r[n][0] == 'T' ? x : y);
+			if (r[n][0] == 'T' && (!trashed_from(x, dir, when) || strcmp(dir, y)))
+				a[0] = 0;		/* it is no longer there, or another one has got its name */
 			if (r[n][0] == 'T')
 				x = y;
-			snprintf(dir, sizeof(dir), "%s", x);
-			if ((p = strrchr(dir, '/')) && p != dir) {
-				*p = 0;
-				mkdirs(dir);
+			if (!there(a)) {
+				left += !there(x);
+				break;
 			}
+			snprintf(dir, sizeof(dir), "%s", x);
+			above(dir);
 			if (there(x) || go(a, x, true)) {
 				left++;
 				break;
 			}
 			if (r[n][0] == 'T') {
-				snprintf(dir, sizeof(dir), TRASH "/info/%s.trashinfo", base(a));
+				snprintf(dir, sizeof(dir), TRASH "/info/%s" INFO, base(a));
 				unlink(dir);
 			}
 		}
@@ -1108,9 +1202,14 @@ static void undo(const char *id)
 		if (stopped)
 			break;
 	}
-	remove_all(undo_dir(id));
-	if (stopped)
+	if (stopped) {			/* the rest can still be undone */
 		reply('x', "Stopped");
+		return;
+	}
+	if (!keep)
+		remove_all(undo_dir(id));
+	if (beside)
+		reply('e', "%lld %lld %lld", left, lost, beside);
 	else
 		reply('e', "%lld %lld", left, lost);
 }
@@ -1195,12 +1294,12 @@ static void perms(char **a, int n)
 static int out_fd = -1;
 static void drop_file(void)		/* the file that was being written */
 {
-	if (out_fd < 0)
-		return;
-	close(out_fd);
+	if (out_fd >= 0) {
+		close(out_fd);
+		if (policy != 'w')
+			unlink(to);
+	}
 	out_fd = -1;
-	if (policy != 'w')
-		unlink(to);
 	if (aside[0])
 		rename(aside, to);
 	aside[0] = 0;
@@ -1223,7 +1322,8 @@ static void take(const char *dir, int in)
 	static char m[65537];
 	char top[256] = "", now[256] = "", magic[4] = "", *p, *rel;
 	long long left = 0, when = 0, told_at = 0;
-	struct stat s = { };
+	struct stat s = { }, t;
+	struct statvfs v;
 	ssize_t n, r, o;
 	size_t k;
 
@@ -1321,6 +1421,9 @@ static void take(const char *dir, int in)
 					} else if (errno != EEXIST) {
 						r = -1;
 					}
+				} else if (r > 0 && policy == 'w' && !stat(to, &t) && !statvfs(to, &v) && v.f_blocks && left > (long long)(v.f_bavail * v.f_frsize) + t.st_blocks * 512) {
+					errno = ENOSPC;		/* what is there would be lost */
+					r = -1;
 				} else if (r > 0) {
 					out_fd = open(to, O_WRONLY | O_CREAT | O_CLOEXEC | (policy == 'w' ? O_TRUNC : O_EXCL), 0644);
 					if (out_fd < 0 || (left > 1 << 20 && fallocate(out_fd, FALLOC_FL_KEEP_SIZE, 0, left) && errno == ENOSPC))
@@ -1865,7 +1968,6 @@ static struct job *job(const char *id)
 			return &jobs[i];
 	return NULL;
 }
-static bool busy(const char *id) { return job(id); }
 /* "ID data BYTES" for a job that takes files, "ID + ..." and "ID . ...": a request in pieces and its last piece */
 static void handle(char *m, size_t n);
 static bool in_pieces(char *m, size_t n)
@@ -2024,7 +2126,7 @@ static void handle(char *m, size_t n)
 			kill(-j->pid, w[0] == 'p' ? SIGSTOP : SIGCONT);
 		}
 	} else if (IS("forget", 0)) {
-		forget(c > 2 ? undo_dir(a[2]) : UNDO);
+		forget(c > 2 ? a[2] : NULL);
 	} else {
 		static const char *const own[] = { "copy", "move", "link", "rename", "renames", "trash", "restore", "delete", "undo", "perm", "take", "search", "size", "sizes" };
 		int ask[2], data[2];
@@ -2040,6 +2142,14 @@ job:
 			setsockopt(data[0], SOL_SOCKET, SO_SNDBUFFORCE, &(int){ 16 << 20 }, sizeof(int));
 		}
 		p = fork();
+		if (p < 0) {
+			reply('x', "%s", strerror(errno));
+			close(ask[0]); close(ask[1]);
+			if (data[0] >= 0) {
+				close(data[0]); close(data[1]);
+			}
+			return;
+		}
 		if (p) {
 			for (i = 0; i < 63 && jobs[i].pid; i++)
 				;
@@ -2130,6 +2240,7 @@ static void web(char *m, size_t n)
 			dup2(h, 4);
 			close(h);
 			close(r);
+			signal(SIGPIPE, SIG_DFL);
 			execl("/usr/lib/vesper/webd", "webd", NULL);
 			_exit(127);
 		}
@@ -2155,11 +2266,12 @@ int main(void)
 		return 1;
 	}
 	sigaction(SIGCHLD, &chld, NULL);
+	signal(SIGPIPE, SIG_IGN);	/* an answer to a job that is just over */
 	nice(-5);
 	ino = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
 	mkdirs("/root/Desktop");
 	req = "0";
-	forget(UNDO);			/* nothing from before the start can be undone */
+	forget(NULL);			/* nothing from before the start can be undone */
 	reply('e', "");			/* hello */
 	p[0] = (struct pollfd){ .fd = host, .events = POLLIN };
 	p[1] = (struct pollfd){ .fd = ino, .events = POLLIN };

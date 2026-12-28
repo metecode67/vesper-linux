@@ -49,6 +49,8 @@ static ssize_t ctl_read(struct file *f, char __user *ubuf, size_t n, loff_t *pos
 	u32 len, off, part;
 	ssize_t ret;
 
+	if (!n)
+		return 0;
 	if (READ_ONCE(ring->head) == ring->tail) {
 		if (f->f_flags & O_NONBLOCK)
 			return -EAGAIN;
@@ -62,8 +64,10 @@ static ssize_t ctl_read(struct file *f, char __user *ubuf, size_t n, loff_t *pos
 		goto out;
 	len = *(u32 *)(ring->buf + ring->tail % RING);
 	ret = -EMSGSIZE;
-	if (len > n)
-		goto out;
+	if (len > n) {			/* lost: if it stayed, nobody would ever get to those behind it */
+		WRITE_ONCE(ring->tail, ring->tail + 4 + ALIGN(len, 4));
+		goto more;
+	}
 	off = (ring->tail + 4) % RING;
 	part = min_t(u32, len, RING - off);
 	ret = -EFAULT;
@@ -71,6 +75,7 @@ static ssize_t ctl_read(struct file *f, char __user *ubuf, size_t n, loff_t *pos
 		goto out;
 	WRITE_ONCE(ring->tail, ring->tail + 4 + ALIGN(len, 4));
 	ret = len;
+more:
 	if (READ_ONCE(ring->full)) {
 		WRITE_ONCE(ring->full, 0);
 		host_ctl(c - chan, 0, 0);	/* it may go on */

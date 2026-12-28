@@ -134,6 +134,14 @@ static noinline void run_real(void)
 	asm volatile(".globl enter_insn, after_insn\nenter_insn: ud2\nafter_insn:\n" ::: "memory", "cc");
 }
 
+/* Is there anything at this address in the tester itself?  Its memory lies somewhere else in each run. */
+static bool mapped(u64 va)
+{
+	unsigned char v;
+
+	return !mincore((void *)(va & PG_MASK), 4096, &v);
+}
+
 static u8 code[32];
 static int codelen;
 static struct x86_insn ins;
@@ -412,10 +420,11 @@ int main(int argc, char **argv)
 
 		/* floating point state */
 		{
-			if (len > 0 && op >= M3(0x60) && op <= M3(0x63) && rn(4)) {
-				in.r[RAX] = (s64)rn(36) - 18;
-				in.r[RDX] = (s64)rn(36) - 18;
-			}
+			/* the lengths of the strings; not where the address needs these registers: that would lead anywhere, now and then to memory of the tester */
+			if (len > 0 && op >= M3(0x60) && op <= M3(0x63) && rn(4))
+				for (k = RAX; k <= RDX; k += RDX - RAX)
+					if (ins.mod3 || (ins.base != k && ins.index != k))
+						in.r[k] = (s64)rn(36) - 18;
 			if (!rn(3))
 				f.mxcsr = 0x1f80 | rn(4) << 13 | (rn(4) ? 0 : 0x8000) | (rn(4) ? 0 : 0x40);
 			f.top = rnd() & 7;
@@ -490,6 +499,8 @@ int main(int argc, char **argv)
 		if (csig == SIGSEGV && esig == SIGTRAP && (kind == G_SSE || kind == G_AVX) && !ins.mod3 && (off & 31)) {
 			continue;		/* alignment checks are not modelled */
 		}
+		if (x86.exc == EXIT_PF && mapped(x86.cr2))
+			continue;		/* an address that leads out of the test met memory of the tester */
 		if (len > 0 && amd_avx(code, &ins, csig == SIGSEGV && esig == SIGSEGV))
 			continue;
 		if (csig == SIGSEGV && esig == SIGTRAP && op == V1(0xf7))

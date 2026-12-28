@@ -53,7 +53,7 @@ function openWindowsPrograms() {
     for (const x of p.open) await fs.call('end', x.pid, 15).catch(() => {}); await new Promise(ok => setTimeout(ok, 700));
     const still = await winOpen().catch(() => []); for (const x of p.open) if (still.some(y => y.pid === x.pid)) await fs.call('end', x.pid, 9).catch(e => toast(`${p.title}: ${e.message}`, true)); look();
   };
-  const keep = p => guard(fs.sh(`mkdir -p ~/.local/share/applications; printf %s ${sh(`[Desktop Entry]\nType=Application\nName=${p.title}\nExec=wine ${sh(p.file)}\nIcon=${p.file}\nPath=${dirOf(p.file)}\nCategories=Wine;\nStartupWMClass=${baseOf(p.file)}\n`)} > ~/.local/share/applications/${sh('win-' + baseOf(p.file) + '.desktop')}`).then(loadApps).then(look).then(() => toast(`${p.title} is in the menu.`)));
+  const keep = p => guard(fs.sh(`mkdir -p ~/.local/share/applications; printf %s ${sh(`[Desktop Entry]\nType=Application\nName=${p.title}\nExec=wine ${sh(p.file).replace(/%/g, "%''")}\nIcon=${p.file}\nPath=${dirOf(p.file)}\nCategories=Wine;\nStartupWMClass=${baseOf(p.file)}\n`)} > ~/.local/share/applications/${sh('win-' + baseOf(p.file) + '.desktop')}`).then(loadApps).then(look).then(() => toast(`${p.title} is in the menu.`)));
   const pick = async p => {
     at = p.id; for (const e of list.children) if (e.p) { const on = e.p === p; e.classList.toggle('on', on); e.setAttribute('aria-selected', on); if (on) e.scrollIntoView({ block: 'nearest' }); }
     if (p.file && !p.about) p.about = await winLook(p.file).catch(() => ({})); if (at !== p.id) return; const a = p.about || {}, row = (k, v) => v ? [el('dt', {}, k), el('dd', {}, v)] : null, file = a.path || p.file, exe = file && /\.exe$/i.test(file) ? baseOf(file) : '';

@@ -435,9 +435,12 @@ class Network {
   lookup(name) {
     if (name === 'gateway.vesper' || name === 'host.vesper' || name === 'gateway' || name === 'host') return GW;
     if (name === 'vesper') return GUEST;
-    if (!/^[a-z0-9_-]+(\.[a-z0-9_-]+)+$/.test(name) || this.dead.has(name)) return 0;      // dead: the relay has just found no such host
+    if (!/^[a-z0-9_-]+(\.[a-z0-9_-]+)+$/.test(name) || /\.\d+$/.test(name) || this.dead.has(name)) return 0;      // dead: the relay has just found no such host.  No name ends in a number: "10.0.0.1." would be an address in disguise
     let ip = this.byName.get(name);
-    if (!ip) { ip = this.nextIp++; this.byName.set(name, ip); this.names.set(ip, name); }
+    if (!ip) {
+      if (this.nextIp > 0xc613fffe) this.nextIp = 0xc6120001;  // 198.18.0.0/15 is used up: the oldest name gives its own away
+      ip = this.nextIp++; const old = this.names.get(ip); if (old) this.byName.delete(old); this.byName.set(name, ip); this.names.set(ip, name);
+    }
     return ip;
   }
 
