@@ -189,11 +189,11 @@ Object.assign(Gpu.prototype, {
     const swz = {}, t0 = performance.now(); let n = 0; for (const i of vs.used) swz['v' + i] = sw[n++]; for (const i of fs.used) swz['f' + i] = sw[n++];
     const consts = Math.min(this.lim.uvec - 40, 480), src = TGSI.link(vs, fs, { swz, attr: [...attr], outs, consts, ...key }); if (src.missing.length) this.warn('instructions', src.missing.join()); const p = this.build(src.vs, src.fs, vs.so); this.compiled = (this.compiled || 0) + 1; if (p.bad) return p;
     const gl = this.gl, u = n => gl.getUniformLocation(p.o, n); gl.useProgram(p.o); this.now.prog = p;
-    Object.assign(p, { vs, fs, flat: src.flat, writes: src.writes, u: { vp: u('u_vp'), z: u('u_z'), base: u('u_base'), clip: u('u_clip'), fs: u('u_fs') }, z: [NaN, 0, 0, 0], fsv: [NaN, 0], consts: [], blocks: [], texs: [], vid: vs.text.includes('VERTEXID') || vs.text.includes('BASEVERTEX'), ins: vs.ins.map((v, i) => v ? i : -1).filter(i => i >= 0) });
+    Object.assign(p, { vs, fs, flat: src.flat, writes: src.writes, u: { vp: u('u_vp'), z: u('u_z'), base: u('u_base'), clip: u('u_clip'), fs: u('u_fs') }, z: [NaN, 0, 0, 0], fsv: [NaN, 0], consts: [], blocks: [], slots: [], texs: [], vid: vs.text.includes('VERTEXID') || vs.text.includes('BASEVERTEX'), ins: vs.ins.map((v, i) => v ? i : -1).filter(i => i >= 0) });
     let unit = 0; for (let g = 1; g >= 0; g--) {
       const sh = g ? fs : vs, l = g ? 'f' : 'v';
       for (const i of sh.used) { const loc = u(`${l}s${i}`), s = sh.samps[i]; if (loc) { gl.uniform1i(loc, unit); p.texs.push({ g, i, unit: unit++, s, shadow: s.target.startsWith('SHADOW'), size: u(`${l}s${i}n`) }); } }
-      for (const b in sh.consts) if (!src.ubo[l].includes(b)) { const name = `${l}c${b}`, loc = u(name + '[0]'), n = sh.consts[b] * 4, d = new Float32Array(n); if (loc) p.consts.push({ g, b: +b, name, locs: [loc], n, m: 0, d, i: new Uint32Array(d.buffer), c: null, ver: -1 }); }
+      for (const b in sh.consts) if (!src.ubo[l].includes(b)) { const name = `${l}c${b}`, loc = u(name + '[0]'), n = sh.consts[b] * 4, d = new Float32Array(n); if (loc) p.consts.push(p.slots[g << 5 | b] = { g, b: +b, name, locs: [loc], n, m: 0, d, i: new Uint32Array(d.buffer), c: null, ver: -1 }); }
       for (const b of src.ubo[l]) { const x = gl.getUniformBlockIndex(p.o, `${l.toUpperCase()}C${b}`); if (x !== gl.INVALID_INDEX) { gl.uniformBlockBinding(p.o, x, p.blocks.length); p.blocks.push({ g, b: +b, n: sh.consts[b] * 16 }); } }
     }
     if (vs.so) p.feed = Gpu.feed(vs.so);
@@ -378,12 +378,23 @@ Object.assign(Gpu.prototype, {
     const { w } = this; if (b + len > w.length || w[b - 1] !== w[a - 1]) return false; const n = w[b + 1], restart = w[a + 7]; if (!n || !w[b + 4] || w[b + 2] !== w[a + 2] || w[b + 3] !== w[a + 3] || w[b + 6] !== w[a + 6] || w[b + 7] !== restart || restart && w[b + 8] !== w[a + 8] || w[b + 11]) return false;
     return r ? !(off % size) && off + n * size <= Math.min(r.w, 0x7fffffff) && (restart || size === 4 || M === 4 || M < 2 || this.free(r, size, off, n)) : w[b] + n <= 0x7fffffff;
   },
+  // Things with a place or a colour each: the same short list of constants before every batch.  It goes to WebGL straight from the stream, which costs less than to
+  // compare it, and only the last one is kept.  Where several batches follow each other without a change this ends, because run() can join them
+  row(sub, p, x, a, len, M, r, T, k, off, bias, sum) {
+    const { w, f, gl } = this, { ib, cb } = sub.st, R = this.batch, IB = 3 << 16 | 11, size = r ? ib.size : 1, end = w.length, h = w[k], g = w[k + 1], b = w[k + 2], n = x.n, loc = x.locs[0]; let last = 0;
+    while (k < end && w[k] === h && w[k + 1] === g && w[k + 2] === b) {
+      let j = k + 3 + n, o = off; if (r && w[j] === IB && w[j + 1] === ib.r && w[j + 2] === size) { o = w[j + 3]; j += 4; } const q = j + 1, next = q + len; if (!this.follows(a, q, len, M, r, size, o) || w[q + 4] > 1 || r && w[q + 5] !== bias || next < end && (w[next] === w[a - 1] || r && w[next] === IB)) break;
+      last = k + 3; gl.uniform4fv(loc, f, last, n); off = o; const c = w[q + 1]; if (r) gl.drawElements(M, c, T, off); else gl.drawArrays(M, w[q], c); R.draws++; if (sum) R.figures += this.figures(M, c); k = next;
+    }
+    R.next = k; R.off = off; if (!last) return; let c = cb[g][b]; if (!c || c.r || c.d.length !== n) c = cb[g][b] = { d: new Float32Array(n) };
+    const i = c.i ||= new Uint32Array(c.d.buffer, c.d.byteOffset, n), l = x.i; for (let j = 0; j < n; j++) i[j] = l[j] = w[last + j]; c.was = -1; c.gl = null; x.c = c; x.m = n; x.ver = c.ver = ++sub.cver;
+  },
   // Most batches differ from the one before them only in constants, in pictures of the same format and in where their vertices and indices are.  So this draws the batch at a and goes on
   // in the stream as long as nothing else changes.  Batches with nothing between them become one: lists that lie side by side a longer list, others one call of
   // WEBGL_multi_draw.  What it has read is in st, as if it had come the usual way: that can go on at any command.
   // r: the buffer of the indices, of type T, or null.  -> draws: how many batches, figures: of how many triangles, next: where the stream goes on
   run(sub, p, d, a, len, M, r, T) {
-    const { w, gl } = this, { st } = sub, R = this.batch ||= { first: new Int32Array(256), count: new Int32Array(256), draws: 0, figures: 0, next: 0 }, { first, count } = R, IB = 3 << 16 | 11, ib = st.ib, size = r ? ib.size : 1, inst = w[a + 6], group = M === 0 ? 1 : M === 1 ? 2 : M === 4 ? 3 : 0, sum = sub.ps && sub.ps.length > 0, end = w.length;
+    const { w, gl } = this, { st } = sub, R = this.batch ||= { first: new Int32Array(256), count: new Int32Array(256), draws: 0, figures: 0, next: 0, off: 0 }, { first, count } = R, IB = 3 << 16 | 11, ib = st.ib, size = r ? ib.size : 1, inst = w[a + 6], group = M === 0 ? 1 : M === 1 ? 2 : M === 4 ? 3 : 0, sum = sub.ps && sub.ps.length > 0, end = w.length;
     let at = a, off = r ? ib.off : 0, k = 0, bias = w[a + 5]; R.draws = R.figures = 0;
     for (;;) {
       const n = w[at + 4]; if (n > 1 || inst) { const c = w[at + 1]; if (r) gl.drawElementsInstanced(M, c, T, off, n); else gl.drawArraysInstanced(M, w[at], c, n); R.draws++; if (sum) R.figures += n * this.figures(M, c); k = at + len; }
@@ -398,6 +409,7 @@ Object.assign(Gpu.prototype, {
         else for (let i = 0; i < used; i++) if (r) gl.drawElements(M, count[i], T, first[i]); else gl.drawArrays(M, first[i], count[i]);
         R.draws += used;
       }
+      const x = k < end && (w[k] & 255) === 12 && !inst ? p.slots[w[k + 1] << 5 | w[k + 2]] : null; if (x && x.n <= 16 && w[k] >>> 16 === x.n + 2) { this.row(sub, p, x, a, len, M, r, T, k, off, bias, sum); k = R.next; off = R.off; }
       let any = false, other = false; const seen = sub.vv; for (; k < end; k += (w[k] >>> 16) + 1) { const h = w[k], c = h & 255; if (c === 12 || c === 27) { this.given(sub, c, k + 1, h >>> 16); any = true; } else if (c === 6) { this.given(sub, c, k + 1, h >>> 16); other = true; } else if (c === 10 || c === 18) this.given(sub, c, k + 1, h >>> 16); else if (r && h === IB && w[k + 1] === ib.r && w[k + 2] === size) off = w[k + 3]; else break; }
       if (!this.follows(a, k + 1, len, M, r, size, off)) break; at = k + 1;
       if (sub.vv !== seen) { if (this.smooth) break; this.loops(sub, d); if (sub.lr || !this.fits(sub, p)) break; sub.prog.vv = sub.vv; this.textures(sub, p, d); } if (any) this.constants(sub, p);
