@@ -170,6 +170,18 @@ static bool near80(const u8 *a, const u8 *b, u64 tol)
 	return x - y + tol <= 2 * tol;
 }
 
+/* AMD takes vpermq and vpermpd without the W bit as well, and a 128-bit gather that faults leaves the upper half of its mask alone */
+static bool amd_avx(const u8 *p, const struct x86_insn *i, bool fault)
+{
+	if (!__builtin_cpu_is("amd"))
+		return false;
+	if (i)
+		return fault && is_gather(i);
+	while (*p == 0x67 || *p == 0x64 || *p == 0x65 || *p == 0x2e || *p == 0x36 || *p == 0x3e || *p == 0x26)
+		p++;
+	return p[0] == 0xc4 && (p[1] & 31) == 3 && !(p[2] & 0x80) && p[3] < 2;
+}
+
 /* rsqrtps and rcpps are approximations */
 static bool close_enough(const float *a, const float *b)
 {
@@ -317,6 +329,8 @@ int main(int argc, char **argv)
 				}
 			}
 		} else {
+			if (amd_avx(code, NULL, false))
+				continue;
 			codelen = 15;
 		}
 		if (len > 0 && is_gather(&ins))
@@ -473,6 +487,8 @@ int main(int argc, char **argv)
 		if (csig == SIGSEGV && esig == SIGTRAP && (kind == G_SSE || kind == G_AVX) && !ins.mod3 && (off & 31)) {
 			continue;		/* alignment checks are not modelled */
 		}
+		if (len > 0 && amd_avx(code, &ins, csig == SIGSEGV && esig == SIGSEGV))
+			continue;
 		if (csig == SIGSEGV && esig == SIGTRAP && op == V1(0xf7))
 			continue;		/* bytes that the mask leaves out may or may not count */
 		if (csig == SIGSEGV && esig == SIGTRAP && br && x86.rip + 0x800000000000ULL >> 48)
