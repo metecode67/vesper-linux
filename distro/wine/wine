@@ -7,6 +7,16 @@ case $n in wine|wine64) ;; *) set -- "$n" "$@";; esac
 case $1 in --warm) ;; -*) exec $W "$@";; *.[mM][sS][iI]) set -- msiexec /i "$@";; esac
 export WINEDEBUG=${WINEDEBUG--all} WINEDLLOVERRIDES=${WINEDLLOVERRIDES-winemenubuilder.exe=d} DISPLAY=${DISPLAY-:0}
 P=${WINEPREFIX:-$HOME/.wine} R=/run/vesper/wine
+# What cannot run is told at once and in words, instead of nothing happening: distro/src/winapp.c
+A=/usr/lib/vesper/winapp why= may=0
+if [ $# = 1 ] && [ -f "$1" ]; then case $1 in *.[lL][nN][kK])		# a shortcut
+	why=$($A check "$1") || { echo "$why" >&2; exit 1; }
+	if t=$($A target "$1"); then cd "${t%/*}"; set -- "$t"; else set -- "$S\\start.exe" /wait /unix "$1"; fi;;
+esac; fi
+if [ -f "$1" ]; then case $1 in *.[mM][sS][iIpP]|*.[bB][aA][tT]|*.[cC][mM][dD]) ;; *)
+	why=$($A check "$1") || may=$?
+	[ $may != 1 ] || { echo "$why" >&2; exit 1; };;
+esac; fi
 # What Wine runs in the background is started here, away from the pipes that this program may be part of: they would not
 # close.  keep.exe does nothing but use the desktop, which would otherwise be started anew for each program with windows.
 up() { read -r s k at < $R && [ "$at" = "$P" ] && read -r c < /proc/$s/comm && [ $c = wineserver ] && [ -d /proc/$k ]; }
@@ -39,4 +49,7 @@ if [ ! -e /dev/dri/renderD128 ] && [ -f "$1" ]; then
 		notify-send "3D is very slow at the moment" "There is no graphics card for programs. Settings, Machine, 3D graphics says why." < /dev/null > /dev/null 2>&1 &
 	elif busybox grep -qi 'ddraw\.dll' "$1"; then export WINE_D3D_CONFIG=${WINE_D3D_CONFIG-renderer=no3d}; fi
 fi
-exec $W "$@"
+[ $may = 0 ] && exec $W "$@"
+$W "$@"; r=$?
+[ $r = 53 ] && echo "$why" >&2		# Windows' "a library was not found"
+exit $r

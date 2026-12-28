@@ -36,8 +36,7 @@ void *x86_walk(struct x86_cpu *c, u64 va, u32 acc)
 	}
 	t = acc & PF_INSTR ? &c->tlb_x[(va >> 12) & (TLB_SIZE / 4 - 1)] :
 	    acc & PF_WRITE ? &c->tlb_w[(va >> 12) & (TLB_SIZE - 1)] : &c->tlb_r[(va >> 12) & (TLB_SIZE - 1)];
-	t->tag = pg;
-	t->add = (u64)h - pg;
+	x86_tlb_set(c, t, pg, (u64)h);
 	return h + (va & 4095);
 }
 void *x86_alloc(u32 size)		/* addresses of 32 bits, never given back */
@@ -136,6 +135,16 @@ static bool uses_stack(const struct x86_insn *i)
 		op == 0xc8 || op == 0xe8 || op == 0xff;
 }
 
+/* AMD has movntss and movntsd (SSE4A), and its movsxd reads four bytes also where two are wanted; we do as Intel */
+static bool amd_own(const struct x86_insn *i)
+{
+	static int amd = -1;
+
+	if (amd < 0)
+		amd = __builtin_cpu_is("amd");
+	return amd && ((i->op == M1(0x2b) && i->pfx & (P_F3 | P_F2)) || (!m32 && i->op == 0x63 && i->pfx & P_66));
+}
+
 static bool near80(const u8 *a, const u8 *b, u64 tol)
 {
 	u64 x, y;
@@ -210,7 +219,7 @@ int main(int argc, char **argv)
 			off &= ~15;
 		target = DATA + off;
 		if (len > 0) {
-			if (skip(&ins))
+			if (skip(&ins) || amd_own(&ins))
 				continue;
 			codelen = len;
 			if (!ins.mod3 && ins.pfx & P_A16) {

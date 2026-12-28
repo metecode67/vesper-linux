@@ -80,6 +80,8 @@ apkget build/host squashfs-tools e2fsprogs zstd
 apkget build/sysroot musl-dev linux-headers alsa-lib-dev libx11-dev libxft-dev curl-dev xz-dev zstd-dev openssl-dev \
   wayland-dev wayland-protocols libxkbcommon-dev pixman-dev libdrm-dev xcb-util-wm-dev libxcb-dev
 apkget build/dbus dbus-dev
+# the C library for 32-bit programs.  tools/again.sh can do without
+[ -d build/glibc32 ] || { rm -rf build/glibc32.part; python3 -I tools/getglibc.py build/glibc32.part i386 && mv build/glibc32.part build/glibc32; } || [ $W = programs ]
 [ $W != programs ] || exit 0
 # only the headers: what Wine itself needs is a lot and comes with distro/build.d/wine.sh
 [ "${WINE:-1}" = 0 ] || SKIP="$(python3 -I tools/apkq.py wine-dev | grep -o 'closure.*' | cut -d: -f2)" apkget build/winehdr wine-dev
