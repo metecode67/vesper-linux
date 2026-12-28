@@ -88,7 +88,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: page }
       - run: npm install --no-save --no-package-lock playwright@1.63 && npx playwright install --with-deps chromium
-      - run: sudo apt-get install -y -qq squashfs-tools xvfb xdotool imagemagick > /dev/null; mkdir -p shots
+      - run: sudo apt-get install -y -qq squashfs-tools xvfb xdotool > /dev/null; mkdir -p shots
       - run: xvfb-run -a -s '-screen 0 1400x1000x24' node tests/${{ matrix.test }}.js vesper.html
         env: { OLD: '${{ matrix.old }}', T: 600, SHOT: 'shots/${{ matrix.test }}' }
       - name: Pictures
