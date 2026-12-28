@@ -1,6 +1,6 @@
 // [SHOT=PREFIX] [LIVE=URL] node tests/files.js FILE.html: the file manager: undo, the trash, questions, large copies, files from and to this computer, a folder with 10,000 files
 const { chromium } = require('playwright'), path = require('path'), fs = require('fs'), os = require('os'), { execFileSync } = require('child_process');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'files-')), t0 = Date.now(); let bad = 0, seen = null;
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'files-')), t0 = Date.now(); let bad = 0, shown = null;
 setTimeout(() => { console.log('TIME LIMIT'); process.exit(3); }, (+process.env.T || 300) * 1000);
 const check = (what, ok, more = '') => { console.log(ok ? 'ok  ' : 'FAIL', ((Date.now() - t0) / 1000).toFixed(1).padStart(5), what, ok ? '' : more); if (!ok) bad++; };
 // opening, scrolling through and selecting a folder with 10,000 files
@@ -21,7 +21,7 @@ async function measure(b, url) {
 }
 (async () => {
   const b = await chromium.launch(), c = await b.newContext({ viewport: { width: 1280, height: 800 }, acceptDownloads: true, permissions: ['clipboard-read', 'clipboard-write'] }), p = await c.newPage(), errors = [], arg = process.argv[2] || 'vesper.html', url = /^https?:/.test(arg) ? arg : 'file://' + path.resolve(arg);
-  seen = p; p.on('pageerror', e => errors.push(e.message)); await p.goto(url);
+  shown = p; p.on('pageerror', e => errors.push(e.message)); await p.goto(url);
   const js = (f, a) => p.evaluate(f, a), until = async (f, a, ms = 20000) => { try { await p.waitForFunction(f, a, { timeout: ms, polling: 50 }); return true; } catch { return false; } }, wait = ms => p.waitForTimeout(ms);
   const sh = c => js(async c => { const r = await vesper.fs.call('exec', '/root', c); return new TextDecoder().decode(r.data); }, c), shot = async n => { if (process.env.SHOT) await p.screenshot({ path: `${process.env.SHOT}-${n}.jpg`, type: 'jpeg', quality: 70 }); };
   const shows = s => until(s => window.fw.view.shown.map(e => e.name).join() === s, s, 8000), names = () => js(() => fw.view.shown.map(e => e.name).join()), item = n => p.locator('.filewin .fileview:not([hidden]) .item', { hasText: n }).first(), press = k => p.keyboard.press(k);
@@ -79,4 +79,4 @@ async function measure(b, url) {
   check('still nothing broke', !errors.length, errors.join()); await c.close();
   if (process.env.LIVE !== '') for (const [n, u] of [['before (the live site)', process.env.LIVE || 'https://metecode67.github.io/vesper-linux/'], ['now', url]]) console.log(n, JSON.stringify(await measure(b, u).catch(e => e.message.slice(0, 200)), null, 1));
   console.log(bad ? `${bad} FAILED` : 'all good'); await b.close(); fs.rmSync(tmp, { recursive: true, force: true }); process.exit(bad ? 1 : 0);
-})().catch(async e => { console.log('FAILED', e.stack.slice(0, 900)); if (process.env.SHOT && seen) await seen.screenshot({ path: `${process.env.SHOT}-failed.jpg`, type: 'jpeg', quality: 70 }).catch(() => {}); process.exit(1); });
+})().catch(async e => { console.log('FAILED', e.stack.slice(0, 900)); if (process.env.SHOT && shown) await shown.screenshot({ path: `${process.env.SHOT}-failed.jpg`, type: 'jpeg', quality: 70 }).catch(() => {}); process.exit(1); });
