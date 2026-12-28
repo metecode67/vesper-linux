@@ -124,12 +124,13 @@ async function compress(paths) {
   if (!r || !r.values.n) return; if (r.values.n.includes('/')) return toast('A name cannot contain “/”.', true);
   await guard((async () => {
     const taken = new Set((await fs.list(dir)).entries.map(e => e.name)), k = r.values.k; let out = r.values.n + k, i = 2; while (taken.has(out)) out = `${r.values.n} (${i++})${k}`;
-    const zip = k === '.zip' || k === '.7z', o = sh('./' + out), [all, files] = (await fs.call('size', ...paths)).text.split(' ').map(Number); let j = null, n = 0, says = '';
-    const cmd = zip ? `7zz a -t${k.slice(1)} -snl -bsp1 -bso0 ${o} ${await named(paths, '@')}` : `set -o pipefail; tar cvf - ${await named(paths)} ${{ '.tar': '', '.tar.gz': '| gzip', '.tar.xz': '| 7zz a -txz -si -so -an -bso0 -bsp0' }[k]} > ${o}`, see = percent((p, f) => j.tell(all * p / 100, all, f));
+    const zip = k === '.zip' || k === '.7z', o = sh('./' + out), part = `.compress-${Date.now()}`, [all, files] = (await fs.call('size', ...paths)).text.split(' ').map(Number); let j = null, n = 0, says = '';
+    // the name is there when all of it is: 7zz sees to that itself
+    const cmd = zip ? `7zz a -t${k.slice(1)} -snl -bsp1 -bso0 ${o} ${await named(paths, '@')}` : `set -o pipefail; tar cvf - ${await named(paths)} ${{ '.tar': '', '.tar.gz': '| gzip', '.tar.xz': '| 7zz a -txz -si -so -an -bso0 -bsp0' }[k]} > ${part} && mv -T ${part} ${o}`, see = percent((p, f) => j.tell(all * p / 100, all, f));
     try {
       const x = await jobs.run(`Compressing ${some(paths)}`, 'exec', dir, cmd, { job: x => { j = x; }, onpart: d => { const t = dec.decode(d); says = (says + t).slice(-2000); if (zip) see(d); else { n += t.split('\n').length - 1; j.tell(all * Math.min(1, n / files), all, t.trim().split('\n').pop(), n); } } });
       if (+x.text) throw new Error(says.trim().split('\n').slice(-3).join('\n') || 'It could not be compressed');
-    } catch (e) { fs.call('delete', join(dir, out)).catch(() => {}); throw e; }
+    } catch (e) { for (const n of [out, part]) fs.call('delete', join(dir, n)).catch(() => {}); throw e; }
     past.add({ label: `Compressing ${some(paths)}`, back: () => fs.call('trash', join(dir, out)) });
   })());
 }

@@ -177,8 +177,8 @@ class FileView {
     this.cut = clip.mode === 'move' ? new Set(clip.paths) : null; this.when = v === 'list' && fileDates(); this.drawn.clear(); this.rows.clear();
     for (let i = 0; i < l.length; i++) this.rows.set(l[i].name, i);
     if (this.at && !this.rows.has(this.at) && l.length) this.at = l[Math.min(this.atRow || 0, l.length - 1)].name; this.atRow = this.rows.get(this.at);        // the keyboard goes on where something was
-    b.replaceChildren(...(v === 'list' ? [el('div', { class: 'row head', role: 'row' }, Object.entries(cols).map(([k, [n]]) => el('button', { class: 'c-' + k, onclick: () => { cfg.down = cfg.sort === k ? !cfg.down : false; cfg.sort = k; saveCfg(); redrawFiles(); } }, n, cfg.sort === k ? (cfg.down ? ' ▾' : ' ▴') : '')))] : []), this.above = el('div', { class: 'above', hidden: true }));
-    const old = this.geo, row = old && Math.floor((old.sideways ? left : top) / old.step) * old.per; this.geo = null; for (const k of ['padding', 'gridAutoRows', 'gridTemplateRows', 'gridAutoColumns', 'gridTemplateColumns']) b.style[k] = '';
+    b.replaceChildren(...(v === 'list' ? [el('div', { class: 'row head', role: 'row' }, Object.entries(cols).map(([k, [n]]) => el('button', { class: 'c-' + k, onclick: () => { cfg.down = cfg.sort === k ? !cfg.down : false; cfg.sort = k; saveCfg(); redrawFiles(); } }, n, cfg.sort === k ? (cfg.down ? ' ▾' : ' ▴') : '')))] : []), this.above = el('div', { class: 'room', hidden: true }), this.below = el('div', { class: 'room', hidden: true }));
+    const old = this.geo, row = old && Math.floor((old.sideways ? left : top) / old.step) * old.per; this.geo = null; for (const k of ['gridAutoRows', 'gridTemplateRows', 'gridAutoColumns', 'gridTemplateColumns']) b.style[k] = '';
     const many = !this.desktop && l.length > MANY; b.classList.toggle('many', many); if (many) { this.measure(); const g = this.geo; if (old && ['per', 'step', 'sideways'].some(k => old[k] !== g[k])) { top = left = Math.floor(row / g.per) * g.step; b.scrollLeft = 0; } }        // another view, or larger icons: the same names stay in sight
     this.window(true, v === 'compact' ? left : top); if (!many) { b.scrollTop = top; b.scrollLeft = left; }
     if (!l.length && !this.desktop) b.append(el('p', { class: 'empty' }, find ? 'Nothing with this name here.' : this.path === TRASH ? 'The trash is empty.' : 'This folder is empty.'));
@@ -209,8 +209,9 @@ class FileView {
       const room = g.sideways ? b.clientWidth : b.clientHeight, at = to ?? (g.sideways ? b.scrollLeft : b.scrollTop), a = Math.floor(at / g.step), z = Math.ceil((at + room) / g.step), spare = Math.ceil(room / g.step) + 2, all = Math.ceil(l.length / g.per);
       if (!anew && (a >= g.first / g.per + 2 || !g.first) && (z <= g.last / g.per - 2 || g.last >= l.length)) return;
       const f = clamp(a - spare, 0, all), t = clamp(z + spare, 0, all); first = f * g.per; last = Math.min(l.length, t * g.per); g.first = first; g.last = last;
-      if (g.list) { this.above.hidden = false; this.above.style.height = f * g.step + 'px'; b.style.padding = `0 0 ${(all - t) * g.step}px`; }
-      else if (g.sideways) b.style.padding = `6px ${6 + (all - t) * g.step}px 6px ${6 + f * g.step}px`; else b.style.padding = `${10 + f * g.step}px 10px ${10 + (all - t) * g.step}px`;
+      // Two empty elements take the room of what is not there.  Not padding: that would make the list itself so large, and then everything can be seen
+      const gap = g.list ? 0 : g.sideways ? 10 : 4, side = g.sideways ? 'width' : 'height'; for (const [e, n] of [[this.above, f], [this.below, all - t]]) { e.hidden = !n; e.style[side] = n * g.step - gap + 'px'; }
+      if (!g.list) b.style[g.sideways ? 'gridTemplateColumns' : 'gridTemplateRows'] = f ? f * g.step - gap + 'px' : '';
     } else if (!anew) return;
     for (const [i, n] of this.drawn) if (i < first || i >= last || l[i].name !== n.dataset.n) { n.remove(); this.drawn.delete(i); }
     let next = this.above.nextSibling;
