@@ -12,7 +12,6 @@ const guest = {
   d(b) { const d = downloads.get(b[0]); if (d) { d.parts.push(b.slice(1)); d.n += b.length - 1; } },
   z(b) { const d = downloads.get(b[0]); if (d) { downloads.delete(b[0]); save(d.name, d.parts); toast(`Saved ${d.name} (${mb(d.n)})`); } },
   e(b) { downloads.delete(b[0]); toast(dec.decode(b.subarray(1)), true); },
-  u(b) { const f = uploads.get(b[0]); if (f) f(dec.decode(b.subarray(1))); },
   o(b) {
     const u = dec.decode(b); if (/^\d+$/.test(u)) openPreview(u + '/'); else if (/^https?:/i.test(u)) openWeb(u); else if (/^mailto:/i.test(u)) toast(['A program wants to open ', el('a', { href: u, target: '_blank', rel: 'noopener' }, u)]);
     else if (u[0] === '/') fs.stat(u).then(([e]) => { if (e) { e.name = baseOf(u); openPath(u, e); } });
@@ -126,7 +125,6 @@ const onworker = {
   gpureset() { toast('This computer reset its graphics card. If a program shows wrong pictures now, start it again.'); },
   picnew(d) { const old = dusk.pics.get(d.id); if (!old) return; const c = newPic(d.id); c.className = old.className; c.style.cssText = old.style.cssText; old.replaceWith(c); },
   picgone(d) { const c = dusk.pics.get(d.id); if (c) { c.remove(); dusk.pics.delete(d.id); } },
-  more() { const f = more; more = null; f && f(); },
   stats(d) { meter(d); },
   state(d) { const f = stated; stated = null; if (f) f(d); else post({ t: 'goon' }); },
   async loaded(d) { await forgetSleep(); restorePage(waking.page); const old = waking; waking = null; guest.r(); post({ t: 'goon' }); $('#cover').hidden || cover(); if (d.nogpu) toast('Programs that use 3D graphics may not go on: this browser offers none.', true); if (old.file) toast(`${old.file} goes on, saved ${new Date(old.when).toLocaleString()}.`); },
