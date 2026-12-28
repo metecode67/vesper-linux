@@ -6,3 +6,4 @@ obj-$(CONFIG_WASM_FB)	+= fb.o
 obj-$(CONFIG_WASM_INPUT)+= input.o
 obj-$(CONFIG_WASM_SOUND)+= sound.o
 obj-$(CONFIG_WASM_GPU)	+= gpu.o
+obj-$(CONFIG_WASM_FOLDER)+= folder.o

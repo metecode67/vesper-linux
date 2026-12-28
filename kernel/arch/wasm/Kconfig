@@ -110,5 +110,9 @@ config WASM_SOUND
 	default y
 	depends on SND
 	select SND_PCM
+config WASM_FOLDER
+	bool "Folders of the host"
+	default y
+	depends on FUSE_FS = y
 endmenu
 

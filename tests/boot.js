@@ -6,7 +6,12 @@ const a = process.argv.slice(2), opt = { m: '256', t: '20', a: '' }, disks = [];
 for (let i = 0; i < a.length; i++) { const k = a[i].replace(/^-+/, ''); if (k === 'd') disks.push(a[++i]); else opt[k] = a[++i]; }
 const t0 = performance.now();
 let out = '';
-const m = new Machine({ simd: !process.env.NOSIMD,
+let folders;
+if (process.env.FOLDER) {
+  const { Folders } = require('../web/folder.js'), { HostDir } = require('./hostdir.js'), [name, at] = process.env.FOLDER.split(':');
+  folders = new Folders({ tell: (...a) => { if (a[1] !== 'unsaved') console.error('[folder: ' + JSON.stringify(a) + ']'); }, log: s => console.error('[' + s + ']') }); folders.connect(name, new HostDir(at), !process.env.RO);
+}
+const m = new Machine({ simd: !process.env.NOSIMD, folders,
   memoryMB: +opt.m, startMB: +(process.env.START || 0),
   disks: disks.map(f => { const d = fs.readFileSync(f); return { size: d.length, readonly: true, rw(w, o, b) { if (w) return false; b.set(d.subarray(o, o + b.length)); return true; } }; }),
   console: (port, b) => { process.stdout.write(b); out += Buffer.from(b).toString('latin1'); if (opt.until && out.includes(opt.until)) done(0); },
@@ -38,7 +43,7 @@ if (opt.net) {
   net.caPem().then(pem => { const t = setInterval(() => { if (m.ctlInput(Buffer.from('C' + pem))) clearInterval(t); }, 50); });
   if (opt.get) setTimeout(() => net.get(+opt.get, '/').then(r => console.error('\n[GET ' + r.status + ' ' + JSON.stringify(r.headers) + ' ' + Buffer.from(r.body).toString().slice(0, 300) + ']'), e => console.error('[GET failed ' + e.message + ']')), +(opt.getat || 3) * 1000);
 }
-module.exports = { m, opt };
+module.exports = { m, opt, folders };
 setTimeout(() => done(0, 'timeout'), +opt.t * 1000);
 if (opt.spin) { let n = 0; const im = m.imports.bind(m); m.imports = () => { const i = im(), f = i.env.host_now_ms; i.env.host_now_ms = () => { if (++n > +opt.spin) throw new Error('spin limit'); return f(); }; return i; }; }
 const bin = fs.readFileSync(opt.k || path.join(__dirname, '../build/vmlinux.wasm'));
