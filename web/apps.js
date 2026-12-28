@@ -34,22 +34,6 @@ function openScreen(byGuest) {
   return w;
 }
 
-// ------------------------------------------------------------- sound
-let audio = null, gain = null, sndAt = 0, sndRate = 44100, sndCh = 2;
-const setVolume = () => { if (gain) gain.gain.value = (cfg.volume / 100) ** 2; const b = $('#t-snd'); if (b) b.innerHTML = icon(cfg.volume ? 'sound' : 'mute'); };
-const wakeAudio = () => { if (!audio) { try { audio = new AudioContext({ latencyHint: 'interactive' }); gain = audio.createGain(); gain.connect(audio.destination); setVolume(); } catch { return; } } if (audio.state === 'suspended') audio.resume(); };
-addEventListener('pointerdown', wakeAudio, true); addEventListener('keydown', wakeAudio, true); setVolume();
-function pcm(b) {
-  if (!audio || audio.state !== 'running') return;
-  const s = new Int16Array(b.buffer, 0, b.length >> 1), n = s.length / sndCh | 0; if (!n) return;
-  const buf = audio.createBuffer(sndCh, n, sndRate);
-  for (let c = 0; c < sndCh; c++) { const d = buf.getChannelData(c); for (let i = 0; i < n; i++) d[i] = s[i * sndCh + c] / 32768; }
-  const src = audio.createBufferSource(); src.buffer = buf; src.connect(gain);
-  if (sndAt < audio.currentTime + 0.005) sndAt = audio.currentTime + 0.04;
-  if (sndAt > audio.currentTime + 1.5) return;
-  src.start(sndAt); sndAt += buf.duration;
-}
-
 // ------------------------------------------------------------- files from and to this computer
 let xferId = 0, feeding = false, more = null;
 const downloads = new Map(), uploads = new Map(), feed = [];
