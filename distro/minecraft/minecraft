@@ -4,7 +4,7 @@
 The game belongs to Mojang and is not part of Vesper.  The first start gets it from Mojang's own servers (17 MB), and you
 need to have bought it.  Everything is in ~/.minecraft; put the folder "assets" of your own .minecraft there for sounds.
 """
-import hashlib, json, os, re, shutil, struct, subprocess, sys, urllib.request, zipfile
+import hashlib, json, os, re, shutil, struct, subprocess, sys, time, urllib.request, zipfile
 
 VERSION = '1.8.9'
 MANIFEST = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'
@@ -50,11 +50,37 @@ CHANGES = {
     # at most 4 ticks to catch up before the next picture, not 10: else a slow picture makes the next one even slower
     'avl.class': (('100aa4', '1004a4', 1), ('100ab5', '1004b5', 1)),
 }
+# Chunk.n() completes the light of a new chunk, which needs all chunks around it.  Those at the edge of the world that is loaded never have them, and the game
+# tries again with each of them in each tick, which took half of the processor all the time.  Every 16th tick will do.
+RARELY = {'amy.class': ('n', '()V')}
+def rarely(b, name, desc):
+    """the class b, in which the one call of its own method goes through a new one: void vesper() { if ((vesper++ & 15) == 0) name(); }"""
+    u16 = lambda i: struct.unpack_from('>H', b, i)[0]; pool, i, n = {}, 10, 1
+    while n < u16(8):       # the constants: where each of them is
+        t = b[i]; pool[n] = i; i += 3 + u16(i + 1) if t == 1 else 9 if t in (5, 6) else 3 if t in (7, 8, 16) else 4 if t == 15 else 5; n += 2 if t in (5, 6) else 1
+    end, this = i, u16(i + 2); text = lambda k: b[pool[k] + 3:pool[k] + 3 + u16(pool[k] + 1)].decode('latin-1'); at = []
+    for k, p in pool.items():
+        if b[p] == 10 and u16(p + 1) == this and (text(u16(pool[u16(p + 3)] + 1)), text(u16(pool[u16(p + 3)] + 3))) == (name, desc): at.append(k)
+    i += 8 + 2 * u16(i + 6); ends = []
+    for _ in 'fields', 'methods':
+        m = u16(i); start = i; i += 2
+        for _ in range(m):
+            a = u16(i + 6); i += 8
+            for _ in range(a): i += 6 + struct.unpack_from('>I', b, i + 2)[0]
+        ends.append((start, i))
+    (f0, f1), (m0, m1) = ends; h = lambda *x: struct.pack(f'>{len(x)}H', *x); old = b'\xb6' + h(*at)
+    if len(at) != 1 or b[m0:m1].count(old) != 1: raise ValueError('this is another Minecraft')
+    u = lambda s: b'\1' + h(len(s)) + s.encode()       # n: vesper, its types, the field n+3 and the method n+6
+    new = u('vesper') + u('I') + b'\x0c' + h(n, n + 1) + b'\x09' + h(this, n + 2) + u('()V') + b'\x0c' + h(n, n + 4) + b'\x0a' + h(this, n + 5) + u('Code') + u('StackMapTable')
+    code = b'\x2a\x59\xb4' + h(n + 3) + b'\x5a\x04\x60\xb5' + h(n + 3) + b'\x10\x0f\x7e\x9a\0\x07\x2a' + old + b'\xb1'
+    body = h(4, 1) + struct.pack('>I', len(code)) + code + h(0, 1, n + 8) + struct.pack('>IHB', 3, 1, 21)
+    return (b[:8] + h(n + 9) + b[10:end] + new + b[end:f0] + h(u16(f0) + 1) + b[f0 + 2:f1] + h(0, n, n + 1, 0) + h(u16(m0) + 1) + b[m0 + 2:m1].replace(old, b'\xb6' + h(n + 6))
+            + h(0, n, n + 4, 1, n + 7) + struct.pack('>I', len(body)) + body + b[m1:])
 def make_game(src, dst, changes):
     """the client without its signature, which Java would check for each class again.  Only the list at the end of the file is written anew."""
     shutil.copyfile(src, dst + '.part')
     with zipfile.ZipFile(dst + '.part', 'a') as z:
-        new = {n: swap(z.read(n), *c) for n, c in changes.items()}
+        new = {n: swap(z.read(n), *c) for n, c in changes.items()} | {n: rarely(z.read(n), *c) for n, c in RARELY.items()}
         for i in [i for i in z.filelist if i.filename in new or re.match(r'META-INF/([^/]*\.(SF|RSA|DSA)|MANIFEST\.MF)$', i.filename)]:
             z.filelist.remove(i); del z.NameToInfo[i.filename]
         z._didModify = True
@@ -63,7 +89,7 @@ def make_game(src, dst, changes):
 
 # ---- start
 JARS = f'{DIR}/{VERSION}-vesper.jar', f'{DIR}/libraries.jar'
-def mark(): return hashlib.sha1(repr(CHANGES).encode()).hexdigest()      # other changes: make it again
+def mark(): return hashlib.sha1(repr((CHANGES, RARELY)).encode()).hexdigest()      # other changes: make it again
 def ready():
     try: return open(f'{DIR}/.vesper').read() == mark() and all(map(os.path.exists, JARS))
     except OSError: return False
@@ -72,9 +98,10 @@ def setup():
     """-> the class path"""
     game, libs = JARS
     if not ready():
-        say(f'Minecraft {VERSION} belongs to Mojang; you need to have bought it: https://www.minecraft.net\nGetting it from Mojang, this one time:')
-        meta = json.load(urllib.request.urlopen(MANIFEST, timeout=60)); v = next(x for x in meta['versions'] if x['id'] == VERSION)
-        get(v['url'], f'{DIR}/{VERSION}.json', v['sha1']); d = json.load(open(f'{DIR}/{VERSION}.json'))['downloads']
+        if not all(map(os.path.exists, (f'{DIR}/{VERSION}.json', f'{DIR}/{VERSION}.jar', libs))):       # else it is all there, and only our changes are new
+            say(f'Minecraft {VERSION} belongs to Mojang; you need to have bought it: https://www.minecraft.net\nGetting it from Mojang, this one time:')
+            meta = json.load(urllib.request.urlopen(MANIFEST, timeout=60)); v = next(x for x in meta['versions'] if x['id'] == VERSION); get(v['url'], f'{DIR}/{VERSION}.json', v['sha1'])
+        d = json.load(open(f'{DIR}/{VERSION}.json'))['downloads']
         get(d['client']['url'], f'{DIR}/{VERSION}.jar', d['client']['sha1'], d['client']['size'], 'the game')
         # its server has nearly all libraries in it, and unlike them web pages may read it
         get(d['server']['url'], libs, d['server']['sha1'], d['server']['size'], 'its libraries')
@@ -91,13 +118,28 @@ def sounds():
     path = lambda o: f"{HOME}/assets/objects/{o['hash'][:2]}/{o['hash']}"
     todo = [o for o in l if not os.path.exists(path(o))]
     if not todo: return True
-    try: get(f"{SOUNDS}/{todo[0]['hash'][:2]}/{todo[0]['hash']}", path(todo[0]), todo[0]['hash'])
+    first = todo.pop()
+    try: get(f"{SOUNDS}/{first['hash'][:2]}/{first['hash']}", path(first), first['hash'])
     except OSError: return len(todo) < len(l) // 2
-    say(f'Getting {len(todo)} sounds:'); from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(12) as e:
-        for n, _ in enumerate(e.map(lambda o: get(f"{SOUNDS}/{o['hash'][:2]}/{o['hash']}", path(o), o['hash']), todo)):
-            if sys.stdout.isatty() and n % 10 == 0: say(f'\r  {n} ', end='')
-    say(''); return True
+    say(f'Getting {len(todo)} sounds:'); import http.client, threading; lost = []; done = [0]
+    def some():
+        """many over one connection.  A relay drops one now and then: try again, but not for ever; what is missing then comes at the next start"""
+        c = None
+        while todo and len(lost) < 40:
+            try: o = todo.pop()
+            except IndexError: break
+            try:
+                c = c or http.client.HTTPSConnection(SOUNDS[8:], timeout=30); c.request('GET', f"/{o['hash'][:2]}/{o['hash']}"); r = c.getresponse(); b = r.read()
+                if r.status != 200 or hashlib.sha1(b).hexdigest() != o['hash']: raise OSError
+                p = path(o); os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p + '.part', 'wb') as f: f.write(b)
+                os.replace(p + '.part', p); done[0] += 1
+                if sys.stdout.isatty() and done[0] % 10 == 0: say(f'\r  {done[0]} ', end='')
+            except (OSError, http.client.HTTPException): c = None; lost.append(o); todo.insert(0, o); time.sleep(1)
+    t = [threading.Thread(target=some, daemon=True) for _ in range(6)]
+    for x in t: x.start()
+    for x in t: x.join()
+    say(''); return sum(not os.path.exists(path(o)) for o in l) < len(l) // 10
 
 def silence():
     """a sound engine that refuses to start, which the game bears; the real one keeps the processor busy even without a single sound.  -> its place"""
@@ -127,7 +169,7 @@ def main():
         if x == '--name': name = a.pop(0)
         elif x == '--memory': mb = int(a.pop(0))
         elif x == '--size': size = a.pop(0)
-        elif x == '--original': CHANGES.clear()
+        elif x == '--original': CHANGES.clear(); RARELY.clear()
         elif x == '--setup': only = True
         else: say(__doc__.strip()); return 0 if x in ('-h', '--help') else 1
     if not re.fullmatch(r'\w{1,16}', name): say('A name has up to 16 letters, digits and _.'); return 1
