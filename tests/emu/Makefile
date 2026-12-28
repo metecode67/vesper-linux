@@ -7,8 +7,8 @@ all: $(OUT)/diff
 $(OUT)/%.o: $(EMU)/%.c $(wildcard $(EMU)/*.h)
 	@mkdir -p $(OUT)
 	$(CC) $(CFLAGS) -c $< -o $@
-$(OUT)/diff: diff.c $(OBJS)
-	$(CC) $(CFLAGS) -Wno-everything $^ -o $@ -lm
+$(OUT)/diff: diff.c gen.h x87.h $(OBJS)
+	$(CC) $(CFLAGS) diff.c $(OBJS) -o $@ -lm
 
 # translator vs interpreter, inside WebAssembly
 WCFLAGS = --target=wasm32-unknown-unknown -ffreestanding -mbulk-memory -msign-ext -mnontrapping-fptoint -O2 -fno-math-errno -Wno-everything \

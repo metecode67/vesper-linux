@@ -60,6 +60,17 @@ static struct fp80 rf80(void)
 {
 	struct fp80 r = { 0 };
 
+	if (rn(3)) {			/* what a program calculates with, mostly: a double */
+		u64 v = rn(2) ? rf64() : (rf64() & ~0x1fffffffULL);
+		u32 e = v >> 52 & 0x7ff;
+
+		if (e && e != 0x7ff) {
+			r.m = 1ULL << 63 | v << 11;
+			r.se = (v >> 48 & 0x8000) | (e + 16383 - 1023);
+			return r;
+		}
+	}
+
 	switch (rn(8)) {
 	case 0: r.se = rn(2) << 15; break;					/* zero */
 	case 1: r.se = rn(2) << 15 | 0x7fff; r.m = 1ULL << 63; break;		/* inf */
@@ -204,7 +215,44 @@ static int gen_sse(u8 *p)
 }
 static int gen_x87(u8 *p)
 {
+	/* opcode, reg field: loads, stores, arithmetic, control */
+	static const u8 ld[][2] = { { 0xd9, 0 }, { 0xdd, 0 }, { 0xdb, 0 }, { 0xdf, 0 }, { 0xdf, 5 }, { 0xdb, 5 } };
+	static const u8 st[][2] = { { 0xd9, 2 }, { 0xd9, 3 }, { 0xdd, 2 }, { 0xdd, 3 }, { 0xdb, 7 }, { 0xdb, 1 }, { 0xdb, 2 }, { 0xdb, 3 }, { 0xdf, 1 },
+		{ 0xdf, 2 }, { 0xdf, 3 }, { 0xdd, 1 }, { 0xdf, 7 }, { 0xd9, 3 }, { 0xdd, 3 }, { 0xdd, 7 }, { 0xd9, 7 } };
+	static const u8 one[] = { 0xe0, 0xe1, 0xe4, 0xe8, 0xeb, 0xee, 0xfa, 0xfc, 0xc9, 0xca, 0xc0, 0xc1 };
 	int k;
+
+	if (rn(4)) {			/* what compilers make */
+		for (k = 1; k < 24; k++)
+			p[k] = rnd();
+		p[1] &= 0xc7;
+		switch (rn(9)) {
+		case 0: case 1: k = rn(6); p[0] = ld[k][0]; p[1] |= ld[k][1] << 3; break;
+		case 2: k = rn(17); p[0] = st[k][0]; p[1] |= st[k][1] << 3; break;
+		case 3: p[0] = 0xd8 | rn(4) << 1; p[1] |= rn(8) << 3; break;
+		case 4: p[0] = 0xd8 | (rn(3) ? 0 : 4); p[1] = 0xc0 | (rn(6) + 2 & 7) << 3 | rn(4); break;
+		case 5: p[0] = 0xde; p[1] = 0xc0 | (rn(6) + 4 & 7 & ~2) << 3 | 1; break;
+		case 6: p[0] = 0xd9; p[1] = one[rn(sizeof(one))]; break;
+		case 7:
+			switch (rn(6)) {
+			case 0: p[0] = 0xdf; p[1] = 0xe0; break;
+			case 1: p[0] = 0xdb; p[1] = 0xe8 + rn(16) & 0xfb; break;
+			case 2: p[0] = 0xdf; p[1] = 0xe8 + rn(16) & 0xfb; break;
+			case 3: p[0] = 0xdd; p[1] = 0xd0 + rn(32) & 0xfb; break;
+			case 4: p[0] = 0xda + rn(2); p[1] = 0xc0 + rn(32) & 0xfb; break;
+			default: p[0] = rn(2) ? 0xda : 0xde; p[1] = p[0] == 0xda ? 0xe9 : 0xd9;
+			}
+			break;
+		default:
+			if (rn(6))
+				p[0] = 0xd9, p[1] = 0xc0 + rn(16) & 0xfb;
+			else if (rn(2))
+				p[0] = 0xd9, p[1] |= 5 << 3;		/* fldcw */
+			else
+				p[0] = 0xdb, p[1] = 0xe2 + rn(2);
+		}
+		return 1;
+	}
 
 	p[0] = 0xd8 + rn(8);
 	for (k = 1; k < 24; k++)
