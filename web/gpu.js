@@ -368,6 +368,7 @@ class Gpu {
   }
   touch(r, a, b) {
     r.ver++; if (b > r.w) b = r.w; if (a >= b) return; if (r.free && a < r.free.b && b > r.free.a) r.free = null;
+    if (r.far && r.gl.v && r.gl.v.l.length > 14) this.buffer(r, 'v');    // ranges that are joined would carry old bytes over what is only in WebGL
     for (const k in r.gl) Gpu.dirty(r.gl[k].l, a, b); if (r.tbo) Gpu.dirty(r.tbo.l, a, b); if (r.packs) for (const t of r.packs.values()) Gpu.dirty(t.l, a, b);
   }
   index(b) { if (this.now.ib !== b) { this.gl.bindBuffer(this.gl.ELEMENT_ARRAY_BUFFER, b); this.now.ib = b; } }
