@@ -13,7 +13,7 @@ function scheme() {
   const [, back, text, cursor, sel, ansi, contrast] = SCHEMES[cfg.scheme] || SCHEMES[cfg.scheme === 'auto' && cfg.theme === 'light' ? 'paper' : 'vesper'], c = ansi.split(' ').map(x => '#' + x);
   const theme = { background: '#' + back, foreground: '#' + text, cursor: '#' + cursor, cursorAccent: '#' + back, selectionBackground: '#' + sel, scrollbarSliderBackground: `#${text}38`, scrollbarSliderHoverBackground: `#${text}60`, scrollbarSliderActiveBackground: `#${text}80` };
   ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'].forEach((n, i) => { theme[n] = c[i]; theme['bright' + n[0].toUpperCase() + n.slice(1)] = c[i + 8]; });
-  return { theme, minimumContrastRatio: contrast };
+  return { theme, minimumContrastRatio: contrast, screenReaderMode: !!cfg.reader };
 }
 function paintTerms() { const s = scheme(); document.documentElement.style.setProperty('--term', s.theme.background); for (const t of terms.values()) Object.assign(t.term.options, s); }
 new MutationObserver(paintTerms).observe(document.documentElement, { attributeFilter: ['data-look'] }); paintTerms();
