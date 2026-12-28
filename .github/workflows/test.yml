@@ -1,5 +1,6 @@
 # Tests for every change.  The page is put together from this change and the finished system of the website (tools/mkhtml.js, FROM);
-# the kernel and the image are made anew only if the change touches them.  "Run workflow" builds everything from nothing instead.
+# the kernel and the image are made anew only if the change touches them.  "Run workflow", or [full] in the message of the newest commit, builds everything
+# from nothing instead, as ./build.sh does for a release, and keeps the form for a website, too.
 # [test: web, desktop] in the message of the newest commit of a branch runs only these files of tests/.
 name: Test
 on:
@@ -23,9 +24,10 @@ jobs:
         with: { node-version: 24 }
       - name: What has changed
         id: what
+        env: { MESSAGE: '${{ github.event.head_commit.message }}' }
         run: |
           changed() { git diff --quiet origin/main...HEAD -- "$@" && echo no || echo yes; }
-          if [ $GITHUB_EVENT_NAME = workflow_dispatch ]; then echo full=yes; else
+          if [ $GITHUB_EVENT_NAME = workflow_dispatch ] || case $MESSAGE in *"[full]"*) ;; *) false;; esac; then echo full=yes; else
           echo kernel=$(changed kernel tools/kernel.sh tools/kmake tools/wlink.cc); echo image=$(changed distro); fi | tee -a $GITHUB_OUTPUT
       - name: Which tests
         id: which
@@ -69,10 +71,16 @@ jobs:
           FAST=1 FROM="$RUNNER_TEMP/site" WITH=$W node tools/mkhtml.js vesper.html
       - name: Everything
         if: steps.what.outputs.full == 'yes'
-        run: ./build.sh
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc; df -h . | tail -1
+          sudo env "PATH=$PATH" "CI=1" ./build.sh; sudo chown -R "$USER" build vesper.html
+          SITE=1 node tools/mkhtml.js site; du -sm vesper.html site site/machine | tee -a $GITHUB_STEP_SUMMARY; df -h . | tail -1
       - run: node tests/tls.js
       - uses: actions/upload-artifact@v4
         with: { name: page, path: vesper.html, retention-days: 3, compression-level: 0 }
+      - uses: actions/upload-artifact@v4
+        if: steps.what.outputs.full == 'yes'
+        with: { name: site, path: site, retention-days: 7, compression-level: 0 }
   browser:
     needs: build
     runs-on: ubuntu-24.04
