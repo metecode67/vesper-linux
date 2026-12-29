@@ -181,7 +181,7 @@ But the server has nearly all of these inside, and the others are free software 
 (`distro/minecraft/minecraft`) takes the signature off its local copy, which Java would check for each class, and changes a few numbers in it, as
 mods do: 49 chunks around the starting point instead of 625, animals up to 4 chunks away instead of 8, saving every five minutes. `minecraft
 --original` leaves them as they are. On GitHub's computers, without a graphics card, it draws
-8 to 23 pictures per second at a view distance of 3 chunks on GitHub's computers, which have no graphics card, once it has warmed up: 1.5 to 3 times as many as version 3.0 on the same computer. *Sleep* in the menu of Vesper
+4 to 26 pictures per second at a view distance of 3 chunks on GitHub's computers, which have no graphics card, depending on the world and the computer: 1.5 to 3 times as many as version 3.0 in the same world. *Sleep* in the menu of Vesper
 keeps the running game: it is back two seconds after waking.
 Sounds may not be read by web pages: they come from the `assets` folder of your own `.minecraft`, or through the relay.
 
