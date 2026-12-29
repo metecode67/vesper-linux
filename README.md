@@ -181,7 +181,7 @@ But the server has nearly all of these inside, and the others are free software 
 (`distro/minecraft/minecraft`) takes the signature off its local copy, which Java would check for each class, and changes a few numbers in it, as
 mods do: 49 chunks around the starting point instead of 625, animals up to 4 chunks away instead of 8, saving every five minutes. `minecraft
 --original` leaves them as they are. On GitHub's computers, without a graphics card, it draws
-about 20 pictures per second at a view distance of 3 chunks, once it has warmed up; version 3.0 drew 6 in the same world. *Sleep* in the menu of Vesper
+8 to 23 pictures per second at a view distance of 3 chunks on GitHub's computers, which have no graphics card, once it has warmed up: 1.5 to 3 times as many as version 3.0 on the same computer. *Sleep* in the menu of Vesper
 keeps the running game: it is back two seconds after waking.
 Sounds may not be read by web pages: they come from the `assets` folder of your own `.minecraft`, or through the relay.
 
@@ -289,7 +289,7 @@ checksums in their lists, Alpine's list by its signature; so two builds some wee
 | `tests/win/3d.js` | Direct3D and OpenGL under Wine with a new disk, with one from an old version, and without WebGL |
 | `node tests/tls.js` | the gateway's TLS against OpenSSL |
 | `tests/kernel/run.sh` | thousands of programs that end while others look at them, which once made the kernel hang |
-| `tests/guest/*.c` | memory mappings, processes and changing code, and which files a start reads, to be run inside |
+| `tests/guest/*.c` | memory mappings, processes and changing code, which files a start reads, and a program that plays sound as SDL 3 does, to be run inside |
 | `cd tests/emu; make; ../../build/emutest/diff 1`, `./r.sh 1 3000 all` | test the processor; `32all` instead of `all` for 32-bit code, `avx` and `calls` for these, `NOSIMD=1` for old processors |
 
 The tests in Chromium need Playwright. GitHub runs the most important ones for each change (`.github/workflows/test.yml`); a line such as `[test: web, files]` in the message of the
