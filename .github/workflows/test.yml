@@ -4,30 +4,15 @@ on: { push: { branches: ['claude/v31-full'] } }
 permissions: { contents: read }
 env: { URL: 'https://metecode67.github.io/vesper-linux/' }
 jobs:
-  there:
+  keys:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 15
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4, 5, 6] } }
     steps:
       - uses: actions/checkout@v4
-        with: { ref: main }
-      - run: |
-          for i in $(seq 80); do curl -fsS "$URL" -o /tmp/index.html && cmp -s /tmp/index.html index.html && break; sleep 15; done
-          echo "after $((i * 15 - 15)) s"; cmp /tmp/index.html index.html && echo "LIVE index.html is that of main"
-          for f in sw.js machine/*.bin; do a=$(sha256sum < $f); b=$(curl -fsS "$URL$f" | sha256sum); [ "$a" = "$b" ] && echo "LIVE $f right" || { echo "WRONG $f"; bad=1; }; done; curl -sSI "$URL" | grep -i "last-modified\|cache-control\|http"; exit ${bad:-0}
-  try:
-    needs: there
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    strategy: { fail-fast: false, matrix: { test: [desktop, statepage] } }
-    steps:
-      - uses: actions/checkout@v4
-        with: { ref: main }
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - run: npm install --no-save --no-package-lock playwright@1.63 && npx playwright install --with-deps chromium
-      - run: sudo apt-get install -y -qq squashfs-tools xvfb xdotool > /dev/null; mkdir -p shots
-      - run: xvfb-run -a -s '-screen 0 1400x1000x24' node tests/${{ matrix.test }}.js "$URL"
-        env: { T: 600, SHOT: 'shots/${{ matrix.test }}' }
-      - name: Pictures
-        if: always()
+      - run: mkdir -p shots; lscpu | grep "Model name"; node tests/keys.js "$URL"
+      - if: always()
         run: for f in shots/*; do [ ! -f "$f" ] || base64 -w 3000 "$f" | sed "s,^,PICTURE ${f##*/} ,"; done
