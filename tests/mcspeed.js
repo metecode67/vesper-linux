@@ -2,7 +2,7 @@
 // the same page, one after the other on the same computer.  RUNS says what.  Prints pictures per second and which threads needed the processor.
 // Leaves in shots/ the profile of the worker (jitnames: with the addresses of the guest's code) and what the threads of Java were doing.
 const { chromium } = require('playwright'), path = require('path'), fs = require('fs'), os = require('os'), zlib = require('zlib'), E = process.env, { execSync } = require('child_process');
-const LIVE = 'https://metecode67.github.io/vesper-linux/', HERE = 'file://' + path.resolve(process.argv[2] || 'vesper.html');
+const LIVE = process.env.OTHER ? 'file://' + path.resolve(process.env.OTHER) : 'https://metecode67.github.io/vesper-linux/', HERE = 'file://' + path.resolve(process.argv[2] || 'vesper.html');
 // page; vars: put in front of the command; options: of the game, other than the launcher writes them; edit: a sed script for the launcher; before: a command; prof: with profiles; loud: with sounds;
 // term: end the program in its menu, for a second start
 const RUNS = JSON.parse(E.RUNS || 'null') || [{ name: 'this page' }, { name: 'published', page: 'live' }];
