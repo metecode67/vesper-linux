@@ -10,10 +10,25 @@
 // whole system to run from a file:// page.
 'use strict';
 
-const IRQ = { TIMER: 1, CONSOLE: 2, NET: 3, INPUT: 4, SOUND: 5, CTL: 6, DISK: 7, GPU: 8, UNPACK: 9 };
+const Sound = typeof SoundCard === 'undefined' ? require('./soundcard.js').SoundCard : SoundCard;
+const IRQ = { TIMER: 1, CONSOLE: 2, NET: 3, INPUT: 4, SOUND: 5, CTL: 6, DISK: 7, GPU: 8, UNPACK: 9, FOLDER: 10 };
 
 // WebAssembly has no SIMD on processors without SSSE3 and SSE 4.1, from before 2008 or so, and in some virtual machines
 const SIMD = WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]));
+// Does its "relaxed" multiply-add round only once, as FMA does? That is up to the processor and the browser: 2 if so.
+let fused;
+function simd() {
+  if (!SIMD) return 0;
+  if (fused === undefined) {
+    const t = (ty, splat, madd, get) => { const l = n => [32, n, 253, splat]; return new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 8, 1, 96, 3, ty, ty, ty, 1, ty,
+      3, 2, 1, 0, 7, 5, 1, 1, 102, 0, 0, 10, 22, 1, 20, 0, ...l(0), ...l(1), ...l(2), 253, madd, 2, 253, get, 0, 11]))).exports.f; };
+    try {
+      const a = 1 + 2 ** -27, b = 1 + 2 ** -12;
+      fused = t(124, 20, 135, 33)(a, a, -1 - 2 ** -26) !== 0 && t(125, 19, 133, 31)(b, b, -1 - 2 ** -11) !== 0 ? 2 : 0;
+    } catch (e) { fused = 0; }
+  }
+  return 1 | fused;
+}
 class Machine {
   constructor(opts) {
     this.o = opts;
@@ -22,17 +37,19 @@ class Machine {
     this.u8 = new Uint8Array(this.memory.buffer);
     this.u32 = new Uint32Array(this.memory.buffer);
     this.gpu = opts.gpu ? opts.gpu(this.memory, { irq: () => this.irq(IRQ.GPU), log: s => opts.log && opts.log(s) }) : null;
+    if (opts.folders) opts.folders.attach(this.u8, () => { if (this.x && !this.halted) this.irq(IRQ.FOLDER); });
+    this.sound = opts.sound || new Sound(); // soundcard.js: a clock, even where nothing is heard
     this.past = 0;                     // what the clock showed when a loaded machine was saved, less what it showed at the start here
     this.waiting = new Map();          // task -> resume function
     this.wake = null;                  // resumes the idle loop
-    this.disks = opts.disks || [];
+    this.disks = opts.disks || []; this.diskAnswers = [];
     this.jitFree = []; this.jitNext = this.jitEnd = 0;
     this.ctlRings = []; this.consoleRings = [];
-    this.conq = []; this.sizes = [];
+    this.conq = []; this.sizes = []; this.feeding = new Set(); this.full = new Set();
     this.stats = { switches: 0, idles: 0, idleMs: 0, jit: 0, jitBytes: 0, jitLive: 0 };
     this.dec = new TextDecoder(); this.enc = new TextEncoder();
     const ch = this.chan = new MessageChannel();
-    this.yields = [];
+    this.yields = []; this.nested = 0;
     ch.port1.onmessage = () => { const y = this.yields; this.yields = []; for (const f of y) f(); };
     if (ch.port1.unref) ch.port1.unref();
   }
@@ -51,43 +68,45 @@ class Machine {
   // The kernel owns the tail, we own the head.  Data that does not fit waits
   // here and is retried shortly after.
   diskStored() { if (this.x && !this.halted) this.irq(IRQ.DISK); }
-  consoleInput(port, bytes) {
-    if (!bytes.length || this.halted) return;
-    let q = this.conq[port];
-    if (!q && this.x) {
-      const r = this.consoleRings[port] ||= this.x.wasm_console_ring(port) >>> 2;
-      const head = this.u32[r], off = head & 4095;
-      if (off + bytes.length <= 4096 && ((head - this.u32[r + 1]) >>> 0) + bytes.length <= 4096) {
-        this.u8.set(bytes, (r + 5) * 4 + off);
-        this.u32[r] = head + bytes.length;
-        this.irq(IRQ.CONSOLE);
-        return;
-      }
-    }
-    if (!q) q = this.conq[port] = { chunks: [], first: 0, timer: 0 };
-    q.chunks.push(Uint8Array.from(bytes));
-    if (!q.timer) this.pumpConsole(port);
+  // r: true, false, or a promise -> 0: done, 1: failed, 2: host_disk_done() gives the answer after an interrupt
+  diskAsked(id, r) {
+    if (r === true) return 0; if (!r) return 1;
+    const answer = ok => { this.diskAnswers.push(id * 2 + !ok); this.diskStored(); };
+    r.then(answer, e => { this.o.log && this.o.log('disk: ' + e.message); answer(false); }); return 2;
   }
-  // Flatten only when saving. Older snapshots also store the pending bytes per port.
-  pendingConsole() {
-    return this.conq.map(q => q && q.chunks.slice(q.first).flatMap(b => Array.from(b)));
+  consoleInput(port, bytes) {
+    const q = this.conq[port] || (this.conq[port] = []);
+    if (bytes.length) q.push(bytes);
+    this.pumpConsole(port);
   }
   pumpConsole(port) {
-    const q = this.conq[port], u32 = this.u32;
-    if (!q || q.first >= q.chunks.length || !this.x || this.halted) return;
-    const r = this.consoleRings[port] ||= this.x.wasm_console_ring(port) >>> 2;
-    const start = u32[r], base = (r + 5) * 4;
-    let head = start, room = 4096 - ((start - u32[r + 1]) >>> 0);
-    while (room > 0 && q.first < q.chunks.length) {
-      const b = q.chunks[q.first], off = head & 4095, n = Math.min(room, b.length, 4096 - off);
-      if (n === b.length) { this.u8.set(b, base + off); q.chunks[q.first++] = null; }
-      else { this.u8.set(b.subarray(0, n), base + off); q.chunks[q.first] = b.subarray(n); }
-      head += n; room -= n;
+    const q = this.conq[port];
+    if (!q || !q.length || !this.x || this.halted) return;
+    const r = this.x.wasm_console_ring(port) >>> 2, u32 = this.u32;
+    let head = u32[r], n = 0, room = 4096 - ((head - u32[r + 1]) >>> 0);
+    while (q.length && room) {
+      const at = (head >>> 0) % 4096, b = q[0], part = Math.min(b.length, room, 4096 - at);
+      this.u8.set(b.subarray(0, part), (r + 7) * 4 + at); head += part; room -= part; n += part;
+      if (part === b.length) q.shift(); else q[0] = b.subarray(part);
     }
-    if (head !== start) { u32[r] = head; this.irq(IRQ.CONSOLE); }
-    if (q.first === q.chunks.length) { this.conq[port] = null; return; }
-    if (q.first > 128) { q.chunks = q.chunks.slice(q.first); q.first = 0; }
-    if (!q.timer) q.timer = setTimeout(() => { q.timer = 0; this.pumpConsole(port); }, 4);
+    u32[r] = head;
+    if (n) this.irq(IRQ.CONSOLE);
+    // the rest when the machine has read that (host_idle), or a little later
+    if (q.length) { this.feeding.add(port); setTimeout(() => this.pumpConsole(port), 4); } else this.feeding.delete(port);
+  }
+  // The page has drawn n bytes of the output.  A program that writes waits when it is too far ahead (drivers/console.c)
+  consoleRead(port, n) {
+    const r = this.x && !this.halted && this.x.wasm_console_ring(port) >>> 2;
+    if (!r) return;
+    const u32 = this.u32, ahead = (u32[r + 5] - u32[r + 6]) >>> 0, now = Math.max(0, ahead - n);
+    u32[r + 6] = u32[r + 5] - now;
+    if (n === Infinity || this.full.has(port) && now <= 65536) { this.full.delete(port); this.irq(IRQ.CONSOLE); }
+  }
+  consoleOutput(port, b) {
+    const r = this.x && this.x.wasm_console_ring(port) >>> 2;
+    if (r && ((this.u32[r + 5] - this.u32[r + 6]) >>> 0) > 250000) this.full.add(port);
+    this.o.console(port, b);
+    if (!this.o.flow) this.consoleRead(port, b.length);        // whoever uses this machine draws at once
   }
   resize(port, cols, rows) {
     this.sizes[port] = [cols, rows];
@@ -96,21 +115,17 @@ class Machine {
     this.u32[r + 2] = cols; this.u32[r + 3] = rows; this.u32[r + 4] = 1;
     this.irq(IRQ.CONSOLE);
   }
-  netInput(frame, raw) {                  // raw: the checksums have not been looked at
-    const r = this.x && !this.halted && (this.netRing ||= this.x.wasm_net_ring() >>> 0);
-    if (!r || frame.length > 2044 || !this.u32[(r >>> 2) + 2]) return false;
-    const head = this.u32[r >>> 2];
-    if (((head - this.u32[(r >>> 2) + 1]) >>> 0) >= 256) return false;
-    const s = r + 16 + (head % 256) * 2048;
-    this.u32[s >>> 2] = raw ? frame.length + 0x80000000 : frame.length;
-    this.u8.set(frame, s + 4);
-    this.u32[r >>> 2] = head + 1;
+  // A frame for the machine; raw: from a real network, so nobody has looked at the checksums.  false: no room now.  The layout is
+  // at the top of arch/wasm/drivers/net.c.
+  netInput(frame, raw) {
+    const r = this.x && !this.halted && this.x.wasm_net_ring() >>> 2, u32 = this.u32, R = 1048576, n = 4 + (frame.length + 3 & ~3);
+    if (!r || !u32[r + 2]) return !!r;    // the interface is down: lost, as it would be on a wire
+    let head = u32[r]; const at = head % R, skip = at + n > R ? R - at : 0;
+    if (((head - u32[r + 1]) >>> 0) + skip + n > R) return false;
+    if (skip) { u32[r + 4 + (at >>> 2)] = 0xffffffff; head += skip; }
+    const o = r + 4 + (head % R >>> 2); u32[o] = frame.length; this.u8.set(frame, o * 4 + 4); u32[r + 3] = raw ? 1 : 0; u32[r] = head + n;
     this.irq(IRQ.NET);
     return true;
-  }
-  netRoom() {
-    const r = this.x && !this.halted && (this.netRing ||= this.x.wasm_net_ring() >>> 0);
-    return r ? 256 - ((this.u32[r >>> 2] - this.u32[(r >>> 2) + 1]) >>> 0) : 0;
   }
   input(dev, events) {                 // events: [type, code, value]...; EV_SYN is added
     if (!this.x || this.halted) return;
@@ -135,7 +150,8 @@ class Machine {
     if (!r) return false;
     const i = r >>> 2, R = 131072, head = this.u32[i];
     if (!this.u32[i + 2]) return false;
-    if (R - ((head - this.u32[i + 1]) >>> 0) < msg.length + 8) return false;
+    if (msg.length > 65536) { console.warn(`A message of ${msg.length} bytes is too long for the machine`); return true; }     // nobody there reads that much: it would block the others
+    if (R - ((head - this.u32[i + 1]) >>> 0) < msg.length + 8) { this.u32[i + 3] = 1; return false; }        // it tells when there is room: a message without a byte
     const b = r + 16;
     this.u32[(b + head % R) >>> 2] = msg.length;
     const off = (head + 4) % R;
@@ -166,6 +182,8 @@ class Machine {
       host_idle: new S(ms => {
         if (m.halted) return new Promise(() => {});
         if (m.o.pause) m.o.pause();
+        for (const port of m.feeding) m.pumpConsole(port);
+        if (m.o.net) m.o.net.flush();
         if (ms <= 0) return new Promise(r => { m.yields.push(r); m.chan.port2.postMessage(0); });
         m.stats.idles++;
         if (m.u32[m.pendingPtr >>> 2]) return;
@@ -173,13 +191,14 @@ class Machine {
         return new Promise(done => {
           const r = () => { m.stats.idleMs += performance.now() - since; done(); };
           m.wake = r;
-          m.timer = setTimeout(() => { if (m.wake === r) { m.wake = null; r(); } }, Math.min(ms, 0x7fffffff));
+          // Browsers stretch a timer that a timer has set to 4 ms: every third goes on from a message.
+          m.timer = setTimeout(() => { if (m.wake !== r) return; m.wake = null; if (++m.nested % 3) r(); else { m.yields.push(r); m.chan.port2.postMessage(0); } }, Math.min(ms, 0x7fffffff));
         });
       }),
       host_task_free: t => { m.waiting.delete(t); },
       host_now_ms: () => performance.now() + m.past,
       host_wall_ms: () => Date.now(),
-      host_console_write: (port, p, n) => { p >>>= 0; return m.o.console(port, m.u8.slice(p, p + n)); },
+      host_console_write: (port, p, n) => { p >>>= 0; m.consoleOutput(port, m.u8.slice(p, p + n)); },
       host_random: (p, n) => { p >>>= 0; crypto.getRandomValues(m.u8.subarray(p, p + n)); },
       host_save: new S((map, pages, why, n) => m.o.save && m.o.save(map ? m.image(map >>> 0, pages) : null, map ? '' : m.str(why, n))),
       host_halt: why => { m.halted = true; m.o.halt && m.o.halt(why); },
@@ -190,10 +209,11 @@ class Machine {
       },
       host_disk_sectors: d => m.disks[d] ? m.disks[d].size / 512 : 0,
       host_disk_flags: d => m.disks[d] && m.disks[d].readonly ? 1 : 0,
-      host_disk_rw: new S((d, wr, sector, p, n) => { p >>>= 0; const r = m.disks[d].rw(!!wr, sector * 512, m.u8.subarray(p, p + n)); return r === true ? 0 : r ? r.then(ok => ok ? 0 : 1, e => { m.o.log && m.o.log('disk: ' + e.message); return 1; }) : 1; }),
+      host_disk_rw: (d, wr, sector, p, n, id) => { p >>>= 0; return m.diskAsked(id, m.disks[d].rw(!!wr, sector * 512, m.u8.subarray(p, p + n))); },
+      host_disk_done: () => m.diskAnswers.shift() || 0,
       host_disk_flush: d => m.disks[d].flush ? m.disks[d].flush() : 0,
       host_disk_flushed: d => m.disks[d].stored || 0,
-      host_disk_discard: new S((d, sector, n) => m.disks[d].discard ? m.disks[d].discard(sector * 512, (n >>> 0) * 512) : undefined),
+      host_disk_discard: (d, sector, n, id) => m.diskAsked(id, m.disks[d].discard ? m.disks[d].discard(sector * 512, n * 512) : true),
       host_net_tx: (p, n) => { p >>>= 0; m.o.net && m.o.net.fromGuest(m.u8.slice(p, p + n)); },
       host_ctl: (channel, p, n) => { p >>>= 0; m.o.ctl && m.o.ctl(m.u8.slice(p, p + n), channel); },
       host_win_size: (id, w, h) => { m.o.win && m.o.win.size(id, w, h); },
@@ -204,13 +224,25 @@ class Machine {
       host_unpack_packed: id => m.o.unpack ? m.o.unpack.packed(id) : 0,
       host_unpack_sha256: (id, p) => { const h = m.o.unpack && m.o.unpack.sha(id); if (h) m.u8.set(h, p >>> 0); return h ? 1 : 0; },
       host_unpack_close: id => { if (m.o.unpack) m.o.unpack.close(id); },
-      host_simd: () => m.o.simd === false || !SIMD ? 0 : 1,
+      host_folder_open: (p, n) => m.o.folders ? m.o.folders.open(m.str(p, n)) : 0,
+      host_folder_close: id => { if (m.o.folders) m.o.folders.close(id); },
+      host_folder_ask: p => m.o.folders ? m.o.folders.ask(p) : -107,
+      host_folder_next: p => m.o.folders ? m.o.folders.next(p) : 0,
+      host_folder_take: p => m.o.folders.take(p),
+      host_folder_forget: (id, node, n) => { if (m.o.folders) m.o.folders.forget(id, node, n); },
+      host_simd: () => m.o.simd === false ? 0 : simd(),
       host_gpu_capsets: () => m.gpu ? m.gpu.capsets() : 0,
       host_gpu_queue: (q, size, desc, avail, used) => { m.gpu && m.gpu.queue(q >>> 0, size, desc >>> 0, avail >>> 0, used >>> 0); },
       host_gpu_notify: q => { m.gpu && m.gpu.notify(q); },
       host_fb_setup: (base, w, h, stride) => { m.o.fb && m.o.fb(base >>> 0, w, h, stride); },
-      host_snd_ctl: (op, rate, ch) => { m.o.sound && m.o.sound.ctl(op, rate, ch); },
-      host_snd_write: (p, n) => { p >>>= 0; return m.o.sound ? m.o.sound.write(m.u8.slice(p, p + n)) : n; },
+      host_snd_open: (id, rate, ch, format, len) => { m.sound.open(id, rate, ch, format, len); },
+      host_snd_run: (id, on) => { m.sound.run(id, !!on); },
+      host_snd_stop: (id, cut) => { m.sound.stop(id, !!cut); },
+      host_snd_write: (id, at, p, n) => { m.sound.write(id, at, m.u8.subarray(p >>> 0), n); },
+      host_snd_pos: (id, most) => m.sound.pos(id, most),
+      host_snd_delay: id => m.sound.delay(id),
+      host_snd_vol: (id, l, r) => { m.sound.vol(id, l / 65536, r / 65536); },
+      host_snd_master: v => m.sound.master(v === -1 ? null : v),
       host_jit_compile: (p, n) => m.jitCompile(p, n),
       host_jit_retire: s => { m.table.set(s, m.x.x86_retired); m.stats.jitLive--; },
       host_jit_free: s => { m.table.set(s, null); m.jitFree.push(s); },
@@ -282,9 +314,6 @@ class Machine {
   resume(state) { this.past = state.now - performance.now(); WebAssembly.promising(this.x.wasm_resume)().catch(this.fail); }
 
   async boot(module, cmdline, initrd) {
-    // Translate after 3,000 visits, include neighbours seen 100 times, up to
-    // 1,600 instructions per region. An explicit kernel option always wins.
-    if (!/(^|\s)jit=/.test(cmdline)) cmdline = 'jit=3000,100,1600 ' + cmdline;
     const start = this.o.startMB && this.o.startMB * 1048576 < this.bytes ? this.o.startMB * 1048576 : 0; if (start) cmdline += ` memstart=${this.o.startMB}M`;       // the kernel holds the rest back
     await this.link(module); const x = this.x, bi = x.wasm_boot_info(), u32 = this.u32;
     // The boot ABI counts bytes in a u32. Leave the last 4 KiB page out at 4 GiB so the count never wraps to zero.
@@ -312,4 +341,4 @@ class Machine {
   }
 }
 
-if (typeof module !== 'undefined') module.exports = { Machine, IRQ };
+if (typeof module !== 'undefined') module.exports = { Machine, simd, IRQ };

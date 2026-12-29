@@ -130,7 +130,7 @@ struct x86_fpu {
 	union {
 		u8 b[16]; u16 w[8]; u32 d[4]; u64 q[2];
 		float ps[4]; double pd[2];
-	} xmm[16] __attribute__((aligned(16)));	/* 256 */
+	} xmm[16 + 3] __attribute__((aligned(16)));	/* the last ones only exist during an instruction: see avx.c */
 	struct fp80 st[8];			/* 128: physical registers */
 	u32 mxcsr;
 	u16 fcw;
@@ -139,8 +139,21 @@ struct x86_fpu {
 	u8  tags;				/* bit set: register in use */
 	u16 fop;
 	u64 fip, fdp;
-	u32 pad[4];
+	double fv[8];				/* value of st[k] if it is not a NaN; else st[k] holds it */
+	u32 fvs, pad1;				/* 0: fv has nothing but NaNs */
+	u32 pad[3];
+	u32 upper;				/* 0: the rest is zero, and need not be copied */
+	u64 ymmh[16][2] __attribute__((aligned(16)));	/* upper halves of the 256-bit registers */
 };
+void x86_fpu_plain(struct x86_fpu *f);		/* everything to st[] */
+
+static inline void x86_upper_zero(struct x86_fpu *f)
+{
+	if (f->upper) {
+		f->upper = 0;
+		__builtin_memset(f->ymmh, 0, sizeof(f->ymmh));
+	}
+}
 
 /* gen has JC_TB set if fn is the address of a block to interpret */
 struct x86_jc { u64 rip; u32 fn; u16 entry, gen; };
@@ -149,17 +162,21 @@ struct x86_jc { u64 rip; u32 fn; u16 entry, gen; };
 /*
  * What is known about an address space stays while others run, in one of a few
  * slots, like the ASIDs of real processors: programs that talk to a server
- * (Wine, X) switch thousands of times a second.  TLB entries are copied, those
- * in the jump cache carry the generation number of their address space.
+ * (Wine, X) switch thousands of times a second.  The slot of the address space
+ * that is loaded has a copy of its TLB, too, so a switch only loads the entries
+ * that are in use; those in the jump cache carry the generation number of their
+ * address space.
  */
 #define X86_CTXS 12
+#define TLB_ALL (TLB_SIZE * 2 + TLB_SIZE / 4)
 struct x86_ctx {
 	const void *owner;
 	u32 jc_gen;		/* 0: nothing in the jump cache */
 	u32 stamp;
-	bool tlb_ok;
+	u64 xsum[XPAGES / 64];	/* a bit for each word of xpages that is not 0 */
 	u64 xpages[XPAGES];	/* the pages code has run in, exact within a window of 1 GiB */
-	struct x86_tlbe tlb[TLB_SIZE * 2 + TLB_SIZE / 4];	/* r, w, x as in struct x86_cpu */
+	u64 used[TLB_ALL / 64];	/* a bit for each entry of tlb that may be valid */
+	struct x86_tlbe tlb[TLB_ALL];	/* r, w, x as in struct x86_cpu */
 };
 
 struct x86_cpu {
@@ -193,6 +210,8 @@ struct x86_cpu {
 	struct x86_ctx *ctx;	/* of the address space that is loaded */
 	struct x86_jc jc[JC_SIZE];
 	u8 dummy[4096];
+	double xv[8];		/* translated x87 code: its registers, see jit_x87.h */
+	struct fp80 xext[9];	/* those that are no double */
 };
 
 extern struct x86_cpu x86;
@@ -216,16 +235,40 @@ static inline void x86_set_eflags(struct x86_cpu *c, u64 fl)
 void x86_fxsave(struct x86_fpu *f, void *buf512);
 void x86_fxrstor(struct x86_fpu *f, const void *buf512);
 void x86_fpu_init_state(struct x86_fpu *f);
+/* The XSAVE image: FXSAVE, a header, upper halves of the 256-bit registers. */
+#define X86_XSAVE_SIZE 832
+#define X86_XFEATURES 7ULL			/* x87, SSE, AVX */
+void x86_xsave(struct x86_fpu *f, void *buf832, u32 what);
+void x86_xrstor(struct x86_fpu *f, const void *buf832, u32 what);
+bool x86_v3(void);				/* may this program know that there is AVX? */
 void x86_forget_code(u32 pages);
 void x86_ask_simd(void);
 void x86_code_flush_page(u64 pfn);	/* drop translations of one page */
 bool x86_code_write(struct x86_cpu *c, u64 pfn, u32 off);	/* c->wlen bytes; true: watch the next write, too */
+/* The only way to fill an entry, and to empty one: t is in tlb_r, tlb_w or tlb_x. */
+static inline void x86_tlb_set(struct x86_cpu *c, struct x86_tlbe *t, u64 page, u64 host)
+{
+	u32 k = t - c->tlb_r;
+
+	t->tag = page;
+	t->add = host - page;
+	c->ctx->tlb[k] = *t;
+	c->ctx->used[k / 64] |= 1ULL << (k & 63);
+}
+static inline void x86_tlb_drop(struct x86_cpu *c, struct x86_tlbe *t)
+{
+	c->ctx->tlb[t - c->tlb_r].tag = t->tag = TLB_INVALID;
+}
 void x86_tlb_clear(struct x86_cpu *c);
+void x86_tlb_clear_w(struct x86_cpu *c);	/* only what may be written: fork() */
 void x86_tlb_flush_range(struct x86_cpu *c, u64 start, u64 end);
 /* A page of code was mapped at va; must be told when that changes. */
 static inline void x86_note_code(struct x86_cpu *c, u64 va)
 {
-	c->ctx->xpages[va >> 18 & (XPAGES - 1)] |= 1ULL << (va >> 12 & 63);
+	u32 k = va >> 18 & (XPAGES - 1);
+
+	c->ctx->xpages[k] |= 1ULL << (va >> 12 & 63);
+	c->ctx->xsum[k / 64] |= 1ULL << (k & 63);
 }
 void x86_code_moved(struct x86_cpu *c);
 void x86_ctx_switch(struct x86_cpu *c, const void *owner, u8 *slot);
@@ -259,6 +302,11 @@ void x86_fpu_forget(struct task_struct *t);
 void x86_clear_sel(int seg);
 void x86_fpu_reset(struct task_struct *t);
 void x86_fpu_reload(struct task_struct *t);	/* thread_struct changed */
+/* The FP state in the frame of a signal: an FXSAVE image, and more behind it for programs that use AVX or were told of it. */
+#define X86_FRAME_MAX (X86_XSAVE_SIZE + 4)
+u32 x86_frame_size(void);			/* after x86_fpu_sync(): 512 or X86_FRAME_MAX */
+void x86_frame_save(void *buf, u32 size);
+void x86_frame_upper(const void *fx, const void __user *from);	/* fx: the first 512 bytes */
 void __attribute__((noreturn)) x86_user_loop(bool from_fork);
 void x86_show_cpuinfo(struct seq_file *m);
 #endif

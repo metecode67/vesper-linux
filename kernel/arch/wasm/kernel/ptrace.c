@@ -5,6 +5,7 @@
 #include <linux/regset.h>
 #include <linux/sched/task_stack.h>
 #include <linux/uaccess.h>
+#include <asm/ia32.h>
 #include <asm/user.h>
 #include <asm/prctl.h>
 #include "../emu/x86cpu.h"
@@ -80,16 +81,49 @@ static int fpregs_set(struct task_struct *t, const struct user_regset *rs, unsig
 	return ret;
 }
 
+static int xstate_get(struct task_struct *t, const struct user_regset *rs, struct membuf to)
+{
+	u8 b[X86_XSAVE_SIZE] __aligned(8) = { 0 };
+
+	x86_fpu_sync(t);
+	x86_xsave((struct x86_fpu *)&t->thread.fpu, b, X86_XFEATURES);
+	*(u64 *)(b + 464) = X86_XFEATURES;	/* gdb looks here for what there is */
+	return membuf_write(&to, b, sizeof(b));
+}
+static int xstate_set(struct task_struct *t, const struct user_regset *rs, unsigned int pos,
+		      unsigned int count, const void *kbuf, const void __user *ubuf)
+{
+	u8 b[X86_XSAVE_SIZE] __aligned(8);
+	int ret;
+
+	if (pos || count != sizeof(b))
+		return -EFAULT;
+	ret = user_regset_copyin(&pos, &count, &kbuf, &ubuf, b, 0, -1);
+	if (ret)
+		return ret;
+	if (*(u64 *)(b + 512) & ~X86_XFEATURES || *(u32 *)(b + 24) & ~0xffffU)
+		return -EINVAL;
+	x86_fpu_sync(t);
+	x86_xrstor((struct x86_fpu *)&t->thread.fpu, b, X86_XFEATURES);
+	x86_fpu_reload(t);
+	return 0;
+}
+
 static const struct user_regset regsets[] = {
 	{ .core_note_type = NT_PRSTATUS, .n = ELF_NGREG, .size = 8, .align = 8,
 	  .regset_get = genregs_get, .set = genregs_set },
 	{ .core_note_type = NT_PRFPREG, .n = sizeof(struct user_i387_struct) / 8, .size = 8, .align = 8,
 	  .regset_get = fpregs_get, .set = fpregs_set },
+	{ .core_note_type = NT_X86_XSTATE, .core_note_name = "LINUX", .n = X86_XSAVE_SIZE / 8, .size = 8, .align = 8,
+	  .regset_get = xstate_get, .set = xstate_set },
 };
 static const struct user_regset_view view = {
 	.name = "x86_64", .e_machine = EM_X86_64, .regsets = regsets, .n = ARRAY_SIZE(regsets),
 };
-const struct user_regset_view *task_user_regset_view(struct task_struct *task) { return &view; }
+const struct user_regset_view *task_user_regset_view(struct task_struct *task)
+{
+	return task_pt_regs(task)->cs == __USER32_CS ? &ia32_regset_view : &view;
+}
 
 void user_enable_single_step(struct task_struct *t) { set_tsk_thread_flag(t, TIF_SINGLESTEP); }
 void user_disable_single_step(struct task_struct *t) { clear_tsk_thread_flag(t, TIF_SINGLESTEP); }

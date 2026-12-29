@@ -40,10 +40,10 @@ async function run(cmdline) {
   } finally { clearTimeout(timer); m.chan.port1.close(); m.chan.port2.close(); }
 }
 (async () => {
-  const previous = 'jit=6000,301,800', profiles = [previous, ''];
-  const rows = { [previous]: [], '': [] }, pairs = Number(process.argv[2] || 7);
+  const profiles = (process.env.JIT || 'jit=6000,301,800 jit=3000,100,1600').split(' ').concat('');
+  const rows = Object.fromEntries(profiles.map(p => [p, []])), pairs = Number(process.argv[2] || 7);
   assert.ok(Number.isInteger(pairs) && pairs > 0);
-  await run(previous); // warm kernel code before timing
+  await run(profiles[0]); // warm kernel code before timing
   for (let i = 0; i < pairs; i++) {
     for (const p of profiles) { global.gc?.(); rows[p].push(await run(p)); }
     profiles.reverse();

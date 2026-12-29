@@ -9,10 +9,10 @@
 
 unsigned long x86_code_pages;
 #ifndef JIT_THRESHOLD		/* translating an instruction costs as much as interpreting it that often */
-#define JIT_THRESHOLD 6000
+#define JIT_THRESHOLD 3000
 #endif
 struct x86_itarget x86_itargets[8192];
-unsigned int x86_jit_enabled = 1, x86_jit_threshold = JIT_THRESHOLD, x86_jit_warm = JIT_THRESHOLD / 20 + 1;
+unsigned int x86_jit_enabled = 1, x86_jit_threshold = JIT_THRESHOLD, x86_jit_warm = JIT_THRESHOLD / 10 + 1;
 
 /* ------------------------------------------------------------------ flags */
 
@@ -688,8 +688,18 @@ static const char brand[48] = "Vesper Virtual CPU (x86-64 on WebAssembly)";
 /* fpu de tsc msr cx8 sep pge cmov clfsh mmx fxsr sse sse2 */
 #define CPUID_1_EDX (1 | 1 << 2 | 1 << 4 | 1 << 5 | 1 << 8 | 1 << 11 | 1 << 13 | 1 << 15 | 1 << 19 | 1 << 23 | 1 << 24 | 1 << 25 | 1 << 26)
 
+/*
+ * AVX works for everyone, but a program is only told of it on demand.  What
+ * decides by CPUID has code for SSE as well; whether its code for AVX is any
+ * faster here depends: SHA-512 of OpenSSL is, three times, SHA-256 is not.
+ */
+#ifndef __KERNEL__
+bool x86_v3(void) { return true; }
+#endif
+
 static void cpuid(struct x86_cpu *c)
 {
+	bool v3 = x86_v3();
 	u32 leaf = c->r[RAX], sub = c->r[RCX], a = 0, b = 0, cx = 0, d = 0;
 
 	switch (leaf) {
@@ -702,6 +712,8 @@ static void cpuid(struct x86_cpu *c)
 		/* sse3 pclmul ssse3 cx16 sse4.1 sse4.2 movbe popcnt rdrand */
 		cx = 1 | 1 << 1 | 1 << 9 | 1 << 13 | 1 << 19 | 1 << 20 | 1 << 22 | 1 << 23 | 1u << 30 | 1u << 31;
 		d = CPUID_1_EDX;
+		if (v3)				/* fma xsave osxsave avx f16c */
+			cx |= 1 << 12 | 1 << 26 | 1 << 27 | 1 << 28 | 1 << 29;
 		break;
 	case 4:			/* cache geometry; libc sizes its copies by it */
 		switch (sub) {
@@ -713,7 +725,13 @@ static void cpuid(struct x86_cpu *c)
 		break;
 	case 7:
 		if (sub == 0)
-			b = 1 | 1 << 9 | 1 << 18, d = 1 << 4;	/* fsgsbase erms rdseed fsrm */
+			b = 1 | 1 << 9 | 1 << 18 | (v3 ? 1 << 3 | 1 << 5 | 1 << 8 : 0), d = 1 << 4;	/* fsgsbase erms rdseed (bmi1 avx2 bmi2) fsrm */
+		break;
+	case 0xd:		/* the XSAVE image */
+		if (v3 && sub == 0)
+			a = X86_XFEATURES, b = cx = X86_XSAVE_SIZE;
+		if (v3 && sub == 2)
+			a = 256, b = 576;
 		break;
 	case 0x80000000:
 		a = 0x80000008;
@@ -1345,8 +1363,15 @@ far:
 			c->r[RCX] = 0;
 			break;
 		}
+		if (i->modrm == 0xd0 && !(i->pfx & (P_66 | P_F3 | P_F2))) {	/* xgetbv */
+			if ((u32)c->r[RCX])
+				EXC(EXIT_GP);
+			c->r[RAX] = X86_XFEATURES;
+			c->r[RDX] = 0;
+			break;
+		}
 		if (i->modrm == 0xd0)
-			EXC(EXIT_UD);		/* xgetbv: no OSXSAVE */
+			EXC(EXIT_UD);
 		EXC(i->mod3 && i->modrm >= 0xc0 ? EXIT_UD : EXIT_GP);
 	case M1(0x05):
 		if (i->pfx & P_M32)
@@ -1793,6 +1818,11 @@ far:
 				return 1;
 			break;
 		}
+		if (op >= V1(0)) {
+			if (x86_exec_vex(c, i))
+				return 1;
+			break;
+		}
 		EXC(EXIT_UD);
 	}
 	c->rip += i->len;
@@ -1886,16 +1916,42 @@ void x86_jc_flush(struct x86_cpu *c)
 	jc_new_gen(c);
 }
 
+static void ctx_forget_code(struct x86_ctx *t)
+{
+	u64 b;
+	int k;
+
+	for (k = 0; k < XPAGES / 64; k++) {
+		for (b = t->xsum[k]; b; b &= b - 1)
+			t->xpages[k * 64 + __builtin_ctzll(b)] = 0;
+		t->xsum[k] = 0;
+	}
+}
+/* Empty the entries of a context from word k on, up to word n; c is NULL if it is not loaded. */
+static void ctx_drop_tlb(struct x86_cpu *c, struct x86_ctx *t, int k, int n)
+{
+	u64 b;
+
+	for (; k < n; k++) {
+		for (b = t->used[k]; b; b &= b - 1) {
+			u32 i = k * 64 + __builtin_ctzll(b);
+
+			t->tlb[i].tag = TLB_INVALID;
+			if (c)
+				c->tlb_r[i].tag = TLB_INVALID;
+		}
+		t->used[k] = 0;
+	}
+}
+
 /* Load another address space.  *slot is where its owner remembers the context, 0 for none. */
 void x86_ctx_switch(struct x86_cpu *c, const void *owner, u8 *slot)
 {
-	struct x86_ctx *t = c->ctx;
+	struct x86_ctx *t, *from = c->ctx;
 	int k;
 	STAT(8);
 	_Static_assert(offsetof(struct x86_cpu, tlb_x) + sizeof(c->tlb_x) - offsetof(struct x86_cpu, tlb_r) == sizeof(t->tlb), "TLB layout");
-	__builtin_memcpy(t->tlb, c->tlb_r, sizeof(t->tlb));
-	t->tlb_ok = true;
-	t->jc_gen = c->jc_gen;
+	from->jc_gen = c->jc_gen;
 	if (*slot && ctxs[*slot - 1].owner == owner) {
 		t = &ctxs[*slot - 1];
 	} else {
@@ -1908,17 +1964,26 @@ void x86_ctx_switch(struct x86_cpu *c, const void *owner, u8 *slot)
 	STAT(9);
 		t->owner = owner;
 		t->jc_gen = 0;
-		t->tlb_ok = false;
-		__builtin_memset(t->xpages, 0, sizeof(t->xpages));
+		ctx_drop_tlb(NULL, t, 0, TLB_ALL / 64);
+		ctx_forget_code(t);
 		*slot = t - ctxs + 1;
 	}
 	c->ctx = t;
 	t->stamp = ++ctx_stamp;
-	if (t->tlb_ok)
-		__builtin_memcpy(c->tlb_r, t->tlb, sizeof(t->tlb));
-	else
-		for (k = 0; k < TLB_SIZE * 2 + TLB_SIZE / 4; k++)
-			c->tlb_r[k].tag = TLB_INVALID;
+	for (k = 0; k < TLB_ALL / 64; k++) {
+		struct x86_tlbe *to = c->tlb_r + k * 64;
+		const struct x86_tlbe *tlb = t->tlb + k * 64;
+		u64 b = t->used[k], gone = from->used[k] & ~b;
+
+		if (__builtin_popcountll(b | gone) > 24) {
+			__builtin_memcpy(to, tlb, 64 * sizeof(*to));
+			continue;
+		}
+		for (; b; b &= b - 1)
+			to[__builtin_ctzll(b)] = tlb[__builtin_ctzll(b)];
+		for (; gone; gone &= gone - 1)
+			to[__builtin_ctzll(gone)].tag = TLB_INVALID;
+	}
 	if (t->jc_gen)
 		c->jc_gen = t->jc_gen;
 	else
@@ -1931,8 +1996,8 @@ void x86_ctx_forget(struct x86_cpu *c, const void *owner, u8 slot)
 	if (!slot || t->owner != owner || t == c->ctx)
 		return;
 	t->jc_gen = 0;
-	t->tlb_ok = false;
-	__builtin_memset(t->xpages, 0, sizeof(t->xpages));
+	ctx_drop_tlb(NULL, t, 0, TLB_ALL / 64);
+	ctx_forget_code(t);
 }
 
 /*
@@ -2129,6 +2194,7 @@ struct x86_codepage *x86_get_codepage(struct x86_cpu *c, u32 pfn)
 {
 	struct x86_codepage *cp = (void *)(unsigned long)x86_code_map[pfn];
 	int k, n;
+	u64 b;
 
 	if (likely(cp)) {
 		cp->used = true;
@@ -2144,17 +2210,18 @@ struct x86_codepage *x86_get_codepage(struct x86_cpu *c, u32 pfn)
 	x86_code_pages++;
 	lru_front(cp);
 	/* writes to this page must be seen from now on */
-	for (k = 0; k < TLB_SIZE; k++)
-		if (c->tlb_w[k].tag + c->tlb_w[k].add == (u64)pfn << 12)
-			c->tlb_w[k].tag = TLB_INVALID;
-	for (n = 0; n < X86_CTXS; n++) {
-		struct x86_tlbe *w = ctxs[n].tlb + TLB_SIZE;
+	for (n = 0; n < X86_CTXS; n++)
+		for (k = TLB_SIZE / 64; k < TLB_SIZE * 2 / 64; k++)
+			for (b = ctxs[n].used[k]; b; b &= b - 1) {
+				u32 i = k * 64 + __builtin_ctzll(b);
+				struct x86_tlbe *w = &ctxs[n].tlb[i];
 
-		if (ctxs[n].tlb_ok && &ctxs[n] != c->ctx)
-			for (k = 0; k < TLB_SIZE; k++)
-				if (w[k].tag + w[k].add == (u64)pfn << 12)
-					w[k].tag = TLB_INVALID;
-	}
+				if (likely(w->tag + w->add != (u64)pfn << 12))
+					continue;
+				w->tag = TLB_INVALID;
+				if (&ctxs[n] == c->ctx)
+					c->tlb_r[i].tag = TLB_INVALID;
+			}
 	return cp;
 }
 
@@ -2165,6 +2232,14 @@ struct x86_tb *x86_find_tb(struct x86_codepage *cp, u32 off)
 	while (t && t->off != off)
 		t = TB_NEXT(t);
 	return t;
+}
+
+static void link_tb(struct x86_codepage *cp, struct x86_tb *t)
+{
+	u32 *p = &cp->bucket[(t->off ^ t->off >> 6) & (CP_BUCKETS - 1)];
+
+	t->next = *p;
+	*p = (u32)(unsigned long)t;
 }
 
 static void unlink_tb(struct x86_codepage *cp, struct x86_tb *t)
@@ -2227,9 +2302,7 @@ struct x86_tb *x86_make_tb(struct x86_codepage *cp, u32 off, const u8 *page)
 	for (o = 0; o < n; o++)
 		if (f[o].aux == F_SLOW)
 			TB_SLOW(t)[f[o].imm] = buf[o];
-	off = (off ^ off >> 6) & (CP_BUCKETS - 1);
-	t->next = cp->bucket[off];
-	cp->bucket[off] = (u32)(unsigned long)t;
+	link_tb(cp, t);
 	cp->ntb++;
 	return t;
 }
@@ -2607,6 +2680,18 @@ run_fn:
 			struct x86_tb *full = x86_make_tb(cp, x86_rip_off(rip), (const u8 *)((unsigned long)p & PG_MASK));
 
 			if (!full) {
+				/* the first instruction ends on the next page: no block, but a region can begin here */
+				if (!t && x86_jit_enabled && (t = x86_new_tb(0, 0, x86_rip_off(rip))))
+					link_tb(cp, t);
+				if (t && ++t->hits == x86_jit_warm)
+					x86_set_hot(cp, t->off);
+				if (t && t->hits >= x86_jit_threshold) {
+					if (!(t->flags & TBF_NOJIT))
+						x86_jit_compile(c, cp, t, rip);
+					if (t->fn)
+						goto run_fn;
+					t->hits = x86_jit_warm + 1;
+				}
 uncached:
 				c->budget--;
 				exec_uncached(c);
@@ -2673,21 +2758,21 @@ next:
 
 void x86_code_moved(struct x86_cpu *c)
 {
-	int k;
 	STAT(7);
-	for (k = 0; k < TLB_SIZE / 4; k++)
-		c->tlb_x[k].tag = TLB_INVALID;
-	__builtin_memset(c->ctx->xpages, 0, sizeof(c->ctx->xpages));
+	ctx_drop_tlb(c, c->ctx, TLB_SIZE * 2 / 64, TLB_ALL / 64);
+	ctx_forget_code(c->ctx);
 	jc_new_gen(c);
 }
 
 void x86_tlb_clear(struct x86_cpu *c)
 {
-	int k;
-
-	for (k = 0; k < TLB_SIZE; k++)
-		c->tlb_r[k].tag = c->tlb_w[k].tag = TLB_INVALID;
+	ctx_drop_tlb(c, c->ctx, 0, TLB_SIZE * 2 / 64);
 	x86_code_moved(c);
+}
+
+void x86_tlb_clear_w(struct x86_cpu *c)
+{
+	ctx_drop_tlb(c, c->ctx, TLB_SIZE / 64, TLB_SIZE * 2 / 64);
 }
 
 void x86_tlb_flush_range(struct x86_cpu *c, u64 start, u64 end)
@@ -2695,20 +2780,24 @@ void x86_tlb_flush_range(struct x86_cpu *c, u64 start, u64 end)
 	u64 n = (end - start) >> 12, va;
 	int k;
 
-	if (n < TLB_SIZE) {
+	if (n < TLB_SIZE / 4) {
 		for (va = start; va < end; va += 4096) {
 			k = va >> 12 & (TLB_SIZE - 1);
 			if (c->tlb_r[k].tag == va)
-				c->tlb_r[k].tag = TLB_INVALID;
+				x86_tlb_drop(c, &c->tlb_r[k]);
 			if (c->tlb_w[k].tag == va)
-				c->tlb_w[k].tag = TLB_INVALID;
+				x86_tlb_drop(c, &c->tlb_w[k]);
 		}
 	} else {
-		for (k = 0; k < TLB_SIZE; k++) {
-			if (c->tlb_r[k].tag - start < end - start)
-				c->tlb_r[k].tag = TLB_INVALID;
-			if (c->tlb_w[k].tag - start < end - start)
-				c->tlb_w[k].tag = TLB_INVALID;
+		for (k = 0; k < TLB_SIZE * 2 / 64; k++) {
+			u64 b;
+
+			for (b = c->ctx->used[k]; b; b &= b - 1) {
+				struct x86_tlbe *t = &c->tlb_r[k * 64 + __builtin_ctzll(b)];
+
+				if (t->tag - start < end - start)
+					x86_tlb_drop(c, t);
+			}
 		}
 	}
 	/* what is known about code only has to go if there was some */
@@ -2731,11 +2820,15 @@ void x86_tlb_flush_range(struct x86_cpu *c, u64 start, u64 end)
 
 void x86_cpu_reset(struct x86_cpu *c)
 {
+	int k;
+
 	__builtin_memset(c, 0, sizeof(*c));
 	c->ctx = &ctxs[0];
 	x86_fpu_init_state(&c->fpu);
 	x86_set_eflags(c, 0);
 	c->sel[SEG_SS] = X86_DS;
+	for (k = 0; k < TLB_ALL; k++)
+		c->tlb_r[k].tag = TLB_INVALID;
 	x86_tlb_clear(c);
 }
 
@@ -2744,7 +2837,12 @@ extern unsigned int x86_elf_hwcap;
 #endif
 void x86_init(void)
 {
+	int k, n;
+
 	lru.lru_next = lru.lru_prev = &lru;
+	for (n = 0; n < X86_CTXS; n++)		/* an entry that is not in use never fits */
+		for (k = 0; k < TLB_ALL; k++)
+			ctxs[n].tlb[k].tag = TLB_INVALID;
 	x86_cpu_reset(&x86);
 #ifdef __KERNEL__
 	x86_elf_hwcap = CPUID_1_EDX;
@@ -2760,9 +2858,10 @@ void x86_show_cpuinfo(struct seq_file *m)
 		"physical id\t: 0\nsiblings\t: 1\ncore id\t\t: 0\ncpu cores\t: 1\nfpu\t\t: yes\n"
 		"fpu_exception\t: yes\ncpuid level\t: 13\nwp\t\t: yes\n"
 		"flags\t\t: fpu de tsc msr cx8 sep pge cmov clflush mmx fxsr sse sse2 syscall nx rdtscp lm "
-		"constant_tsc nopl pni pclmulqdq ssse3 cx16 sse4_1 sse4_2 movbe popcnt rdrand hypervisor lahf_lm abm erms rdseed fsrm fsgsbase\n"
+		"constant_tsc nopl pni pclmulqdq ssse3 cx16 sse4_1 sse4_2 movbe popcnt rdrand hypervisor lahf_lm abm erms rdseed fsrm fsgsbase%s\n"
 		"bugs\t\t:\nbogomips\t: 2000.00\nclflush size\t: 64\ncache_alignment\t: 64\n"
-		"address sizes\t: 40 bits physical, 48 bits virtual\npower management:\n\n", brand);
+		"address sizes\t: 40 bits physical, 48 bits virtual\npower management:\n\n", brand,
+		x86_v3() ? " fma xsave avx f16c bmi1 avx2 bmi2" : "");
 }
 #endif
 

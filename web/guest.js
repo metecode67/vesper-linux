@@ -6,7 +6,7 @@ const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 // the canvas of a surface; the machine's worker draws on it
 const newPic = id => { const c = el('canvas', { width: 1, height: 1 }); dusk.pics.set(id, c); const off = c.transferControlToOffscreen(); post({ t: 'pic', id, canvas: off }, [off]); return c; };
 const dusk = {
-  up: false, views: new Map(), pics: new Map(), focused: 0, asked: 0, drag: null, last: null,
+  up: false, softLock: false, views: new Map(), pics: new Map(), focused: 0, asked: 0, drag: null, last: null,
   say(s) { if (this.up) { const b = enc.encode(s); post({ t: 'ctl', ch: 1, b }, [b.buffer]); } },
   // ---- the size of the desktop, the keyboard
   async screen() {
@@ -26,7 +26,7 @@ const dusk = {
   },
   gone(v) { this.views.delete(v.id); if (v.win) v.win.destroy(); else v.el.remove(); if (this.drag && this.drag.icon === v.id) this.drag.icon = 0; },
 };
-areaChanged.push(() => { clearTimeout(dusk.areaTimer); dusk.areaTimer = setTimeout(() => dusk.screen(), 120); });
+areaChanged.push(() => { for (const v of dusk.views.values()) { const w = v.win; if (w && w.state === 'normal' && !w.resizable && v.size && w.x !== null) { const k = scaleOf(v), [gw, gh] = v.size.map(n => Math.round(n * k)); if (w.w !== gw || w.h !== gh) { w.was = null; w.w = gw; w.h = gh; w.apply(); w.fitIn(); } } } clearTimeout(dusk.areaTimer); dusk.areaTimer = setTimeout(() => dusk.screen(), 120); });
 
 const fromDusk = {
   r() { dusk.reset(); dusk.up = true; dusk.screen(); },
@@ -40,8 +40,8 @@ const fromDusk = {
       const parent = p.parent && (dusk.views.get(p.parent) || {}).win;
       if (fresh) {
         const at = p.placed && (p.x || p.y) ? { x: p.x, y: p.y } : {};
-        v.win = new Win({ title: p.title || nameOf(p.app) || 'Window', icon: iconOf(p.app), w: Math.max(p.w, 1), h: Math.max(p.h, 1), min, max, bare: !!(p.csd || p.bare), quiet: !!p.quiet, resizable: !fixed, parent, content: v.el, class: 'guestwin', hidden: true, app: p.app, above: !!p.above, ...at,
-          onfocus: () => { dusk.focus(p.id); sink.focus({ preventScroll: true }); }, onblur: () => { dusk.focus(0); }, onshow: on => dusk.say(`v ${p.id} ${+on}`), onplace: () => place(v),
+        v.win = new Win({ title: p.title || nameOf(p.app) || 'Window', icon: iconOf(p.app), w: Math.max(p.w, 1), h: Math.max(p.h, 1), min, max, bare: !!(p.csd || p.bare), csd: !!p.csd, quiet: !!p.quiet, resizable: !fixed, parent, content: v.el, class: 'guestwin', hidden: true, app: p.app, above: !!p.above, ...at,
+          onfocus: () => { dusk.focus(p.id); sink.setAttribute('aria-label', `${v.win.title}: keyboard`); sink.focus({ preventScroll: true }); }, onblur: () => { dusk.focus(0); }, onshow: on => dusk.say(`v ${p.id} ${+on}`), onplace: () => place(v),
           sizeTo: (n, d) => { v.goal = { ...n, d }; ghost(v); size(v); }, onsizing: (on, d) => { v.sizing = on; if (!on) { $('#ghost') && $('#ghost').remove(); v.waiting = 0; size(v); } },
           onclose: () => { if (v.closing && Date.now() - v.closing > 2500) forceQuit(v); else { v.closing = v.closing || Date.now(); dusk.say('x' + p.id); } return false; },
           more: () => [{ label: 'Force quit', danger: true, run: () => forceQuit(v) }] });
@@ -53,6 +53,7 @@ const fromDusk = {
         if (was.title !== p.title) w.setTitle(p.title || nameOf(p.app) || 'Window');
         if (was.app !== p.app && !v.pic) { w.app = p.app; w.setIcon(iconOf(p.app)); }
         if (w.resizable === fixed) w.setResizable(!fixed);
+        w.csd = !!p.csd;
         if (w.bare !== !!(p.csd || p.bare)) { w.setBare(!!(p.csd || p.bare)); if (w.state !== 'normal') w.fill(); else { w.keepIn(); w.apply(); } }
         if (parent && w.parent !== parent) w.parent = parent;
         if (was.maximized !== p.maximized && !!p.maximized !== (w.state === 'max')) w.maximize(!!p.maximized);
@@ -80,11 +81,11 @@ const fromDusk = {
     });
     for (const c of old) c.remove();
     if (!v.win) { v.el.style.width = gw + 'px'; v.el.style.height = gh + 'px'; v.gw = gw; return; }
-    const w = v.win; v.size = [gw, gh]; v.waiting = 0;
-    if (w.state === 'normal' && gw && gh && (w.w !== gw || w.h !== gh)) {
+    const w = v.win; v.size = [gw, gh]; v.waiting = 0; const k = scaleOf(v), sw = Math.round(gw * k), sh = Math.round(gh * k);
+    if (w.state === 'normal' && gw && gh && (w.w !== sw || w.h !== sh)) {
       const d = v.goal ? v.goal.d : '';     // the edge that is not being pulled stays where it is
-      if (d.includes('w')) w.x += w.w - gw; if (d.includes('n')) w.y += w.h - gh;
-      w.w = gw; w.h = gh; v.sent = null; w.apply();
+      if (d.includes('w')) w.x += w.w - sw; if (d.includes('n')) w.y += w.h - sh;
+      w.w = sw; w.h = sh; v.sent = null; if (k < 1) w.x = Math.round((area().w - sw) / 2); w.apply(); if (coarse.matches && !v.sizing) w.fitIn();
     }
     if (v.goal) { if (v.sizing) size(v); else if (Math.abs(v.goal.w - gw) < 40 && Math.abs(v.goal.h - gh) < 40) v.goal = null; }
   },
@@ -95,7 +96,7 @@ const fromDusk = {
     const e = dusk.last, held = e && e.buttons;
     if (q.want === 'move' || q.want === 'resize') {
       if (!held) return;
-      for (const x of dusk.views.values()) if (x.el.hasPointerCapture(e.pointerId)) x.el.releasePointerCapture(e.pointerId);
+      for (const x of dusk.views.values()) { x.el.letGo(); if (x.el.hasPointerCapture(e.pointerId)) x.el.releasePointerCapture(e.pointerId); }
       const fake = { pointerId: e.pointerId, clientX: e.clientX, clientY: e.clientY, button: 0 }, d = q.edges;
       addEventListener('pointerup', () => dusk.say(`b ${BUTTONS[0]} 0`), { once: true, capture: true });
       if (q.want === 'move') w.dragMove(fake, true); else w.dragSize(fake, (d & 1 ? 'n' : d & 2 ? 's' : '') + (d & 4 ? 'w' : d & 8 ? 'e' : ''));
@@ -114,11 +115,12 @@ const fromDusk = {
   S(b) { const t = dec.decode(cat(...(dusk.copy || []), b)); dusk.copy = null; if (t !== dusk.text) { dusk.text = t; copied(t, true); } },
   g(s) {
     const id = +s; dusk.drag = id ? { icon: id } : null; app.classList.toggle('dragging', !!id);
-    if (id && dusk.last) for (const x of dusk.views.values()) if (x.el.hasPointerCapture(dusk.last.pointerId)) x.el.releasePointerCapture(dusk.last.pointerId);
+    if (id && dusk.last) for (const x of dusk.views.values()) if (x.el.letGo(), x.el.hasPointerCapture(dusk.last.pointerId)) x.el.releasePointerCapture(dusk.last.pointerId);
     moveDrag();
   },
   y(s) {
     const v = dusk.views.get(+s); dusk.lock = null;
+    if (dusk.softLock) { dusk.softLock = false; dusk.say('Y0'); }
     if (!v) { if (document.pointerLockElement) document.exitPointerLock(); return; }
     dusk.lock = v.el; const p = v.el.requestPointerLock({ unadjustedMovement: true }); if (p) p.catch(() => { const q = v.el.requestPointerLock(); if (q) q.catch(() => {}); });
   },
@@ -130,11 +132,22 @@ const picture = (d, w, h) => { const c = el('canvas', { width: w, height: h }); 
 const pops = w => { let p = $('.pops', w.root); if (!p) w.root.append(p = el('div', { class: 'pops' })); return p; };
 const forceQuit = async v => { const r = await ask({ title: 'Force quit', text: `End “${v.p.title || v.p.app || 'this program'}” now? What it has not saved is lost.`, buttons: ['Cancel', 'Force quit'], danger: true, parent: v.win }); if (r) dusk.say('X' + v.id); else v.closing = 0; };
 
+// Programs have a smallest size.  Where that does not fit on the screen, they are shown smaller: on phones, and on tablets that are held upright
+function scaleOf(v) {
+  const w = v.win, a = area(), full = w.state !== 'normal', on = `${w.state} ${full ? [w.w, w.h] : [a.w, a.h]}`; if (v.scaledFor !== on) { v.scaledFor = on; v.k = 1; }
+  if (v.size && (coarse.matches || small())) {
+    const m = full ? [w.w, w.h] : [a.w, a.h - w.frame], k = Math.max(.35, Math.min(1, m[0] / v.size[0], Math.max(.55, m[1] / v.size[1]))); if (k < (v.k || 1) * .985) v.k = k;
+  }
+  const k = v.k || 1; if ((v.shown || 1) !== k) {
+    v.shown = k; v.el.style.cssText = k < 1 ? `inset:0 auto auto 0;width:${100 / k}%;height:${100 / k}%;transform:scale(${k});transform-origin:0 0` : ''; const p = pops(w); p.style.transform = k < 1 ? `scale(${k})` : ''; p.style.transformOrigin = '0 0'; if (k < 1 && full) place(v);
+  }
+  return k;
+}
 function place(v) {                    // tell the program where it is, not too often
   const f = () => {
     v.placing = 0; v.placed = Date.now();
     if (!dusk.views.has(v.id)) return;
-    const w = v.win, flags = (w.state === 'max') | (w.state === 'full') << 1 | !!v.sizing << 2 | (w.state === 'left' || w.state === 'right') << 3, [gw, gh] = v.sizing || (v.goal && w.state === 'normal') ? [v.goal ? v.goal.w : w.w, v.goal ? v.goal.h : w.h] : [w.w, w.h];
+    const w = v.win, flags = (w.state === 'max') | (w.state === 'full') << 1 | !!v.sizing << 2 | (w.state === 'left' || w.state === 'right') << 3, k = scaleOf(v), [gw, gh] = v.sizing || (v.goal && w.state === 'normal') ? [v.goal ? v.goal.w : w.w, v.goal ? v.goal.h : w.h] : k < 1 ? w.state === 'normal' ? v.size : [Math.floor(w.w / k), Math.floor(w.h / k)] : [w.w, w.h];
     const s = `c ${v.id} ${Math.round(w.x)} ${Math.round(w.y)} ${gw} ${gh} ${flags}`;
     if (s !== v.sent) { v.sent = s; dusk.say(s); }
   };
@@ -153,38 +166,68 @@ function ghost(v) {
 
 // ------------------------------------------------------------- pointer
 function moveDrag() { const d = dusk.drag, v = d && dusk.views.get(d.icon), e = dusk.last; if (v && e) { const r = space.getBoundingClientRect(); v.el.style.left = e.clientX - r.left + 'px'; v.el.style.top = e.clientY - r.top + 'px'; } }
-function guestEl(id) {
-  const g = el('div', { class: 'guest' }); let touch = null;
-  const at = e => { const r = g.getBoundingClientRect(); return `m ${id} ${(e.clientX - r.left).toFixed(1)} ${(e.clientY - r.top).toFixed(1)}`; };
-  const locked = () => document.pointerLockElement === g;
-  const press = (b, on) => dusk.say(`b ${b} ${on}`);
-  g.addEventListener('pointermove', e => {
-    if (e.target.closest('.guest') !== g) return;
-    dusk.last = e;
-    if (locked()) { if (e.movementX || e.movementY) dusk.say(`R ${e.movementX} ${e.movementY}`); return; }
-    if (touch) {
-      const dx = e.clientX - touch.x, dy = e.clientY - touch.y;
-      if (touch.mode === 'tap' && Math.hypot(dx, dy) > 9) { clearTimeout(touch.timer); touch.mode = 'scroll'; }
-      if (touch.mode === 'scroll') { dusk.say(`a ${(touch.y - e.clientY).toFixed(1)} ${(touch.x - e.clientX).toFixed(1)} 0 0`); touch.x = e.clientX; touch.y = e.clientY; }
-      if (touch.mode === 'held' && Math.hypot(dx, dy) > 9) { touch.mode = 'drag'; press(BUTTONS[0], 1); }
-      if (touch.mode === 'drag') dusk.say(at(e));
+// Fingers: a tap is a click, one that stays a click with the right button, or, when it then moves, a drag.  One that moves at once scrolls, and so do two;
+// two that spread zoom (Ctrl and the wheel, which most programs know), two that tap are the right button.  -> true: the event is dealt with
+function fingers(g, id, at, press) {
+  const on = new Map(); let mode = '', timer = 0, start = null, last = null, fling = 0, speed = [0, 0], when = 0;
+  const middle = () => { const l = [...on.values()]; return { x: l.reduce((n, p) => n + p.x, 0) / l.length, y: l.reduce((n, p) => n + p.y, 0) / l.length, d: l.length > 1 ? Math.hypot(l[0].x - l[1].x, l[0].y - l[1].y) : 0 }; };
+  const scroll = (dx, dy) => { const k = g.getBoundingClientRect().width / g.offsetWidth || 1; dusk.say(`a ${(-dy / k).toFixed(1)} ${(-dx / k).toFixed(1)} 0 0`); };
+  const wheel = n => { dusk.say(`k ${KEYS.ControlLeft} 1`); dusk.say(`a ${15 * n} 0 ${120 * n} 0`); dusk.say(`k ${KEYS.ControlLeft} 0`); };
+  const click = b => { press(BUTTONS[b], 1); press(BUTTONS[b], 0); }, title = e => { const v = dusk.views.get(id), r = g.getBoundingClientRect(); return v && v.win && v.win.csd && v.win.state === 'normal' && e.clientY - r.top < 46; };
+  const glide = () => { let t = performance.now(); const step = n => { const dt = Math.min(40, n - t); t = n; const f = .996 ** dt; speed = speed.map(v => v * f); if (Math.hypot(...speed) < .03 || !g.isConnected) { fling = 0; return; } scroll(speed[0] * dt, speed[1] * dt); fling = requestAnimationFrame(step); }; fling = requestAnimationFrame(step); };
+  g.letGo = () => { on.clear(); clearTimeout(timer); mode = ''; };      // the page itself follows the finger from here on
+  return e => {
+    if (e.type === 'pointerdown') {
+      cancelAnimationFrame(fling); fling = 0; on.set(e.pointerId, { x: e.clientX, y: e.clientY }); clearTimeout(timer); last = middle();
+      if (on.size === 1) {
+        mode = 'tap'; start = last; when = e.timeStamp; speed = [0, 0]; if (dusk.lock === g && !dusk.softLock) { dusk.softLock = true; dusk.say('Y1'); } if (!dusk.softLock) dusk.say(at(e));      // no browser gives a finger the pointer lock
+        timer = setTimeout(() => { mode = 'held'; if (navigator.vibrate) navigator.vibrate(15); if (dusk.softLock) press(BUTTONS[0], 1); }, 480);
+      } else if (on.size === 2 && (mode === 'tap' || mode === 'scroll')) { mode = 'two'; start = last; when = e.timeStamp; } else if (mode === 'two') mode = 'over';
       return;
     }
+    const p = on.get(e.pointerId); if (!p) { if (dusk.drag && e.type === 'pointermove') { dusk.say(at(e)); moveDrag(); } return; }
+    if (e.type === 'pointermove') {
+      p.x = e.clientX; p.y = e.clientY; const m = middle(), far = Math.hypot(m.x - start.x, m.y - start.y);
+      if (dusk.softLock && on.size === 1) { dusk.say(`R ${((m.x - last.x) * 1.5).toFixed(1)} ${((m.y - last.y) * 1.5).toFixed(1)}`); last = m; if (mode === 'tap' && far > 9) { clearTimeout(timer); mode = 'look'; } return; }
+      if (mode === 'tap' && far > 9) { clearTimeout(timer); if (title(e)) { mode = 'drag'; press(BUTTONS[0], 1); } else mode = 'scroll'; }
+      if (mode === 'held' && far > 9) { mode = 'drag'; press(BUTTONS[0], 1); }
+      if (mode === 'two') { if (start.d && Math.abs(m.d / start.d - 1) > .14) mode = 'pinch'; else if (far > 9) mode = 'scroll'; }
+      if (mode === 'scroll') { const dt = Math.max(4, e.timeStamp - (last.t || e.timeStamp - 16)), dx = m.x - last.x, dy = m.y - last.y; if (dx || dy) { scroll(dx, dy); speed = [speed[0] * .6 + dx / dt * .4, speed[1] * .6 + dy / dt * .4]; } m.t = e.timeStamp; last = m; }
+      else if (mode === 'pinch') { while (m.d > start.d * 1.16) { start.d *= 1.16; wheel(-1); } while (m.d < start.d / 1.16) { start.d /= 1.16; wheel(1); } }
+      else if (mode === 'drag') { dusk.say(at(e)); if (dusk.drag) moveDrag(); }
+      return;
+    }
+    // a finger is lifted, or the browser takes it away
+    on.delete(e.pointerId); clearTimeout(timer); const off = e.type === 'pointercancel';
+    if (mode === 'drag') { press(BUTTONS[0], 0); mode = 'over'; } else if (dusk.softLock) { if (mode === 'held') press(BUTTONS[0], 0); else if (mode === 'tap' && !off) click(0); mode = 'over'; }
+    else if (!off && mode === 'tap') { click(0); mode = 'over'; } else if (!off && mode === 'held') { click(2); mode = 'over'; } else if (!off && mode === 'two' && e.timeStamp - when < 350) { click(2); mode = 'over'; }
+    else if (mode === 'scroll' && !on.size && !off && last && e.timeStamp - (last.t || 0) < 60 && Math.hypot(...speed) > .25 && !matchMedia('(prefers-reduced-motion: reduce)').matches) glide();
+    if (on.size) last = middle(); else mode = '';
+  };
+}
+function guestEl(id) {
+  const g = el('div', { class: 'guest' });
+  const at = e => { const r = g.getBoundingClientRect(), k = r.width / g.offsetWidth || 1; return `m ${id} ${((e.clientX - r.left) / k).toFixed(1)} ${((e.clientY - r.top) / k).toFixed(1)}`; };
+  const locked = () => document.pointerLockElement === g;
+  const press = (b, on) => dusk.say(`b ${b} ${on}`), touch = fingers(g, id, at, press);
+  g.addEventListener('pointermove', e => {
+    if (e.target.closest('.guest') !== g) return;
+    dusk.last = e; if (e.pointerType === 'touch') return touch(e);
+    if (locked()) { if (e.movementX || e.movementY) dusk.say(`R ${e.movementX} ${e.movementY}`); return; }
     dusk.say(at(e)); if (dusk.drag) moveDrag();
   });
   g.addEventListener('pointerdown', e => {
     if (e.target.closest('.guest') !== g) return;
     dusk.last = e; e.preventDefault(); sink.focus({ preventScroll: true });
+    if (e.pointerType === 'touch') { g.setPointerCapture(e.pointerId); return touch(e); }
     if (dusk.lock === g && !locked()) g.requestPointerLock();
     else if (!locked()) g.setPointerCapture(e.pointerId);
-    if (e.pointerType === 'touch') { dusk.say(at(e)); touch = { x: e.clientX, y: e.clientY, mode: 'tap', timer: setTimeout(() => { touch.mode = 'held'; if (navigator.vibrate) navigator.vibrate(15); }, 480) }; return; }
     if (!locked()) dusk.say(at(e));
     press(BUTTONS[e.button] || BUTTONS[0], 1);
   });
   const up = e => {
     if (e.target.closest('.guest') !== g) return;
-    dusk.last = e;
-    if (touch) { clearTimeout(touch.timer); const b = touch.mode === 'tap' ? 0 : touch.mode === 'held' ? 2 : -1; if (b >= 0) { press(BUTTONS[b], 1); press(BUTTONS[b], 0); } else if (touch.mode === 'drag') press(BUTTONS[0], 0); touch = null; return; }
+    dusk.last = e; if (e.pointerType === 'touch') return touch(e);
     if (e.type === 'pointercancel') press(BUTTONS[0], 0); else if (!dusk.drag) press(BUTTONS[e.button] || BUTTONS[0], 0);
   };
   g.addEventListener('pointerup', up); g.addEventListener('pointercancel', up);
@@ -215,8 +258,10 @@ document.body.append(sink); sink.value = ' ';
 {
   const down = new Set(); let caps = false, num = true, ctrlAt = 0, pasting = null;
   const code = e => { const c = KEYS[e.code]; return MAC && (c === 125 || c === 126) ? 29 : c; };
-  const press = (c, v) => { if (v) down.add(c); else down.delete(c); dusk.ctrl = down.has(29) || down.has(97); dusk.say(`k ${c} ${v}`); };
+  const press = (c, v) => { if (v) down.add(c); else down.delete(c); dusk.ctrl = down.has(29) || down.has(97); if (onScreen()) post({ t: 'input', dev: 0, ev: [[1, c, v]] }); else dusk.say(`k ${c} ${v}`); };
+  const onScreen = () => screenWin && Win.active === screenWin;      // a keyboard on the screen writes there by way of this field, too
   const pasted = text => { clearTimeout(pasting.t); const p = pasting; pasting = null; if (text !== null && text !== dusk.text) sendClip(text); p.keys(); };
+  dusk.press = press;
   sink.addEventListener('keydown', e => {
     if (e.isComposing || e.keyCode === 229) return;
     const c = code(e); if (!c) return;
@@ -249,8 +294,13 @@ document.body.append(sink); sink.value = ' ';
     const c = { '`': 41, '-': 12, '=': 13, '[': 26, ']': 27, '\\': 43, ';': 39, "'": 40, ',': 51, '.': 52, '/': 53 }[ch] || KEYS[/\d/.test(ch) ? 'Digit' + ch : 'Key' + ch.toUpperCase()]; PLAIN[ch] = [c]; PLAIN[b[i]] = [c, S]; });
   PLAIN[' '] = [57]; PLAIN['\n'] = [28]; PLAIN['\t'] = [15];
   dusk.type = s => {
-    if (dusk.layout === 'us' && [...s].every(c => PLAIN[c])) for (const c of s) { const [k, shift] = PLAIN[c]; if (shift) press(42, 1); press(k, 1); press(k, 0); if (shift) press(42, 0); }
+    if ((dusk.layout === 'us' || onScreen()) && [...s].every(c => PLAIN[c])) for (const c of s) { const [k, shift] = PLAIN[c]; if (shift) press(42, 1); press(k, 1); press(k, 0); if (shift) press(42, 0); }
     else for (let i = 0, a = [...s]; i < a.length; i += 150) dusk.say('T' + a.slice(i, i + 150).join(''));
+  };
+  // the key with this letter, for Ctrl and Alt together with a keyboard on the screen, which says only the letter
+  dusk.stroke = ch => {
+    const l = (dusk.layout || 'us').slice(0, 2), c = ch.toLowerCase(), swap = ['de', 'ch', 'at', 'hu', 'cz', 'sk', 'hr', 'si'].includes(l) ? 'yzzy' : ['fr', 'be'].includes(l) ? 'aqqazwwz' : '', i = [...swap].findIndex((x, i) => !(i % 2) && x === c), p = PLAIN[i >= 0 ? swap[i + 1] : ch] || PLAIN[c];
+    if (!p) return false; if (p[1]) press(42, 1); press(p[0], 1); press(p[0], 0); if (p[1]) press(42, 0); return true;
   };
 }
 const typeText = s => dusk.type(s);

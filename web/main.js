@@ -4,7 +4,7 @@ const guest = {
   r() {
     guestReady = true; const tz = Intl.DateTimeFormat().resolvedOptions().timeZone; if (tz) ctl('T', tz);
     fs.call('exec', '/', 'mkdir -p ' + TRASH + '; for p in java wine; do command -v $p; done').then(r => { has = {}; for (const l of dec.decode(r.data).split('\n')) if (l) has[l.split('/').pop()] = true; loadApps(); }).catch(() => {});
-    deskIcons(); document.body.dataset.ready = '1'; post({ t: 'settled' });
+    deskIcons(); lostDrafts(); document.body.dataset.ready = '1'; post({ t: 'settled' }); if (REMOTE) remote.offline().catch(() => {});
     if (asked) { const w = asked; asked = 0; fs.call('space', '/').then(r => { const n = Math.ceil(+r.text.split(' ')[1] / GIB); if (n !== w) toast(`The disk has ${n} GB, not ${w}: ${n > w ? 'what is on it needs more room than that' : 'it could not be made larger'}.`, true); }).catch(() => {}); }
   },
   x(b) { closeShell(b[0], true); },
@@ -12,7 +12,6 @@ const guest = {
   d(b) { const d = downloads.get(b[0]); if (d) { d.parts.push(b.slice(1)); d.n += b.length - 1; } },
   z(b) { const d = downloads.get(b[0]); if (d) { downloads.delete(b[0]); save(d.name, d.parts); toast(`Saved ${d.name} (${mb(d.n)})`); } },
   e(b) { downloads.delete(b[0]); toast(dec.decode(b.subarray(1)), true); },
-  u(b) { const f = uploads.get(b[0]); if (f) f(dec.decode(b.subarray(1))); },
   o(b) {
     const u = dec.decode(b); if (/^\d+$/.test(u)) openPreview(u + '/'); else if (/^https?:/i.test(u)) openWeb(u); else if (/^mailto:/i.test(u)) toast(['A program wants to open ', el('a', { href: u, target: '_blank', rel: 'noopener' }, u)]);
     else if (u[0] === '/') fs.stat(u).then(([e]) => { if (e) { e.name = baseOf(u); openPath(u, e); } });
@@ -65,17 +64,17 @@ function loadFile(accept, then = () => { cover(); start(); }, go = then) {
     const undo = () => { $('#cover').hidden = !back; if (back) $('#cover').replaceChildren(...back); }, no = m => { undo(); toast(m, true); };
     try {
       cover('Reading the file', file.name, []); const much = el('p', { class: 'note' }, ' ');
-      let s = await readState(file); const image = s ? s.disk : file;
+      let s = await readState(file), old = null; const image = s ? s.disk : file;
       if (s && s.head.machine !== MACHINE) {
         if (!await choose('Saved with another version', `${file.name} comes from Vesper ${s.head.version}${s.head.version === VERSION ? ', built differently' : ''}. Programs can only go on in the version they were started in, so only the disk in the file can be used here.`, [['Cancel', false], ['Load its disk', true, true]])) return undo();
-        s = null;
+        old = s.head; s = null;
       } else if (running && !await choose(s ? 'Load this machine?' : 'Load this disk?', `It takes the place of the machine that runs now, with its files${s ? `. It was saved on ${new Date(s.head.when).toLocaleString()}` : ''}.`, [['Cancel', false], ['Load', true, true]])) return undo();
       cover('Reading the file', file.name, []); $('#cover .card').append(much);
       const d = await unpackDisk(image), need = d.count * BLOCK, had = await store.count().catch(() => 0) * BLOCK;       // the whole disk is good, before anything is deleted
       if ((await browserRoom()).left + had < need) { await askRoom(); const q = await browserRoom(); if (q.left + had < need) return no(`${file.name} holds ${mb(need)}, but this browser lets the page store only ${mb(q.left + had)} more.`); }
-      if (running) stop(true); if (!await lockDisk()) return no('Vesper is open in another tab, which uses the disk.');
+      stop(true); if (!await lockDisk()) return no('Vesper is open in another tab, which uses the disk.');
       let n = 0; await forgetSleep(); await store.clear(); await unpackDisk(image, async l => { await store.put(l); n += l.length; much.textContent = `${mb(n * BLOCK)} of ${mb(need)}`; });
-      cfg.keep = true; cfg.disk = 0; saveCfg(); if (s) { given = { ...s, name: file.name }; go(); } else { toast(`${file.name} is loaded.`); then(); }
+      cfg.keep = true; cfg.disk = 0; saveCfg(); if (s) { given = { ...s, name: file.name }; go(); } else { if (old) rescue(old); toast(`${file.name} is loaded.`); then(); }
     } catch (e) { if (!worker && !back) { cover(); start(); } no(`${file.name} could not be loaded: ${e.message || e}`); }
   } });
   i.click();
@@ -84,15 +83,15 @@ const loadDisk = (then, go) => loadFile('.vdisk,.vstate', then, go), loadState =
 let given = null;                      // a saved machine for the next start
 const eraseDisk = () => cover('Erase the disk?', 'Everything you changed or installed is deleted from this browser. The system itself stays.', [['Cancel', () => cover()], ['Erase and restart', async () => { cover(); stop(true); try { await forgetSleep(); await store.clear(); } catch {} start(); }, true]]);
 const hardReset = () => { stop(); start(); };
-const restart = () => guestReady && running ? ctl('B') : hardReset();
+const restart = () => guestReady && running ? turnOff('B') : hardReset();
 const wipeAll = () => cover('Wipe all storage?', `Everything that Vesper stored in this browser is deleted for good: your files, installed programs and settings${location.protocol === 'file:' ? ', also those of copies made with “Save as HTML” and opened here' : ''}${REMOTE ? '. The system will be loaded again' : ''}.`, [['Cancel', () => cover()], ['Wipe everything', async () => {
   let done = false;
-  cover('Wiping…', 'This takes a moment.', []); stop(); store.close(); await wait(100);
+  cover('Wiping…', 'This takes a moment.', []); for (const e of editors) e.aside = true; stop(); store.close(); if (REMOTE) await remote.wipe(); await wait(100);
   try {
     const names = indexedDB.databases ? (await indexedDB.databases()).map(d => d.name).filter(n => /^vesper(-|$)/.test(n)) : [diskName, diskName + '-state', 'vesper-system'];
     await Promise.all(names.map(n => new Promise((ok, no) => { const r = indexedDB.deleteDatabase(n); r.onsuccess = ok; r.onerror = () => no(r.error); r.onblocked = () => setTimeout(() => done || cover('Close the other tab', 'Vesper is open in another tab. Its storage is wiped as soon as that tab is closed.', []), 1500); })));
     done = true;
-    try { localStorage.removeItem('vesper'); } catch {}
+    try { for (const k of Object.keys(localStorage)) if (/^vesper(-|$)/.test(k)) localStorage.removeItem(k); } catch {}      // the settings, the wallpaper, bookmarks, where films were left
     location.reload();
   } catch (e) { cover('Not everything could be wiped', String(e && e.message || e), [['Start again', () => location.reload(), true]]); }
 }, true]]);
@@ -113,30 +112,36 @@ async function growDisk(free, all) {   // in MiB.  There should always be some G
 }
 
 // ------------------------------------------------------------- the machine
-let keeping = false, release = null, asked = 0;
+let keeping = false, release = null, asked = 0, yielded = 0;
 const onworker = {
-  out(d) { const t = terms.get(d.port); if (t) { t.term.write(d.b); if (Win.active !== t.win) t.win.task.classList.add('news'); } },
-  rom(d) { if (reading.has(d.i)) return; const w = worker; if (!guestReady && !firstPieces.has(d.i)) late.push(d.i); pushing.delete(d.i); piece(d.i).then(v => sendPiece(w, d.i, v), broken); },
+  out(d) { termOut(d.port, d.b); },
+  rom(d) { const w = worker; if (!guestReady && !firstPieces.has(d.i)) late.push(d.i); pushing.delete(d.i); piece(d.i).then(v => sendPiece(w, d.i, v), broken); },
   compiled() {}, log(d) { console.log('machine:', d.s); }, netlog(d) { console.info('net:', d.s); },
   fb(d) { fbSize = [d.w, d.h]; },
-  snd(d) { if (d.on) { sndRate = d.rate; sndCh = d.ch; sndAt = 0; } }, pcm(d) { pcm(d.b); },
+  snd(d) { soundPlays(d.n); }, volume(d) { cfg.volume = d.v; cfg.mute = !d.on; saveCfg(); setVolume(true); },
   ctl(d) { if (d.ch === 1) return duskMessage(d.b); if (d.ch === 2) return fs.message(d.b); const f = guest[String.fromCharCode(d.b[0])]; if (f) f(d.b.subarray(1)); },
   gpu(d) { gpuName = d.name; gpuWhy = d.why || ''; },
-  relay(d) { relayUp = d.on; if (d.on) blockedHosts.clear(); relayShown(); }, blocked(d) { blocked(d.host, d.port); },
+  relay(d) { relayChanged(d); }, blocked(d) { blocked(d.host, d.port, d.why); },
   gpureset() { toast('This computer reset its graphics card. If a program shows wrong pictures now, start it again.'); },
   picnew(d) { const old = dusk.pics.get(d.id); if (!old) return; const c = newPic(d.id); c.className = old.className; c.style.cssText = old.style.cssText; old.replaceWith(c); },
   picgone(d) { const c = dusk.pics.get(d.id); if (c) { c.remove(); dusk.pics.delete(d.id); } },
-  more() { const f = more; more = null; f && f(); },
   stats(d) { meter(d); },
   state(d) { const f = stated; stated = null; if (f) f(d); else post({ t: 'goon' }); },
   async loaded(d) { await forgetSleep(); restorePage(waking.page); const old = waking; waking = null; guest.r(); post({ t: 'goon' }); $('#cover').hidden || cover(); if (d.nogpu) toast('Programs that use 3D graphics may not go on: this browser offers none.', true); if (old.file) toast(`${old.file} goes on, saved ${new Date(old.when).toLocaleString()}.`); },
-  async unloadable(d) { waking = null; await forgetSleep(); stop(); cover('The programs could not go on', `The saved state cannot be used: ${d.why}. Your files are there.`, [['Start', () => { cover(); start(); }, true]]); },
+  async unloadable(d) { if (waking) rescue(waking); waking = null; await forgetSleep(); stop(); cover('The programs could not go on', `The saved state cannot be used: ${d.why}. Your files are there.`, [['Start', () => { cover(); start(); }, true]]); },
   frozen(d) { const f = frozen; frozen = null; if (f) f(d.blocks); },
-  storing(d) { if (d.ok) toast('Everything is stored again.'); else if (d.first) notStored(d); },
+  // The files of the person come before the system, which can be loaded again
+  async storing(d) {
+    if (d.ok) { toast(yielded ? 'Parts of the system were deleted from this browser to make room for your files. They are loaded again when a program needs them.' : 'Everything is stored again.'); yielded = 0; return; }
+    if (!d.first && !yielded) return; const w = worker, again = async ms => { await wait(ms); if (w === worker) post({ t: 'save' }); };
+    if (REMOTE && (d.name === 'QuotaExceededError' || yielded)) { if (yielded % 4) { yielded++; return again(1500); } if (await remote.giveWay()) { yielded++; return again(300); } }      // the browser takes some seconds to free what was deleted
+    yielded = 0; notStored(d);
+  },
   gone() { cover('The browser has deleted the disk', 'Its data for this site was cleared, in the settings of the browser or because the computer ran out of space. What is in this tab now can still be saved, as far as it is there.', [['Start afresh', () => { cover(); stop(); start(); }, true]]); },
   halt(d) { running = false; if (d.why === 1) { stop(); start(); } else powerOff(); },
   panic(d) { cover('The kernel panicked', 'The machine has stopped. Starting again usually helps; if it does not, erase the disk.', [['Start again', () => { cover(); stop(); start(); }, true], ['Look at the console', () => { cover(); newShell(); }], ['Erase the disk…', () => eraseDisk()]], d.s); },
   crash(d) { cover('The machine crashed', 'Something in the emulated hardware went wrong. This is a bug in Vesper, not in your program.', [['Start again', () => { cover(); stop(); start(); }, true]], d.s); },
+  folder(d) { shareSays(d); },
   got(d) { const p = pendingGets.get(d.id); pendingGets.delete(d.id); if (p) d.err ? p[1](new Error(d.err)) : p[0](d.r); },
 };
 async function notStored(d) {
@@ -148,14 +153,14 @@ async function notStored(d) {
 }
 const broken = e => { stop(); cover('This page is not complete', `A part of the system is missing: ${e.message || e}. ${REMOTE ? '' : 'The file was probably not downloaded to its end.'}`, [['Try again', () => location.reload(), true]]); };
 function stop(keepLock) {
+  turn++;
   if (worker) worker.terminate();
   worker = synced = frozen = null; running = guestReady = false; delete document.body.dataset.ready;
   if (release && keepLock !== true) { release(); release = null; }
   fs.reset(); dusk.reset(); if (screenWin) { screenWin.used = false; screenWin.destroy(); }
   if (deskView) { deskView.close(); deskView = null; $('#icons').replaceChildren(); }
   for (const w of [...Win.all]) if (w.root.classList.contains('filewin')) w.destroy();
-  for (const t of [...terms.values()]) { t.win.destroy(); t.term.dispose(); }
-  terms.clear(); for (const f of starting.values()) f();
+  closeTerms(); for (const f of starting.values()) f();
 }
 // two machines must not write the same disk
 const lockDisk = () => new Promise(ok => {
@@ -174,84 +179,53 @@ async function startCard(title, text, go) {
 }
 const powerOff = () => { const kept = keeping; stop(); startCard('Vesper is off', kept ? 'Your files are safe in this browser.' : 'Nothing was kept, the next start is a fresh one.', () => { cover(); start(); }); };
 // Start downloading on the first visit too. Only the progress indicator depends on how much is cached.
-async function haveSystem() {
-  if (remote.filling) return;
-  await remote.look();
-  if (remote.got === remote.size) return;
-  const ring = el('button', { class: 'pb', id: 't-load', onclick: () => toast(ring.title) }), show = () => { const p = Math.floor(remote.got / remote.size * 100); ring.style.setProperty('--at', p + '%'); ring.title = `${mb(remote.got)} of ${mb(remote.size)} of the system are in this browser. Vesper can be used while the rest is loading.`; ring.setAttribute('aria-label', `Loading, ${p}%`); };
-  let last = 0; remote.tell = () => { if (remote.done) { ring.remove(); toast(remote.unkept ? 'The system is loaded. This browser may need to download some files again next time.' : 'The whole system is in this browser now. The next start needs no download.'); } else if (performance.now() - last > 200) { last = performance.now(); show(); } };
+const haveSystem = () => remote.looked ||= lookForSystem();
+async function lookForSystem() {
+  await remote.look(); if (remote.ready) return;
+  const goal = () => Math.max(1, remote.goal), ring = el('button', { class: 'pb', id: 't-load', onclick: () => toast(ring.title) }), show = () => { const n = Math.min(remote.got, goal()), p = Math.floor(n / goal() * 100); ring.style.setProperty('--at', p + '%'); ring.title = `${mb(n)} of ${mb(goal())} of the system are loaded. Vesper can be used while the rest is loading.`; ring.setAttribute('aria-label', `Loading, ${p}%`); };
+  let last = 0; remote.hooks.tell = () => {
+    if (!remote.done) { if (performance.now() - last > 200) { last = performance.now(); show(); } return; }
+    remote.hooks.tell = () => {}; ring.remove();
+    toast(remote.lazy ? 'This browser is set to save data, so only what a start needs was loaded. The rest comes when a program needs it.' : remote.stored === remote.size ? 'The whole system is in this browser now. The next start needs no download.' : remote.ready && remote.stored ? `This browser gives the page little room: ${mb(remote.stored)} of ${mb(remote.size)} of the system stay in it. The next start needs no download, and the rest is loaded when a program needs it.` : 'This browser does not let the page keep the system, so every visit loads what it needs again.');
+  };
   show(); tray.prepend(ring);
 }
 // The first pieces of the image go to the worker without being asked for.  What the machine wants before its turn is sent at once.
-let pushing = new Set(), reading = new Set(); const late = [];      // late: what a start wanted besides the first pieces (tests/desktop.js: distro/start.list is out of date then)
+let pushing = new Set(); const late = [];      // late: what a start wanted besides the first pieces (tests/desktop.js: distro/start.list is out of date then)
 const sendPiece = (w, i, v) => { if (w !== worker) return; if (typeof v === 'string') w.postMessage({ t: 'rom', i, v }); else w.postMessage({ t: 'rom', i, v }, [v.buffer]); };
 async function pushFirst(w) {
-  const pending = pushing = new Set(firstPieces), active = reading = new Set();
-  const tail = +META.tail, files = REMOTE && remote.files.root;
-  async function pushTail(i, f) {
-    // Fetch the inode table in one range per file, even when it straddles a file boundary.
-    const at = i % remote.PER * STEP, n = Math.ceil((f.size - at) / STEP);
-    for (let k = 0; k < n; k++) active.add(i + k);
-    const b = await remote.part(f, at, f.size);
-    for (let k = 0; k < n; k++) {
-      active.delete(i + k);
-      if (pending.delete(i + k)) sendPiece(w, i + k, b.slice(k * STEP, (k + 1) * STEP));
-    }
-  }
-  const jobs = [];
-  if (REMOTE) for (let i = tail; i < PIECES;) {
-    const file = Math.floor(i / remote.PER);
-    jobs.push(pushTail(i, files[file]));
-    i = (file + 1) * remote.PER;
-  }
-  const iter = pending.values();
-  async function push() {
-    for (const i of iter) {
-      if (w !== worker) return;
-      if (REMOTE && i >= tail) continue;
-      // The worker may still request a faster range for bytes waiting on a sequential stream.
-      if (REMOTE && files[Math.floor(i / remote.PER)].blob) active.add(i);
-      const v = REMOTE ? await remote.piece(i, true) : await piece(i);
-      active.delete(i);
-      if (pending.delete(i)) sendPiece(w, i, v);
-    }
-  }
-  // Keep a few independent disk reads in flight on a warm start.
-  const lanes = REMOTE && files[0].blob ? 4 : 1;
-  for (let i = 0; i < lanes; i++) jobs.push(push());
-  await Promise.all(jobs);
+  const pending = pushing = new Set(firstPieces), send = async (i, v) => { v = await v; if (pending.delete(i)) sendPiece(w, i, v); };
+  if (REMOTE) return void await Promise.all([...pending].map(i => send(i, remote.image(i, true))));
+  for (const i of pending) { if (w !== worker) return; await send(i, piece(i)); }
 }
+let turn = 0;                          // the start that counts: each one, and each stop(), makes those before it give up where they wait
 async function start() {
+  const me = ++turn, over = () => me !== turn;
   if (typeof WebAssembly !== 'object' || !WebAssembly.Suspending) {
     cover('This browser is missing a piece', 'Vesper runs every Linux process on its own WebAssembly stack, which needs JavaScript Promise Integration (JSPI). Chrome, Edge and other Chromium browsers have it from version 137 on; other browsers may have it, or a setting for it, by now.', [['Try again', () => location.reload(), true]]);
     return;
   }
-  const system = REMOTE && haveSystem().then(() => { remote.fill(); });
-  const blob = URL.createObjectURL(new Blob([(await arrived('p-worker')).textContent], { type: 'text/javascript' }));
-  worker = new Worker(blob); URL.revokeObjectURL(blob);
+  if (REMOTE) { await haveSystem(); remote.fill(); }
+  const code = (await arrived('p-worker')).textContent; if (over()) return; const blob = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+  worker = new Worker(blob); URL.revokeObjectURL(blob); pushFirst(worker).catch(broken);
   worker.onmessage = e => { const f = onworker[e.data.t]; if (f) f(e.data); };
   worker.onerror = e => { onworker.crash({ s: `${e.message} (${e.lineno}:${e.colno})` }); };
-  if (REMOTE) await system;
-  pushFirst(worker).catch(broken);
-  keeping = false; upgradedDisk = false; let st = given, fresh = false; given = null;
+  playing = 0; setVolume(); connectSound(); keeping = false; upgradedDisk = false; let st = given, fresh = false; given = null;
   let blocks = null;
-  // Compile in parallel with the disk lock, snapshot lookup and first-run writes.
-  const target = worker;
-  const sent = payload('kernel').then(kernel => target.postMessage({ t: 'compile', kernel }, [kernel.buffer]));
-  const initrd = payload('initrd'), shipped = async f => unpackDisk(new Blob([await payload('disk')]), f);
+  // the browser compiles the kernel while the disk is looked for and, the first time, written
+  const target = worker, sent = payload('kernel').then(kernel => target.postMessage({ t: 'compile', kernel }, [kernel.buffer])), initrd = payload('initrd'), shipped = async f => unpackDisk(new Blob([await payload('disk')]), f);
   if (cfg.keep) try {
-    if (!await lockDisk()) toast('Vesper is open in another tab, which owns the disk. Changes made here are not kept.', true);
-    else { fresh = !await store.count(); if (fresh) try { await shipped(l => store.put(l)); } catch (e) { await store.clear().catch(() => {}); throw e; } keeping = true; }
-  } catch (e) { keeping = false; toast('This browser does not let the page store anything, so changes are not kept. ' + (e.message || ''), true); }
+    const mine = await lockDisk(); if (over()) return; if (!mine) toast('Vesper is open in another tab, which owns the disk. Changes made here are not kept.', true);
+    else { fresh = !await store.count(); if (fresh) try { await shipped(l => { if (over()) throw new Error('over'); return store.put(l); }); } catch (e) { if (!over()) await store.clear().catch(() => {}); throw e; } if (over()) return; keeping = true; }
+  } catch (e) { if (over()) return; keeping = false; toast('This browser does not let the page store anything, so changes are not kept. ' + (e.message || ''), true); }
   const other = cfg.keep && !keeping && await store.count().then(n => n > 0 && n < 8192, () => false);      // small enough for a copy in memory
   if (!keeping && !other) { blocks = []; await shipped(l => { blocks.push(...l); }); }
   if (!st && keeping && !fresh) st = await asleep(); if (!st && (fresh || blocks) && META.state) st = await readState(new Blob(await payloadParts('state'))).catch(() => null);
-  waking = st && { page: st.head.page, when: st.head.when, file: st.name }; let t0 = null;
+  if (over()) return; waking = st && { page: st.head.page, when: st.head.when, file: st.name }; let t0 = null;
   if (st) cover('Waking up…', 'Your programs go on in a moment.', []); else { t0 = makeTerm(0, 'Terminal'); t0.term.write('\x1b[38;5;242m'); }    // the kernel's log, until the first prompt
+  await sent; const theInitrd = await initrd; if (over()) return;
   const size = st ? 0 : cfg.disk; cfg.disk = 0; saveCfg(); asked = size;        // asked for once: if that start fails, the disk is as before
-  await sent;
-  if (target !== worker) return;
-  const m = { t: 'boot', hold: !!size, state: st && { json: st.head.dev, gz: st.head.gz, mem: st.mem, aux: st.aux }, root: +META.n, initrd: await initrd, blocks, store: keeping || other ? diskName : null, diskSize: MAXDISK * GIB, keep: keeping, memory: automatic() ? MOSTMB : memoryMB(), start: automatic() ? STARTMB : 0, gpu: cfg.gpu, relay: cfg.relay, wisp: cfg.wisp, corsProxy: cfg.corsProxy,
+  const m = { t: 'boot', hold: !!size, state: st && { json: st.head.dev, gz: st.head.gz, mem: st.mem, aux: st.aux }, root: +META.n, initrd: theInitrd, blocks, store: keeping || other ? diskName : null, diskSize: MAXDISK * GIB, keep: keeping, memory: automatic() ? AUTOMB : memoryMB(), start: automatic() ? STARTMB : 0, gpu: cfg.gpu, relay: cfg.relay, wisp: cfg.wisp, corsProxy: cfg.corsProxy,
     cmdline: `fb=${cfg.fb} ${size ? `vesper.disk=${size * 1024} ` : ''}${/*@cmdline*/''} ${keeping ? '' : 'vesper.volatile '}${cfg.cmdline}`, sizes: t0 ? [[t0.term.cols, t0.term.rows]] : [] };
   running = true;
   const transfers = [];
@@ -261,5 +235,6 @@ async function start() {
 }
 document.addEventListener('visibilitychange', () => { if (document.hidden) { if (guestReady) ctl('S'); post({ t: 'save' }); } });
 addEventListener('beforeunload', e => { post({ t: 'save' }); if (feeding) e.preventDefault(); });
-window.vesper = { unpack, cfg, terms, post, ctl, fs, dusk, Win, newShell, openFiles, openEditor, openViewer, openPreview, openWeb, openSettings, openScreen, openSoftware, openMonitor, launch, late, saveState, loadState, sleep, get ready() { return guestReady; } };
+BUILTIN.player = files => openPlayer(files);
+window.vesper = { unpack, cfg, terms, post, ctl, fs, dusk, Win, newShell, openFiles, openEditor, openViewer, openPlayer, openPreview, openWeb, setScheme: paintTerms, openSettings, openScreen, openSoftware, openMonitor, launch, late, saveState, loadState, sleep, shares, connectShare, disconnectShare, hostFile, get ready() { return guestReady; } };
 start();

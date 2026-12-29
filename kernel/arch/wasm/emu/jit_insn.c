@@ -15,22 +15,123 @@ static void rset(u32 r)
 	J.written |= 1u << r;
 	lset(L_R0 + r);
 }
+static void yget(u32 r)
+{
+	J.yused |= 1u << r;
+	lget(L_Y0 + r);
+}
+static void yset(u32 r)
+{
+	J.yused |= 1u << r;
+	J.ywritten |= 1u << r;
+	J.yzero &= ~(1u << r);
+	lset(L_Y0 + r);
+}
 static void xget(u32 r)
 {
+	if (r > 15)			/* AVX borrows what is here for SSE */
+		r = J.vget[r - 16];
+	if (r >= L_X0) {
+		if (r - L_X0 < 16)
+			xget(r - L_X0);
+		else if (r - L_Y0 < 16)
+			yget(r - L_Y0);
+		else
+			lget(r);
+		return;
+	}
 	J.xused |= 1u << r;
 	lget(L_X0 + r);
 }
 static void xset(u32 r)
 {
+	if (r > 15) {
+		u32 l = J.vset[r - 16];
+
+		J.vget[r - 16] = l;	/* from now on it is that one */
+		if (l - L_X0 < 16)
+			xset(l - L_X0);
+		else if (l - L_Y0 < 16)
+			yset(l - L_Y0);
+		else
+			lset(l);
+		return;
+	}
 	J.xused |= 1u << r;
 	J.xwritten |= 1u << r;
 	lset(L_X0 + r);
+	r = ~(1u << r);
+	J.zs &= r;
+	J.zd &= r;
+	J.zps &= r;
+	J.zpd &= r;
+}
+
+/* put the carry in its place if inc or dec have left that for later; the epilogue does it last, so the first pass knows that H_COND is used */
+static void settle(void)
+{
+	if (!J.lazy)
+		return;
+	lget(L_CCOP); c32(LAZY_CF); O(I32_AND);
+	j_hint(0); IF();
+	lget(L_OOP); lget(L_OD); lget(L_OS); c32(2); call(H_COND); O(I64_EXT_U); lset(L_CCS);
+	lget(L_CCOP); c32(LAZY_CF - 1); O(I32_AND); lset(L_CCOP);
+	END();
+}
+
+/* [address in x86] <-> a vector */
+static void vec_store(u32 at, u32 l)
+{
+	if (x86_simd) {
+		c32(0); lget(l); O(0xfd); ULEB(11); O(4); ULEB(X86 + at);
+	} else {
+		c32(0); half(0x20, l, 0); O(I64_STORE); O(3); ULEB(X86 + at);
+		c32(0); half(0x20, l, 1); O(I64_STORE); O(3); ULEB(X86 + at + 8);
+	}
+}
+static void vec_load(u32 at)
+{
+	if (x86_simd) {
+		c32(0); O(0xfd); ULEB(0); O(4); ULEB(X86 + at);
+	} else {
+		ldx64(at); ldx64(at + 8);
+	}
+}
+/* As long as L_YF is 0, all upper halves are zero, the locals and those in memory. */
+static void yspill(void)
+{
+	u32 k;
+
+	if (!J.yused)
+		return;
+	lget(L_YF);
+	IF();
+	for (k = 0; k < 16; k++)
+		if (J.ywritten >> k & 1)
+			vec_store(offsetof(struct x86_cpu, fpu.ymmh[k]), L_Y0 + k);
+	c32(0); c32(1); O(I32_STORE); O(2); ULEB(X86 + offsetof(struct x86_cpu, fpu.upper));
+	END();
+}
+static void yreload(void)
+{
+	u32 k;
+
+	if (!J.yused)
+		return;
+	ldx32(offsetof(struct x86_cpu, fpu.upper)); ltee(L_YF);
+	IF();
+	for (k = 0; k < 16; k++)
+		if (J.yused >> k & 1) {
+			vec_load(offsetof(struct x86_cpu, fpu.ymmh[k])); lset(L_Y0 + k);
+		}
+	END();
 }
 
 void j_spill(void)
 {
 	u32 k;
 
+	settle();
 	for (k = 0; k < 16; k++)
 		if (J.written >> k & 1) {
 			c32(0); lget(L_R0 + k); O(I64_STORE); O(3); ULEB(X86 + offsetof(struct x86_cpu, r[k]));
@@ -46,6 +147,7 @@ void j_spill(void)
 				c32(0); half(0x20, L_X0 + k, 1); O(I64_STORE); O(3); ULEB(at + 8);
 			}
 		}
+	yspill();
 	c32(0); lget(L_CCD); O(I64_STORE); O(3); ULEB(X86 + offsetof(struct x86_cpu, cc_dst));
 	c32(0); lget(L_CCS); O(I64_STORE); O(3); ULEB(X86 + offsetof(struct x86_cpu, cc_src));
 	c32(0); lget(L_CCOP); O(I32_STORE); O(2); ULEB(X86 + offsetof(struct x86_cpu, cc_op));
@@ -71,6 +173,7 @@ void j_reload(void)
 			}
 			lset(L_X0 + k);
 		}
+	yreload();
 	ldx64(offsetof(struct x86_cpu, cc_dst)); lset(L_CCD);
 	ldx64(offsetof(struct x86_cpu, cc_src)); lset(L_CCS);
 	ldx32(offsetof(struct x86_cpu, cc_op)); lset(L_CCOP);
@@ -157,9 +260,12 @@ static void cur_rip(void)
 {
 	lget(L_PC0); c64(J.off); O(I64_ADD); lset(L_RIP);
 }
+static void fleave(void);
+static u64 fstate(void);
 /* leave for good at this instruction; a helper has set exc */
 static void leave_here(void)
 {
+	fleave();
 	c32(J.off); lset(L_FO);
 	j_br_fault();
 }
@@ -176,11 +282,22 @@ static void step_if(void)		/* pops a condition */
 	END();
 }
 /* a helper that may fault; exc is on top of what it returns */
+static void leave_if(void)		/* pops exc; L_FO is set */
+{
+	if (!fstate()) {
+		j_br_if_fault();
+		return;
+	}
+	j_hint(0); IF();
+	fleave();
+	j_br_fault();
+	END();
+}
 static void call_exc(u32 h)
 {
 	c32(J.off); lset(L_FO);
 	call(h);
-	j_br_if_fault();
+	leave_if();
 }
 
 static void ea_noseg(void)
@@ -332,7 +449,7 @@ static void mptr(u32 lsz)
 	ELSE();
 	c32(J.off); lset(L_FO);
 	lget(L_VA); c32(1 << lsz); call(H_WPTR); ltee(L_HA); O(I32_EQZ);
-	j_br_if_fault();
+	leave_if();
 	lget(L_HA);
 	END();
 	lset(L_HA);
@@ -508,6 +625,7 @@ void j_cond(u32 cc)
 		/* fall through */
 	case CC_INC: case CC_DEC: case CC_SHL: case CC_SAR:
 		if (k == 1 && (J.kind == CC_INC || J.kind == CC_DEC)) {
+			settle();
 			lget(L_CCS); O(I32_WRAP); c32(1); O(I32_AND);
 			goto out;
 		}
@@ -561,6 +679,7 @@ void j_cond(u32 cc)
 		break;
 	}
 	}
+	settle();
 	lget(L_CCOP); lget(L_CCD); lget(L_CCS); c32(cc); call(H_COND);
 	return;
 out:
@@ -570,6 +689,28 @@ out:
 
 /* pushes the carry flag as i32 */
 static void carry(void) { j_cond(2); }
+
+/* For inc and dec: L_CCOP becomes op, the carry stays what it was. */
+static void keep_carry(u32 op)
+{
+	switch (J.kind) {
+	case CC_ADD: case CC_SUB: case CC_LOGIC: case CC_FLAGS: case K_FCMP32: case K_FCMP64:	/* that is quick */
+		carry(); O(I64_EXT_U); lset(L_CCS);
+		c32(op); lset(L_CCOP);
+		return;
+	case CC_INC: case CC_DEC:
+		break;
+	default:
+		lget(L_CCOP); c32(LAZY_CF - 1); O(I32_AND); c32(CC(CC_INC, 0)); O(I32_SUB); c32(CC(2, 0)); O(I32_GE_U);
+		IF();
+		lget(L_CCOP); lset(L_OOP); lget(L_CCD); lset(L_OD); lget(L_CCS); lset(L_OS);
+		c32(LAZY_CF); lset(L_CCOP);
+		END();
+		J.lazy = true;
+	}
+	lget(L_CCOP); c32(LAZY_CF); O(I32_AND); c32(op); O(I32_OR); lset(L_CCOP);
+}
+_Static_assert(CC_DEC == CC_INC + 1, "keep_carry()");
 
 /* ------------------------------------------------- integer operations */
 
@@ -616,6 +757,8 @@ static void alu(u32 n, u32 z)
 /* rare instructions: the interpreter does them on the spot */
 static void fallback(void)
 {
+	J.zs = J.zd = J.zps = J.zpd = 0;
+	j_x87_flush();
 	cur_rip();
 	c32(0); lget(L_RIP); O(I64_STORE); O(3); ULEB(X86 + offsetof(struct x86_cpu, rip));
 	j_spill();
@@ -625,6 +768,7 @@ static void fallback(void)
 	END();
 	j_reload();
 	J.kind = K_UNKNOWN;
+	J.yzero = 0;
 }
 
 static void set_cc_when(u32 cond_local)	/* begins "if (cond)" around flag updates */
@@ -688,6 +832,7 @@ static void shift_op(u32 n, u32 z)
 
 			if (cl)
 				set_cc_when(L_TI);
+			settle();
 			lget(L_CCOP); lget(L_CCD); lget(L_CCS); call(H_FLAGS); c32(~(FL_CF | FL_OF)); O(I32_AND);
 			if (n) {		/* ror: CF is the top bit, OF whether it differs from the next */
 				lget(LT(z)); cT(top, z); OP(SHR_U, z); if (z == 3) O(I32_WRAP);
@@ -1534,6 +1679,62 @@ static bool vshuf_e(u32 esz, const u8 *el)	/* elements of esz bytes */
 	return vshuf(l, 16);
 }
 
+static void f32s(float v) { c32((s32)(union { float f; u32 i; }){ v }.i); }	/* its bits */
+static void f64c(double d)
+{
+	u8 b[8];
+	u32 k;
+
+	__builtin_memcpy(b, &d, 8);
+	O(0x44);
+	for (k = 0; k < 8; k++)
+		O(b[k]);
+}
+/*
+ * Flush to zero.  A region translated for it (J.fz) has the limits in L_ZO and
+ * L_ZR (L_YO and L_YR for floats): the smallest normal number, or 0 while the
+ * mode is not set, and results are compared with them, as are operands that
+ * are not such results.
+ */
+void j_fz_limits(void)			/* L_TI: mxcsr */
+{
+	f64c(0x1p-1022); ltee(L_ZR); f64c(0); lget(L_TI); c32(0x40); O(I32_AND); O(SELECT); lset(L_ZO);
+	f32s(0x1p-126f); O(F32_REINT_I32); ltee(L_YR); f32s(0); O(F32_REINT_I32); lget(L_TI); c32(0x40); O(I32_AND); O(SELECT); lset(L_YO);
+}
+static void fz(bool d, u32 l, bool result)	/* a scalar in a local */
+{
+	if (!J.fz)
+		return;
+	lget(l); O(d ? F64_ABS : F32_ABS); lget((d ? L_ZO : L_YO) + result); O(d ? F64_LT : F32_LT);
+	j_hint(0); IF();
+	lget(l);
+	if (d)
+		f64c(0);
+	else
+		f32s(0), O(F32_REINT_I32);
+	O(d ? F64_MUL : F32_MUL); lset(l);
+	END();
+}
+static void vfz(bool d, u32 v, bool result)	/* a vector */
+{
+	if (!J.fz)
+		return;
+	lget(v);
+	lget(v); SIMD(d ? 236 : 224); lget((d ? L_ZO : L_YO) + result); SIMD(d ? 20 : 19); SIMD(d ? 73 : 67);
+	c32(1); SIMD(d ? 205 : 173);		/* all but the sign */
+	SIMD(79); lset(v);
+}
+#define ZKNOWN(d, packed) (*((packed) ? (d) ? &J.zpd : &J.zps : (d) ? &J.zd : &J.zs))
+static bool fz_known(bool d, bool packed, u32 r) { return r < 16 && ZKNOWN(d, packed) >> r & 1; }	/* 16 and up: see jit_avx.h */
+static void fz_done(bool d, bool packed, u32 r)	/* r has a result */
+{
+	if (!J.fz || r > 15)
+		return;
+	ZKNOWN(d, packed) |= 1u << r;
+	if (packed)
+		ZKNOWN(d, false) |= 1u << r;
+}
+
 /* The operands of the last comis are about to be overwritten. */
 static void clobber_fcmp(void)
 {
@@ -1549,6 +1750,8 @@ static bool scalar_arith(u32 op, bool d)
 	J.uses_fp = true;
 	clobber_fcmp();
 	rmf(d); lset(y);
+	if (!J.i->mod3 || !fz_known(d, false, J.i->rm))
+		fz(d, y, false);
 	if (op != 0x51) {
 		xget(reg);
 		if (d)
@@ -1556,6 +1759,8 @@ static bool scalar_arith(u32 op, bool d)
 		else
 			F32_GET(0);
 		lset(x);
+		if (!fz_known(d, false, reg))
+			fz(d, x, false);
 	}
 	switch (op) {
 	case 0x51: lget(y); O(d ? F64_SQRT : F32_SQRT); break;
@@ -1583,6 +1788,8 @@ static bool scalar_arith(u32 op, bool d)
 		call(d ? H_NAN64 : H_NAN32);
 		O(d ? F64_REINT_I64 : F32_REINT_I32); lset(r);
 		END();
+		if (op != 0x51)
+			fz(d, r, true);
 		xget(reg); lget(r);
 	} else {
 		lset(r); xget(reg); lget(r);
@@ -1592,12 +1799,41 @@ static bool scalar_arith(u32 op, bool d)
 	else
 		F32_SET(0);
 	xset(reg);
+	fz_done(d, false, reg);
 	return true;
 }
 
+/* the source operand -> L_V, the destination -> L_W, without denormal numbers if the mode says so */
+static void fz_operands(bool d)
+{
+	xrm(16); lset(L_V);
+	if (!J.i->mod3 || !fz_known(d, true, J.i->rm))
+		vfz(d, L_V, false);
+	xget(J.i->reg); lset(L_W);
+	if (!fz_known(d, true, J.i->reg))
+		vfz(d, L_W, false);
+}
 static bool packed_arith(u32 op, bool d)
 {
 	J.uses_fp = true;
+	if (J.fz) {
+		static const u8 f[] = { [0x51 - 0x51] = 227, [0x58 - 0x51] = 228, [0x59 - 0x51] = 230, [0x5c - 0x51] = 229, [0x5e - 0x51] = 231, [0x5d - 0x51] = 234, [0x5f - 0x51] = 235 };
+
+		fz_operands(d);
+		if (op == 0x5d || op == 0x5f) {		/* pmin(s, d) */
+			lget(L_V); lget(L_W);
+		} else {
+			if (op != 0x51)
+				lget(L_W);
+			lget(L_V);
+		}
+		SIMD(f[op - 0x51] + (d ? 12 : 0)); lset(L_V);
+		if (op != 0x51 && op != 0x5d && op != 0x5f)
+			vfz(d, L_V, true);
+		lget(L_V); xset(J.i->reg);
+		fz_done(d, true, J.i->reg);
+		return true;
+	}
 	switch (op) {
 	case 0x51:
 		xrm(16); SIMD(d ? 239 : 227); xset(J.i->reg);
@@ -1647,6 +1883,78 @@ static void to_int(bool d, bool w)
 	O(SELECT);
 }
 
+#include "jit_x87.h"
+
+/* L_V holds floats: -> signed integers, 0x80... if out of range */
+static void vto_int(bool d)
+{
+	if (!d) {
+		lget(L_V); SIMD(248);			/* trunc_sat_f32x4_s */
+		c32(-0x7fffffff - 1); SIMD(17);
+		lget(L_V); f32s(0x1p31f); SIMD(17); SIMD(67);
+		SIMD(82);
+		return;
+	}
+	c32(-0x7fffffff - 1); SIMD(17);
+	lget(L_V); SIMD(252);				/* trunc_sat_f64x2_s_zero */
+	lget(L_V); f64c(0x1p31); SIMD(20); SIMD(73); SIMD(77);
+	vzero();
+	shuffle((const u8[]){ 0, 1, 2, 3, 8, 9, 10, 11, 16, 17, 18, 19, 20, 21, 22, 23 });
+	SIMD(82);
+}
+/* the even lanes of d and s next to each other, then the odd ones, and an operation on both */
+static bool vhoriz(u32 esz, u32 op)
+{
+	u8 l[16];
+	u32 h, k;
+
+	if (op >= 228)
+		fz_operands(esz == 8);
+	else
+		xrm(16), lset(L_V), xget(J.i->reg), lset(L_W);
+	for (h = 0; h < 2; h++) {
+		for (k = 0; k < 16; k++)
+			l[k] = k / esz * 2 * esz + h * esz + k % esz;
+		lget(L_W); lget(L_V); shuffle(l);
+	}
+	SIMD(op); lset(L_V);
+	if (op >= 228)
+		vfz(esz == 8, L_V, true);
+	lget(L_V); xset(J.i->reg);
+	return true;
+}
+/* subtract in the even lanes, add in the odd ones */
+static bool vaddsub(bool d)
+{
+	fz_operands(d);
+	lget(L_W); lget(L_V); SIMD(d ? 241 : 229);
+	lget(L_W); lget(L_V); SIMD(d ? 240 : 228);
+	shuffle(d ? (const u8[]){ 0, 1, 2, 3, 4, 5, 6, 7, 24, 25, 26, 27, 28, 29, 30, 31 } :
+		(const u8[]){ 0, 1, 2, 3, 20, 21, 22, 23, 8, 9, 10, 11, 28, 29, 30, 31 });
+	lset(L_V);
+	vfz(d, L_V, true);
+	lget(L_V); xset(J.i->reg);
+	return true;
+}
+/* the vector on the stack with zeros in the lanes (of esz bytes) whose bit in keep is clear */
+static void vkeep(u32 esz, u32 keep)
+{
+	u8 l[16];
+	u32 k;
+
+	for (k = 0; k < 16; k++)
+		l[k] = keep >> k / esz & 1 ? k : 16 + k;
+	if (!keep) {
+		lset(L_V);
+		vzero();
+		return;
+	}
+	if ((keep & (1 << 16 / esz) - 1) == (1 << 16 / esz) - 1)
+		return;
+	vzero();
+	shuffle(l);
+}
+
 static bool sse_0f(u32 op, u32 pp)
 {
 	const struct x86_insn *i = J.i;
@@ -1676,7 +1984,15 @@ static bool sse_0f(u32 op, u32 pp)
 		}
 		if ((op == 0x28 && pp > 1) || (op == 0x6f && (pp == 0 || pp == 3)))
 			return false;
-		xrm(16); xset(reg);
+		{
+			u32 r = i->rm, was = !i->mod3 ? 0 : J.zs >> r & 1 | (J.zd >> r & 1) << 1 | (J.zps >> r & 1) << 2 | (J.zpd >> r & 1) << 3;
+
+			xrm(16); xset(reg);
+			J.zs |= (was & 1) << reg;
+			J.zd |= (was >> 1 & 1) << reg;
+			J.zps |= (was >> 2 & 1) << reg;
+			J.zpd |= (was >> 3) << reg;
+		}
 		return true;
 	case 0xf0:
 		if (pp != 3 || i->mod3)
@@ -1792,18 +2108,9 @@ static bool sse_0f(u32 op, u32 pp)
 			F64_GET(0), lset(L_FX);
 		else
 			F32_GET(0), lset(L_GX);
-		if (J.live) {
-			u32 x = pp ? L_FX : L_GX, y = pp ? L_FY : L_GY;
-
-			c32(FL_CF);
-			c32(FL_ZF); c32(FL_ZF | FL_PF | FL_CF);
-			lget(x); lget(y); O(pp ? F64_EQ : F32_EQ); O(SELECT);
-			lget(x); lget(y); O(pp ? F64_LT : F32_LT); O(SELECT);
-			lset(L_T32);
-			c32(0); lget(L_T32); lget(x); lget(y); O(pp ? F64_GT : F32_GT); O(SELECT);
-			flags_word();
-			J.kind = pp ? K_FCMP64 : K_FCMP32;
-		}
+		fz(pp, pp ? L_FY : L_GY, false);
+		fz(pp, pp ? L_FX : L_GX, false);
+		fcmp_flags(pp);
 		return true;
 	case 0x50:
 		if (!i->mod3 || pp > 1)
@@ -1830,23 +2137,72 @@ static bool sse_0f(u32 op, u32 pp)
 	case 0x5a:
 		J.uses_fp = true;
 		switch (pp) {
-		case 0: xrm(8); SIMD(95); xset(reg); return true;	/* promote_low */
-		case 1: xrm(16); SIMD(94); xset(reg); return true;	/* demote_zero */
-		case 2: rmf(false); O(F64_PROMOTE); lset(L_FR); xget(reg); lget(L_FR); F64_SET(0); xset(reg); return true;
-		default: rmf(true); O(F32_DEMOTE); lset(L_GR); xget(reg); lget(L_GR); F32_SET(0); xset(reg); return true;
+		case 0: xrm(8); lset(L_V); vfz(false, L_V, false); lget(L_V); SIMD(95); xset(reg); return true;	/* promote_low */
+		case 1:						/* demote_zero */
+			xrm(16); lset(L_V); vfz(true, L_V, false); lget(L_V);
+			SIMD(94); lset(L_V); vfz(false, L_V, true); lget(L_V); xset(reg);
+			return true;
+		case 2:
+			rmf(false); lset(L_GR); fz(false, L_GR, false); lget(L_GR);
+			O(F64_PROMOTE); lset(L_FR); xget(reg); lget(L_FR); F64_SET(0); xset(reg);
+			fz_done(true, false, reg);
+			return true;
+		default:
+			rmf(true); lset(L_FR); fz(true, L_FR, false); lget(L_FR);
+			O(F32_DEMOTE); lset(L_GR); fz(false, L_GR, true); xget(reg); lget(L_GR); F32_SET(0); xset(reg);
+			fz_done(false, false, reg);
+			return true;
 		}
 	case 0x5b:
-		if (pp)
-			return false;
 		J.uses_fp = true;
-		xrm(16); SIMD(250); xset(reg);
+		xrm(16);
+		if (pp) {
+			if (pp == 1)
+				SIMD(106);		/* nearest */
+			lset(L_V);
+			vto_int(false);
+		} else {
+			SIMD(250);
+		}
+		xset(reg);
 		return true;
 	case 0xe6:
-		if (pp != 2)
-			return false;
 		J.uses_fp = true;
-		xrm(8); SIMD(254); xset(reg);			/* convert_low_i32x4_s */
+		if (pp == 2) {
+			xrm(8); SIMD(254);		/* convert_low_i32x4_s */
+		} else {
+			xrm(16);
+			if (pp == 3)
+				SIMD(148);
+			lset(L_V);
+			vto_int(true);
+		}
+		xset(reg);
 		return true;
+	case 0x52: case 0x53:		/* the estimates are as good as they can be; denormal numbers count as zero */
+		J.uses_fp = true;
+		if (pp == 2) {
+			rmf(false); lset(L_GR);
+			f32s(1); O(F32_REINT_I32);
+			lget(L_GR); f32s(0); O(F32_REINT_I32); O(F32_MUL); lget(L_GR);
+			lget(L_GR); O(F32_ABS); f32s(0x1p-126f); O(F32_REINT_I32); O(F32_LT); O(SELECT);
+			if (op == 0x52)
+				O(F32_SQRT);
+			O(F32_DIV); lset(L_GR);
+			xget(reg); lget(L_GR); F32_SET(0);
+		} else {
+			xrm(16); lset(L_V);
+			f32s(1); SIMD(17);
+			lget(L_V); lget(L_V); SIMD(224); f32s(0x1p-126f); SIMD(17); SIMD(67); c32(1); SIMD(173); SIMD(79);
+			if (op == 0x52)
+				SIMD(227);
+			SIMD(231);
+		}
+		xset(reg);
+		return true;
+	case 0x7c: J.uses_fp = true; return vhoriz(pp == 1 ? 8 : 4, pp == 1 ? 240 : 228);
+	case 0x7d: J.uses_fp = true; return vhoriz(pp == 1 ? 8 : 4, pp == 1 ? 241 : 229);
+	case 0xd0: J.uses_fp = true; return vaddsub(pp == 1);
 	case 0x6e:
 		if (!pp)
 			return false;
@@ -1943,6 +2299,8 @@ static bool sse_0f(u32 op, u32 pp)
 			{
 				u32 x = d ? L_FX : L_GX, y = d ? L_FY : L_GY;
 
+				fz(d, x, false);
+				fz(d, y, false);
 				xget(reg);
 				if ((p & 3) == 3) {
 					lget(x); lget(x); O(d ? F64_NE : F32_NE);
@@ -1962,12 +2320,12 @@ static bool sse_0f(u32 op, u32 pp)
 			}
 			return true;
 		}
-		xrm(16); lset(L_V);
+		fz_operands(d);
 		if ((p & 3) == 3) {
-			xget(reg); xget(reg); SIMD(d ? 72 : 66);
+			lget(L_W); lget(L_W); SIMD(d ? 72 : 66);
 			lget(L_V); lget(L_V); SIMD(d ? 72 : 66); SIMD(80);
 		} else {
-			xget(reg); lget(L_V); SIMD(d ? c64x[p & 3] : c32x[p & 3]);
+			lget(L_W); lget(L_V); SIMD(d ? c64x[p & 3] : c32x[p & 3]);
 		}
 		if (p & 4)
 			SIMD(77);
@@ -2073,6 +2431,13 @@ static bool sse_0f(u32 op, u32 pp)
 	case 0xed: return vbin(143, false);
 	case 0xee: return vbin(152, false);
 	case 0xf5: return vbin(186, false);
+	case 0xf6:			/* psadbw */
+		xrm(16); lset(L_V);
+		xget(reg); lget(L_V); SIMD(115); lget(L_V); xget(reg); SIMD(115); SIMD(80);	/* a - b or b - a, the other is 0 */
+		SIMD(125); SIMD(127); lset(L_V);				/* sums of 2, then of 4 */
+		lget(L_V); c32(32); SIMD(203); lget(L_V); SIMD(206); c32(32); SIMD(205);
+		xset(reg);
+		return true;
 	case 0xf8: return vbin(113, false);
 	case 0xf9: return vbin(145, false);
 	case 0xfa: return vbin(177, false);
@@ -2123,11 +2488,67 @@ static bool sse_0f(u32 op, u32 pp)
 
 static bool sse_0f38(u32 op, u32 pp)
 {
-	u32 reg = J.i->reg;
+	u32 reg = J.i->reg, k;
 
 	if (pp != 1)
 		return false;
 	switch (op) {
+	case 0x01: return vhoriz(2, 142);
+	case 0x02: return vhoriz(4, 174);
+	case 0x03: return vhoriz(2, 143);
+	case 0x05: return vhoriz(2, 145);
+	case 0x06: return vhoriz(4, 177);
+	case 0x07: return vhoriz(2, 146);
+	case 0x04:			/* pmaddubsw: the odd bytes, then the even ones */
+		xrm(16); lset(L_V);
+		for (k = 0; k < 2; k++) {
+			xget(reg);
+			if (k) {
+				c32(8); SIMD(139);
+			}
+			c32(8); SIMD(141);
+			lget(L_V);
+			if (k) {
+				c32(8); SIMD(139);
+			}
+			c32(8); SIMD(140);
+			SIMD(149);
+		}
+		SIMD(143);
+		xset(reg);
+		return true;
+	case 0x08: case 0x09: case 0x0a: {	/* psign: negate, keep or clear */
+		u32 z = op & 3, sh = 108 + 32 * z;
+
+		xrm(16); lset(L_V);
+		lget(L_V); c32((8 << z) - 1); SIMD(sh); lset(L_W);
+		xget(reg); lget(L_W); SIMD(81); lget(L_W); SIMD(113 + 32 * z);
+		lget(L_V); vzero(); SIMD(35 + 10 * z); SIMD(79);
+		xset(reg);
+		return true;
+	}
+	case 0x0b:			/* pmulhrsw: only -1 * -1 differs */
+		xrm(16); lset(L_V);
+		xget(reg); lget(L_V); SIMD(130);
+		xget(reg); lget(L_V); SIMD(78); xget(reg); lget(L_V); SIMD(45); SIMD(78); c32(-0x8000); SIMD(16); SIMD(45);
+		SIMD(81);
+		xset(reg);
+		return true;
+	case 0x28: {			/* pmuldq */
+		static const u8 l[16] = { 0, 1, 2, 3, 8, 9, 10, 11, 0, 1, 2, 3, 8, 9, 10, 11 };
+
+		xrm(16); lset(L_V);
+		xget(reg); xget(reg); shuffle(l);
+		lget(L_V); lget(L_V); shuffle(l);
+		SIMD(220);
+		xset(reg);
+		return true;
+	}
+	case 0x2a:
+		if (J.i->mod3)
+			return false;
+		xrm(16);
+		break;
 	case 0x00:
 		xrm(16); c32(0x8f); SIMD(15); SIMD(78); lset(L_V);
 		xget(reg); lget(L_V); SIMD(14); xset(reg);
@@ -2205,7 +2626,9 @@ static bool sse_0f3a(u32 op, u32 pp)
 		u32 rc = imm & 4 ? 0 : imm & 3;		/* the prologue has checked MXCSR */
 
 		J.uses_fp = true;
-		rmf(op == 0x0b); O(op == 0x0b ? r64[rc] : r32[rc]); quiet(op == 0x0b); lset(op == 0x0b ? L_FR : L_GR);
+		rmf(op == 0x0b); lset(op == 0x0b ? L_FR : L_GR);
+		fz(op == 0x0b, op == 0x0b ? L_FR : L_GR, false);
+		lget(op == 0x0b ? L_FR : L_GR); O(op == 0x0b ? r64[rc] : r32[rc]); quiet(op == 0x0b); lset(op == 0x0b ? L_FR : L_GR);
 		xget(reg);
 		if (op == 0x0b)
 			lget(L_FR), F64_SET(0);
@@ -2219,11 +2642,12 @@ static bool sse_0f3a(u32 op, u32 pp)
 		u32 rc = imm & 4 ? 0 : imm & 3;
 
 		J.uses_fp = true;
-		xrm(16); SIMD(op == 9 ? r64[rc] : r32[rc]); xset(reg);
+		xrm(16); lset(L_V); vfz(op == 9, L_V, false);
+		lget(L_V); SIMD(op == 9 ? r64[rc] : r32[rc]); xset(reg);
 		return true;
 	}
-	case 0x14: case 0x15: case 0x16: {
-		u32 z = op == 0x14 ? 0 : op == 0x15 ? 1 : i->rex & 8 ? 3 : 2;
+	case 0x14: case 0x15: case 0x16: case 0x17: {
+		u32 z = op == 0x14 ? 0 : op == 0x15 ? 1 : i->rex & 8 && op == 0x16 ? 3 : 2;
 
 		if (!i->mod3)
 			ea();
@@ -2242,6 +2666,43 @@ static bool sse_0f3a(u32 op, u32 pp)
 			lset(LT(z));
 			mstore(z, LT(z));
 		}
+		return true;
+	}
+	case 0x21: {			/* insertps */
+		u32 to = imm >> 4 & 3, from = i->mod3 ? imm >> 6 : 0;
+
+		for (k = 0; k < 16; k++)
+			l[k] = k >> 2 == to ? 16 + from * 4 + (k & 3) : k;
+		xrm(4); lset(L_V);
+		xget(reg); lget(L_V); shuffle(l);
+		vkeep(4, ~imm & 15);
+		xset(reg);
+		return true;
+	}
+	case 0x40: case 0x41: {		/* dpps, dppd */
+		bool d = op == 0x41;
+		u32 all = d ? 3 : 15, esz = d ? 8 : 4;
+
+		J.uses_fp = true;
+		fz_operands(d);
+		lget(L_W); lget(L_V); SIMD(d ? 242 : 230);
+		vkeep(d ? 8 : 4, imm >> 4 & all);
+		lset(L_V);
+		vfz(d, L_V, true);
+		for (; esz <= 8; esz *= 2) {	/* neighbours, then halves; every lane in the same order, for the sake of NaNs */
+			u32 h;
+
+			for (h = 0; h < 2; h++) {
+				for (k = 0; k < 16; k++)
+					l[k] = (esz == 8 ? h * 8 : (k & 8) + h * 4) + k % (d ? 8 : 4);
+				lget(L_V); lget(L_V); shuffle(l);
+			}
+			SIMD(d ? 240 : 228); lset(L_V);
+			vfz(d, L_V, true);
+		}
+		lget(L_V);
+		vkeep(d ? 8 : 4, imm & all);
+		xset(reg);
 		return true;
 	}
 	case 0x20: case 0x22: {
@@ -2265,6 +2726,8 @@ static bool sse_0f3a(u32 op, u32 pp)
 	}
 	return false;
 }
+
+#include "jit_avx.h"
 
 /* ------------------------------------------------------------ dispatch */
 
@@ -2313,9 +2776,15 @@ void j_insn(void)
 	const struct x86_insn *i = J.i;
 	u32 op = i->op, z = op & 1 ? i->lsz : 0, n = i->modrm >> 3 & 7;
 
+	if (x86_insn_ends_block(i))
+		j_x87_flush();
 	if (i->pfx & P_A16)		/* nobody uses it */
 		goto rare;
 	switch (op) {
+	case 0xd8 ... 0xdf:
+		if (!x87())
+			break;
+		return;
 	case 0x00 ... 0x3f:
 		n = op >> 3;
 		/* xor r,r and sub r,r */
@@ -2554,10 +3023,11 @@ void j_insn(void)
 			rmw_get(z); lset(LA(z));
 			if (J.live) {
 				if (J.live & B_CF)
-					carry();
+					keep_carry(CC(n ? CC_DEC : CC_INC, z));
 				else
-					c32(0);
-				lset(L_TI);
+					c64(0), lset(L_CCS), set_kind(n ? CC_DEC : CC_INC, z);
+				J.kind = n ? CC_DEC : CC_INC;
+				J.lsz = z;
 			}
 			lget(LA(z)); cT(1, z);
 			if (n)
@@ -2566,8 +3036,7 @@ void j_insn(void)
 				OP(ADD, z);
 			clean(z); lset(LT(z));
 			if (J.live) {
-				lget(L_TI); O(I64_EXT_U); lset(L_CCS);
-				flags(n ? CC_DEC : CC_INC, z, LT(z), 0);
+				lget(LT(z)); ext(z); lset(L_CCD);
 			}
 			rmw_put(z, LT(z));
 			return;
@@ -2767,6 +3236,19 @@ void j_insn(void)
 		}
 		break;
 	default:
+		if (op >= V1(0)) {
+			struct jctx before = J;
+			u32 hints = j_hints();
+
+			J.novec = false;
+			if (vex() && !J.novec) {
+				J.i = i;
+				return;
+			}
+			J = before;
+			j_hints_back(hints);
+			break;
+		}
 		if (op >= 0x100 && op < 0x400) {
 			u32 pp = i->pfx & P_F3 ? 2 : i->pfx & P_F2 ? 3 : i->pfx & P_66 ? 1 : 0;
 			u32 map = op >> 8, o = op & 0xff;
@@ -2786,9 +3268,9 @@ void j_insn(void)
 rare:
 	fallback();
 	/* the interpreter has moved rip on; after a jump we must follow it */
-	if (x86_insn_ends_block(i) || op == M1(0xae)) {
-		if (op == M1(0xae)) {	/* ldmxcsr, fxrstor: the FP mode may have changed */
-			if ((i->modrm >> 3 & 7) != 2 && (i->modrm >> 3 & 7) != 1)
+	if (x86_insn_ends_block(i) || op == M1(0xae) || op == V1(0xae)) {
+		if (op == M1(0xae) || op == V1(0xae)) {	/* ldmxcsr, fxrstor, xrstor: the FP mode may have changed */
+			if ((i->modrm >> 3 & 7) != 2 && (i->modrm >> 3 & 7) != 1 && (i->modrm >> 3 & 7) != 5)
 				return;
 			if (i->mod3)
 				return;
@@ -2904,7 +3386,7 @@ u64 JH(rep)(u64 di, u64 si, u64 cnt, u32 what);
 u64 JH(rep)(u64 di, u64 si, u64 cnt, u32 what)
 {
 	u32 lsz = what & 3, drops = x86.drops, total = 0;
-	bool movs = what >> 2 < 0xa6;
+	bool movs = what >> 2 < 0xa6, same = !((si ^ (si & 0xff) * 0x0101010101010101ULL) & x86_szmask[lsz]);
 
 	if (x86.eflags & FL_DF)
 		return cnt;
@@ -2929,7 +3411,7 @@ u64 JH(rep)(u64 di, u64 si, u64 cnt, u32 what)
 				break;
 			__builtin_memmove(d, s, n);
 			si += n;
-		} else if (lsz == 0) {
+		} else if (same) {
 			__builtin_memset(d, (u8)si, n);
 		} else {
 			for (k = 0; k < n; k += 1 << lsz)
@@ -2942,3 +3424,9 @@ u64 JH(rep)(u64 di, u64 si, u64 cnt, u32 what)
 	x86.exc = 0;
 	return cnt;
 }
+u64 JH(fma64)(u64 a, u64 b, u64 z, u32 neg);
+u64 JH(fma64)(u64 a, u64 b, u64 z, u32 neg) { return x86_fma64(&x86, a, b, z, neg); }
+u32 JH(fma32)(u32 a, u32 b, u32 z, u32 neg);
+u32 JH(fma32)(u32 a, u32 b, u32 z, u32 neg) { return x86_fma32(&x86, a, b, z, neg); }
+u64 JH(bits)(u64 v, u64 mask, u32 what);
+u64 JH(bits)(u64 v, u64 mask, u32 what) { return what ? x86_pext(v, mask) : x86_pdep(v, mask); }

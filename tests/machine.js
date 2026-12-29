@@ -11,24 +11,22 @@ function machine(t) {
   t.after(() => { m.halted = true; m.chan.port1.close(); m.chan.port2.close(); });
   return m;
 }
-test('console wraps, blocks, preserves queued input and accepts old snapshot bytes', t => {
-  const m = machine(t), r = 16384/4, base = 16384+20;
+test('console wraps, blocks and preserves queued input', t => {
+  const m = machine(t), r = 16384/4, base = 16384+28, waiting = () => (m.conq[0] || []).flatMap(b => [...b]);
   m.u32[r] = m.u32[r+1] = 0xfffffffe;
-  m.consoleInput(0, [1,2,3,4]);
+  m.consoleInput(0, Uint8Array.of(1,2,3,4));
   assert.equal(m.u32[r], 2);
   assert.deepEqual([...m.u8.slice(base+4094,base+4096)], [1,2]);
   assert.deepEqual([...m.u8.slice(base,base+2)], [3,4]);
   const paste = Uint8Array.from({length:4100}, (_,i) => i);
   m.consoleInput(0,paste);
-  m.consoleInput(0,[9,8,7]);
-  paste.fill(0);
-  assert.deepEqual(m.pendingConsole()[0], [252,253,254,255,0,1,2,3,9,8,7]);
+  m.consoleInput(0,Uint8Array.of(9,8,7));
+  assert.deepEqual(waiting(), [252,253,254,255,0,1,2,3,9,8,7]);
   assert.equal(m.u32[r],4094);
-  clearTimeout(m.conq[0].timer);
   m.u32[r+1] = m.u32[r]; m.pumpConsole(0);
   assert.equal(m.u32[r],4105);
   assert.deepEqual([...m.u8.slice(base,base+9)], [254,255,0,1,2,3,9,8,7]);
-  assert.equal(m.pendingConsole()[0], null);
+  assert.deepEqual(waiting(), []);
   assert.ok(m.u32[8] & 1 << IRQ.CONSOLE);
 });
 test('input packets reserve SYN_REPORT before publishing, including at u32 rollover', t => {
@@ -44,11 +42,10 @@ test('input packets reserve SYN_REPORT before publishing, including at u32 rollo
   assert.deepEqual([...m.u32.slice(r+2,r+8)], [131073,1,7,1,0,0]);
   assert.ok(m.u32[8] & 1 << IRQ.INPUT);
 });
-test('control and network rings cache only live pointers and observe driver state', t => {
-  const m = machine(t), r = 32768/4, n = 262144/4;
-  let ctl = 0, net = 0;
+test('control rings cache only live pointers and observe driver state', t => {
+  const m = machine(t), r = 32768/4;
+  let ctl = 0;
   m.x.wasm_ctl_ring = () => ctl++ ? 32768 : 0;
-  m.x.wasm_net_ring = () => net++ ? 262144 : 0;
   const msg = Uint8Array.of(1,2,3,4,5,6,7);
   assert.ok(!m.ctlInput(msg,1));
   m.u32[r] = m.u32[r+1] = 0xfffffff8; m.u32[r+2] = 1;
@@ -58,13 +55,17 @@ test('control and network rings cache only live pointers and observe driver stat
   assert.equal(m.ctlUnread(1),true);
   m.u32[r+2] = 0; assert.ok(!m.ctlInput(msg,1));
   assert.equal(ctl,2);
-  assert.equal(m.netRoom(),0);
-  m.u32[n+2] = 1;
-  assert.ok(m.netInput(msg,true)); assert.equal(m.netRoom(),255);
-  assert.equal(m.u32[n+4],0x80000007);
-  assert.ok(!m.netInput(new Uint8Array(2045),true));
-  m.u32[n+2] = 0; assert.ok(!m.netInput(msg,true));
-  assert.equal(net,2);
+});
+test('frames for the network: whole at the end of the ring, up to 64 KB, lost while the interface is down', t => {
+  const m = machine(t), n = 262144/4, R = 1048576, msg = Uint8Array.of(1,2,3,4,5,6,7);
+  assert.ok(m.netInput(msg,true)); assert.equal(m.u32[n],0);
+  m.u32[n+2] = 1; m.u32[n] = m.u32[n+1] = R-8;
+  assert.ok(m.netInput(msg,true));
+  assert.equal(m.u32[n+4+(R-8)/4],0xffffffff);
+  assert.equal(m.u32[n+4],7); assert.deepEqual([...m.u8.slice(262144+20,262144+27)],[...msg]);
+  assert.equal(m.u32[n],R+12); assert.equal(m.u32[n+3],1);
+  let k = 0; while (m.netInput(new Uint8Array(65536))) k++;
+  assert.equal(k,15); m.u32[n+1] = m.u32[n]; assert.ok(m.netInput(new Uint8Array(65536)));
 });
 test('JIT allocations reuse released slots before growing another table segment', t => {
   const m = machine(t);

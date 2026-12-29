@@ -1,5 +1,5 @@
 // Differential test: random instructions on the real CPU and in the emulator.
-// Usage: diff [seed] [count] [filter: int|sse|x87|all, or 32int|32sse|32x87|32all for 32-bit code]
+// Usage: diff [seed] [count] [filter: int|sse|x87|all, avx; or 32int|32sse|... for 32-bit code]
 #define _GNU_SOURCE
 #include <signal.h>
 #include <stdio.h>
@@ -36,8 +36,7 @@ void *x86_walk(struct x86_cpu *c, u64 va, u32 acc)
 	}
 	t = acc & PF_INSTR ? &c->tlb_x[(va >> 12) & (TLB_SIZE / 4 - 1)] :
 	    acc & PF_WRITE ? &c->tlb_w[(va >> 12) & (TLB_SIZE - 1)] : &c->tlb_r[(va >> 12) & (TLB_SIZE - 1)];
-	t->tag = pg;
-	t->add = (u64)h - pg;
+	x86_tlb_set(c, t, pg, (u64)h);
 	return h + (va & 4095);
 }
 void *x86_alloc(u32 size)		/* addresses of 32 bits, never given back */
@@ -68,10 +67,11 @@ void x86_test_fast(struct x86_cpu *c, const struct x86_insn *i);
 #include "gen.h"
 
 /* ------------------------------------------------------------ real CPU */
-static struct { u64 r[16], rip, fl, cs, err, trap; struct _libc_fpstate fp; int sig; u64 addr; } in, out;
+static struct { u64 r[16], rip, fl, cs, err, trap; struct _libc_fpstate fp; int sig; u64 addr; u64 hi[16][2]; } in, out;
 static ucontext_t host;
 static struct _libc_fpstate host_fp;
 static volatile int phase;
+static bool avx;			/* has this processor AVX? */
 static const int gmap[16] = { REG_RAX, REG_RCX, REG_RDX, REG_RBX, REG_RSP, REG_RBP, REG_RSI, REG_RDI,
 	REG_R8, REG_R9, REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15 };
 extern char enter_insn[], after_insn[];
@@ -83,6 +83,8 @@ static void handler(int sig, siginfo_t *si, void *uc)
 	struct _libc_fpstate *fp = u->uc_mcontext.fpregs;
 	int k;
 
+	/* popf may have switched alignment checks on, and memcpy() here does not always stay aligned */
+	asm volatile("sub $128, %%rsp; pushfq; andq $~0x40000, (%%rsp); popfq; add $128, %%rsp" ::: "cc", "memory");
 	if (!phase) {
 		if (g[REG_RIP] != (greg_t)enter_insn) {
 			signal(sig, SIG_DFL);
@@ -97,6 +99,10 @@ static void handler(int sig, siginfo_t *si, void *uc)
 			((u16 *)&g[REG_CSGSFS])[0] = X86_CS32;
 		g[REG_EFL] = in.fl;
 		memcpy(fp, &in.fp, 416);
+		if (avx) {			/* the XSAVE area: header, upper halves */
+			*(u64 *)((u8 *)fp + 512) |= 7;
+			memcpy((u8 *)fp + 576, in.hi, 256);
+		}
 		phase = 1;
 		return;
 	}
@@ -106,6 +112,12 @@ static void handler(int sig, siginfo_t *si, void *uc)
 	out.cs = ((u16 *)&g[REG_CSGSFS])[0];
 	out.fl = g[REG_EFL];
 	memcpy(&out.fp, fp, 416);
+	if (avx) {
+		if (*(u64 *)((u8 *)fp + 512) & 4)
+			memcpy(out.hi, (u8 *)fp + 576, 256);
+		else
+			memset(out.hi, 0, 256);
+	}
 	out.sig = sig;
 	out.addr = (u64)si->si_addr;
 	out.err = g[REG_ERR]; out.trap = g[REG_TRAPNO];
@@ -122,6 +134,14 @@ static noinline void run_real(void)
 	asm volatile(".globl enter_insn, after_insn\nenter_insn: ud2\nafter_insn:\n" ::: "memory", "cc");
 }
 
+/* Is there anything at this address in the tester itself?  Its memory lies somewhere else in each run. */
+static bool mapped(u64 va)
+{
+	unsigned char v;
+
+	return !mincore((void *)(va & PG_MASK), 4096, &v);
+}
+
 static u8 code[32];
 static int codelen;
 static struct x86_insn ins;
@@ -132,6 +152,16 @@ static bool uses_stack(const struct x86_insn *i)
 
 	return (op >= 0x50 && op < 0x60) || op == 0x68 || op == 0x6a || is_far(i) || op >= 0x400 || op == 0x8f || op == 0x9c || op == 0x9d || op == 0xc2 || op == 0xc3 ||
 		op == 0xc8 || op == 0xe8 || op == 0xff;
+}
+
+/* AMD has movntss and movntsd (SSE4A), and its movsxd reads four bytes also where two are wanted; we do as Intel */
+static bool amd_own(const struct x86_insn *i)
+{
+	static int amd = -1;
+
+	if (amd < 0)
+		amd = __builtin_cpu_is("amd");
+	return amd && ((i->op == M1(0x2b) && i->pfx & (P_F3 | P_F2)) || (!m32 && i->op == 0x63 && i->pfx & P_66));
 }
 
 static bool near80(const u8 *a, const u8 *b, u64 tol)
@@ -148,6 +178,40 @@ static bool near80(const u8 *a, const u8 *b, u64 tol)
 	return x - y + tol <= 2 * tol;
 }
 
+/* AMD takes vpermq and vpermpd without the W bit as well, and a 128-bit gather that faults leaves the upper half of its mask alone */
+static bool amd_avx(const u8 *p, const struct x86_insn *i, bool fault)
+{
+	if (!__builtin_cpu_is("amd"))
+		return false;
+	if (i)
+		return fault && is_gather(i);
+	while (*p == 0x67 || *p == 0x64 || *p == 0x65 || *p == 0x2e || *p == 0x36 || *p == 0x3e || *p == 0x26)
+		p++;
+	return p[0] == 0xc4 && (p[1] & 31) == 3 && !(p[2] & 0x80) && p[3] < 2;
+}
+
+/* rsqrtps and rcpps are approximations */
+static bool close_enough(const float *a, const float *b)
+{
+	int j;
+
+	for (j = 0; j < 4; j++)
+		if (!(a[j] == b[j] || (a[j] != a[j] && b[j] != b[j]) || __builtin_fabsf(a[j] / b[j] - 1) < 0.001f || __builtin_isinf(a[j]) || __builtin_fabsf(b[j]) < 1e-36f))
+			return false;
+	return true;
+}
+static bool same_nans(const u32 *a, const u32 *b)
+{
+	int j;
+
+	for (j = 0; j < 4; j++)
+		if (a[j] != b[j] && !((a[j] & 0x7fc00000) == 0x7fc00000 && (b[j] & 0x7fc00000) == 0x7fc00000) &&
+		    !((a[j | 1] & 0x7ff80000) == 0x7ff80000 && (b[j | 1] & 0x7ff80000) == 0x7ff80000))
+			return false;
+	return true;
+}
+
+#include "x87.h"
 int main(int argc, char **argv)
 {
 	u64 seed = argc > 1 ? strtoull(argv[1], 0, 0) : 1, count = argc > 2 ? strtoull(argv[2], 0, 0) : 1000000, t, bad = 0, ran = 0, faults = 0, ill = 0;
@@ -157,12 +221,18 @@ int main(int argc, char **argv)
 	struct sigaction sa = { .sa_sigaction = handler, .sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER };
 	u8 *data = mmap((void *)DATA, DSIZE, 3, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
 	u8 *cpage = mmap((void *)CODE, 4096, 7, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-	static u8 init[DSIZE], seen[0x400 * 4];
-	static u32 badop[0x400 * 4];
+	static u8 init[DSIZE], seen[0x800 * 4];
+	static u32 badop[0x800 * 4];
 	int k;
 
 	if (!strncmp(what, "32", 2))
 		m32 = true, what += 2;
+	avx = __builtin_cpu_supports("avx");
+	bool v3 = avx && __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("bmi2");
+	if (what[0] == 'a' && what[1] == 'v' && !v3) {
+		printf("%s: this processor has no AVX2\n", what);
+		return 0;
+	}
 	setlinebuf(stdout);
 	shadow = mmap(0, DSIZE, 3, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
 	ecode = mmap(0, 4096, 3, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
@@ -177,9 +247,12 @@ int main(int argc, char **argv)
 	for (k = 0; k < DSIZE; k += 8)
 		*(u64 *)(init + k) = k & 64 ? rf64() : rval();
 
+	if (!m32 && (what[0] == 'a' || what[0] == 'x') && !x87_helpers(count))
+		bad++;
 	for (t = 0; t < count; t++) {
-		int kind = what[0] == 'i' ? G_INT : what[0] == 's' ? G_SSE : what[0] == 'x' ? G_X87 : rn(3), len, esig, csig, n;
+		int kind = what[0] == 'i' ? G_INT : what[0] == 's' ? G_SSE : what[0] == 'x' ? G_X87 : what[0] == 'a' && what[1] == 'v' ? G_AVX : rn(3 + v3), len, esig, csig, n;
 		u32 ecs;
+		struct x86_fpu f;
 		u32 op, pp, uf, off;
 		u64 target, ef;
 		static u8 farm[64];
@@ -189,8 +262,8 @@ int main(int argc, char **argv)
 		char why[200] = "";
 		u8 em[512] __attribute__((aligned(16)));
 
-		n = kind == G_INT ? gen_int(code) : kind == G_SSE ? gen_sse(code) : gen_x87(code);
-		if (m32) {		/* AVX, and jumps with 16-bit addresses */
+		n = kind == G_INT ? gen_int(code) : kind == G_SSE ? gen_sse(code) : kind == G_AVX ? gen_avx(code) : gen_x87(code);
+		if (m32 && kind != G_AVX) {		/* AVX, and jumps with 16-bit addresses */
 			int q = 0, w = 0;
 
 			while (code[q] == 0x66 || code[q] == 0x67 || (code[q] & 0xfe) == 0xf2 || (code[q] & 0xfe) == 0x64)
@@ -207,10 +280,29 @@ int main(int argc, char **argv)
 		if (kind == G_SSE && rn(8))
 			off &= ~15;
 		target = DATA + off;
+		x86_fpu_init_state(&f);
+		for (k = 0; k < 16; k++) {
+			rvec(f.xmm[k].b);
+			rvec((u8 *)f.ymmh[k]);
+		}
+		f.upper = avx;
 		if (len > 0) {
-			if (skip(&ins))
+			if (skip(&ins) || amd_own(&ins))
 				continue;
 			codelen = len;
+			if (is_gather(&ins)) {		/* the index is a vector: near each other, mostly */
+				u32 x = ins.index < 0 ? 4 : ins.index;
+
+				for (k = 0; k < 8; k++) {
+					u32 *d = k < 4 ? &f.xmm[x].d[k] : (u32 *)f.ymmh[x] + k - 4;
+
+					if (rn(30))
+						*d = ins.op & 1 && k & 1 ? 0 : rn(4) ? rn(64) : ins.op & 1 ? 0 : -rn(64);
+				}
+				ins.index = BASE_NONE;
+				if (ins.base == BASE_NONE)
+					continue;
+			}
 			if (!ins.mod3 && ins.pfx & P_A16) {
 				/* always faults, but where? */
 			} else if (!ins.mod3) {
@@ -248,9 +340,15 @@ int main(int argc, char **argv)
 				}
 			}
 		} else {
+			if (amd_avx(code, NULL, false))
+				continue;
 			codelen = 15;
 		}
+		if (len > 0 && is_gather(&ins))
+			x86_decode(code, 15, &ins, m32);
 		op = ins.op;
+		if (len > 0 && op == V1(0xf7))
+			in.r[RDI] = target;
 		strop = len > 0 && op >= 0xa4 && op <= 0xaf && op != 0xa8 && op != 0xa9;
 		if (strop) {
 			in.r[RSI] = DATA + rn(DSIZE);
@@ -322,15 +420,11 @@ int main(int argc, char **argv)
 
 		/* floating point state */
 		{
-			struct x86_fpu f;
-
-			x86_fpu_init_state(&f);
-			for (k = 0; k < 16; k++)
-				rvec(f.xmm[k].b);
-			if (len > 0 && op >= M3(0x60) && op <= M3(0x63) && rn(4)) {
-				in.r[RAX] = (s64)rn(36) - 18;
-				in.r[RDX] = (s64)rn(36) - 18;
-			}
+			/* the lengths of the strings; not where the address needs these registers: that would lead anywhere, now and then to memory of the tester */
+			if (len > 0 && op >= M3(0x60) && op <= M3(0x63) && rn(4))
+				for (k = RAX; k <= RDX; k += RDX - RAX)
+					if (ins.mod3 || (ins.base != k && ins.index != k))
+						in.r[k] = (s64)rn(36) - 18;
 			if (!rn(3))
 				f.mxcsr = 0x1f80 | rn(4) << 13 | (rn(4) ? 0 : 0x8000) | (rn(4) ? 0 : 0x40);
 			f.top = rnd() & 7;
@@ -345,6 +439,7 @@ int main(int argc, char **argv)
 			f.fsw = rnd() & 0x4700;
 			x86_fxsave(&f, em);
 			memcpy(&in.fp, em, 416);
+			memcpy(in.hi, f.ymmh, 256);
 			x86.fpu = f;
 		}
 
@@ -401,9 +496,15 @@ int main(int argc, char **argv)
 
 		esig = x86.exc == 0 ? SIGTRAP : x86.exc == EXIT_UD ? SIGILL : x86.exc == EXIT_DE || x86.exc == EXIT_MF ? SIGFPE : SIGSEGV;
 		csig = out.sig == SIGBUS ? SIGSEGV : out.sig;
-		if (csig == SIGSEGV && esig == SIGTRAP && kind == G_SSE && !ins.mod3 && (off & 15)) {
+		if (csig == SIGSEGV && esig == SIGTRAP && (kind == G_SSE || kind == G_AVX) && !ins.mod3 && (off & 31)) {
 			continue;		/* alignment checks are not modelled */
 		}
+		if (x86.exc == EXIT_PF && mapped(x86.cr2))
+			continue;		/* an address that leads out of the test met memory of the tester */
+		if (len > 0 && amd_avx(code, &ins, csig == SIGSEGV && esig == SIGSEGV))
+			continue;
+		if (csig == SIGSEGV && esig == SIGTRAP && op == V1(0xf7))
+			continue;		/* bytes that the mask leaves out may or may not count */
 		if (csig == SIGSEGV && esig == SIGTRAP && br && x86.rip + 0x800000000000ULL >> 48)
 			continue;		/* jump to a non-canonical address: reported one step later */
 		if (len > 0 && (op == M1(0xa4) || op == M1(0xa5) || op == M1(0xac) || op == M1(0xad)) && ins.lsz == 1 && ((op & 1 ? in.r[RCX] : ins.imm) & 31) > 16)
@@ -463,8 +564,19 @@ int main(int argc, char **argv)
 			} else if (csig == SIGSEGV && (op == M4(0x60) || is_far(&ins) || op == 0xc8)) {
 			} else if (len > 0 && op == 0x9c) {
 			} else {
-				sprintf(why, "mem +%x: %016lx, real %016lx", k, *(u64 *)(shadow + k), *(u64 *)(data + k)), fbad = true;
+				k = k > DSIZE - 8 ? DSIZE - 8 : k, sprintf(why, "mem +%x: %016lx, real %016lx", k, *(u64 *)(shadow + k), *(u64 *)(data + k)), fbad = true;
 			}
+		}
+		if (!fbad && avx && memcmp(x86.fpu.ymmh, out.hi, 256)) {
+			bool ok = false;
+
+			for (k = 0; k < 32 && ((u64 *)x86.fpu.ymmh)[k] == ((u64 *)out.hi)[k]; k++) ;
+			if (op == V1(0x52) || op == V1(0x53))
+				ok = close_enough((float *)x86.fpu.ymmh[ins.reg], (float *)out.hi[ins.reg]);
+			if (op == V3(0x40))
+				ok = same_nans((u32 *)x86.fpu.ymmh[ins.reg], (u32 *)out.hi[ins.reg]);
+			if (!ok)
+				sprintf(why, "ymm%d upper %016lx, real %016lx (was %016lx)", k >> 1, ((u64 *)x86.fpu.ymmh)[k], ((u64 *)out.hi)[k], ((u64 *)in.hi)[k]), fbad = true;
 		}
 		x86_fxsave(&x86.fpu, em);
 		pp = ins.pfx & P_F3 ? 2 : ins.pfx & P_F2 ? 3 : ins.pfx & P_66 ? 1 : 0;
@@ -472,25 +584,10 @@ int main(int argc, char **argv)
 			bool ok = false;
 
 			for (k = 0; k < 64 && !memcmp(em + 160 + 4 * k, (u8 *)&out.fp + 160 + 4 * k, 4); k++) ;
-			if (op == M1(0x52) || op == M1(0x53)) {
-				float a[4], b[4];
-				int j;
-
-				memcpy(a, em + 160 + 16 * ins.reg, 16);
-				memcpy(b, (u8 *)&out.fp + 160 + 16 * ins.reg, 16);
-				for (ok = true, j = 0; j < 4; j++)
-					if (!(a[j] == b[j] || (a[j] != a[j] && b[j] != b[j]) || __builtin_fabsf(a[j] / b[j] - 1) < 0.001f || __builtin_isinf(a[j]) || __builtin_fabsf(b[j]) < 1e-36f))
-						ok = false;
-			}
-			if (op == M3(0x40) || op == M3(0x41)) {	/* which of several NaNs wins is not defined */
-				u32 *a = (u32 *)(em + 160 + 16 * ins.reg), *b = (u32 *)((u8 *)&out.fp + 160 + 16 * ins.reg);
-				int j;
-
-				for (ok = true, j = 0; j < 4; j++)
-					if (a[j] != b[j] && !((a[j] & 0x7fc00000) == 0x7fc00000 && (b[j] & 0x7fc00000) == 0x7fc00000) &&
-					    !((a[j | 1] & 0x7ff80000) == 0x7ff80000 && (b[j | 1] & 0x7ff80000) == 0x7ff80000))
-						ok = false;
-			}
+			if (op == M1(0x52) || op == M1(0x53) || op == V1(0x52) || op == V1(0x53))
+				ok = close_enough((float *)(em + 160 + 16 * ins.reg), (float *)((u8 *)&out.fp + 160 + 16 * ins.reg));
+			if (op == M3(0x40) || op == M3(0x41) || op == V3(0x40) || op == V3(0x41))	/* which of several NaNs wins is not defined */
+				ok = same_nans((u32 *)(em + 160 + 16 * ins.reg), (u32 *)((u8 *)&out.fp + 160 + 16 * ins.reg));
 			if (!ok)
 				sprintf(why, "xmm%d.%d %08x, real %08x (was %08x; mxcsr %x)", k >> 2, k & 3, *(u32 *)(em + 160 + 4 * k), ((u32 *)&out.fp)[40 + k],
 					((u32 *)&in.fp)[40 + k], in.fp.mxcsr), fbad = true;
@@ -532,9 +629,9 @@ int main(int argc, char **argv)
 					((u16 *)&in.fp)[20], ((u64 *)&in.fp)[4], ((u16 *)&in.fp)[28], ((u64 *)&in.fp)[6], in.fp.cwd), fbad = true;
 		}
 		if (len > 0)
-			seen[op | pp << 10] = 1;
+			seen[op | pp << 11] = 1;
 		if (fbad) {
-			u32 key = (op == 0xd9 && ins.mod3 ? 0 : op) | pp << 10;
+			u32 key = (op == 0xd9 && ins.mod3 ? 0 : op) | pp << 11;
 
 			bad++;
 			if (badop[key]++ < (verbose ? 1000 : 2)) {
@@ -545,7 +642,7 @@ int main(int argc, char **argv)
 			}
 		}
 	}
-	for (k = 0, t = 0; k < 0x1000; k++)
+	for (k = 0, t = 0; k < 0x2000; k++)
 		t += seen[k];
 	printf("%s: seed %lu: %lu run, %lu differ, %lu page faults, %lu undefined, %lu opcodes\n", what, seed, ran, bad, faults, ill, t);
 	return bad != 0;

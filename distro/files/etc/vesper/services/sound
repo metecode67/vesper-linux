@@ -1,0 +1,3 @@
+#!/bin/sh
+# for programs that speak only PulseAudio.  init starts it when one of them connects
+exec /usr/lib/vesper/soundd

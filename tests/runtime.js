@@ -64,7 +64,7 @@ test('TCP options and UDP data stay intact when the guest ring fills', () => {
 
 test('fixed-length, chunked and pipelined uploads survive fragmented input', async () => {
   const net = new Network({ toGuest: () => true }), calls = [];
-  const c = { reset: () => assert.fail('HTTP reset'), end: () => {} };
+  const c = { reset: () => assert.fail('HTTP reset'), end: () => {}, hold: () => {}, took: () => {} };
   net.serve = async (_, r) => { calls.push([r.target, Buffer.concat(r.parts).toString()]); return true; };
   net.http(c, 'test', false, 80);
   const body = 'abc'.repeat(10000);
@@ -110,3 +110,36 @@ test('custom Ethernet bypasses Wisp and switching off Wisp closes pending connec
     assert.equal(net.wisp, null);
   } finally { globalThis.WebSocket = original; }
 });
+
+const web = (f, what) => { const t = require('node:fs').readFileSync(`${__dirname}/../web/${f}.js`, 'utf8'); return new Function(`${t};return ${what}`)(); };
+test('films: a WebM file gets its blocks in the order of their times, whatever is read at once', () => {
+  const M = web('webmedia', 'mediaParts()'), film = new Uint8Array(require('node:fs').readFileSync(`${__dirname}/media/film.webm`)), w = M.webm(film.subarray(0, 4096)); assert.deepEqual([w.codecs.join(), w.end], ['vp9,opus', 20.008]);
+  const late = x => { let bad = 0, n = 0; for (let p = 0; p < x.length;) { const e = M.elem(x, p); let last = -1; for (let i = e.at; i < e.at + e.size;) { const y = M.elem(x, i), k = y.id === 0xa3 ? y.at : y.id === 0xa0 ? M.elem(x, y.at).at : 0; if (k) { const t = x[k + 1] << 8 | x[k + 2]; bad += t < last; last = t; n++; } i = y.at + y.size; } p = e.at + e.size; } return [n, bad]; };
+  const all = M.clusters(film.subarray(w.init), true); assert.ok(late(film.subarray(w.init, 62381))[1] > 0); assert.deepEqual(late(all.data), [1101, 0]); assert.equal(all.used, film.length - w.init);
+  const parts = []; for (let p = w.init, n = 4000; p < film.length;) { const x = M.clusters(film.subarray(p, p + n), p + n >= film.length); if (!x.used) { n *= 2; continue; } p += x.used; parts.push(x.data); } assert.deepEqual(M.cat(parts), all.data);
+  const live = []; for (let p = w.init; p < 62381;) { const e = M.elem(film, p); live.push(Uint8Array.of(0x1f, 0x43, 0xb6, 0x75, 1, 255, 255, 255, 255, 255, 255, 255), film.subarray(e.at, e.at + e.size)); p = e.at + e.size; } assert.deepEqual(M.clusters(M.cat(live), true).data, all.data);      // sizes that nobody knew yet
+});
+test('the text of a page: what is taken out and added, in a time in proportion to its length', async () => {
+  const t = require('node:fs').readFileSync(`${__dirname}/../web/webscript.js`, 'utf8') + require('node:fs').readFileSync(`${__dirname}/../web/browser.js`, 'utf8').replace(/^addEventListener.*$/m, '');
+  const { webPage, webRefresh, webCss, near } = new Function('HOME', 'enc', 'dec', 'html', 'mediaParts', 'feedMedia', 'localStorage', 'base64', `${t};return { webPage, webRefresh, webCss, near }`)('/root', new TextEncoder(), new TextDecoder(), s => String(s).replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`), () => {}, () => {}, { getItem: () => null }, b => Buffer.from(b).toString('base64'));
+  const D = () => ({ url: 'https://a.test/x/', key: 'k' }), page = s => webPage(s, D(), true).split('</script>').slice(1).join('</script>'), base = s => /<base href="([^"]*)"/.exec(webPage(s, D(), true))[1];
+  assert.equal(page(`<!doctype html><meta http-equiv="Content-Security-Policy" content="x"><META http-equiv=refresh content="1"><meta name=a><img crossorigin src=a><script crossorigin="anonymous" src=b></script><script crossorigin integrity="i" src=c></script><link rel="modulepreload" href=d>`),
+    '<!doctype html><meta name=a><img src=a><script src=b></script><script crossorigin integrity="i" src=c></script><link rel="vesper-preload" href=d>');
+  assert.equal(page('<script>a = location</script><SCRIPT type="module">import "a"</SCRIPT><script type="text/x">location</script><script>location'), '<script>a = __place</script><SCRIPT type="vesper-module">import "a"</SCRIPT><script type="text/x">location</script><script>location');
+  assert.equal(base('<base target=x><base href="/y/">'), 'https://a.test/y/'); assert.equal(base('<p>'), 'https://a.test/x/'); assert.deepEqual(webRefresh('<meta name=x><meta http-equiv="refresh" content="3; url=\'/z?a&amp;b\'">'), [3, '/z?a&b']); assert.equal(webRefresh('<p>'), null);
+  const css = t => webCss(t, 'http://a.test/c/', async u => ({ type: 'text/plain', body: new Uint8Array(1), url: u }));
+  assert.equal(await css(`a{background:url( "p(1).png" )}b{background:url(data:x)}c{background:url('https://b.test/q')}@import "https://b.test/r";`), `a{background:url("data:text/plain;base64,AA==")}b{background:url(data:x)}c{background:url("https://b.test/q")}@import url("https://b.test/r");`);
+  for (const u of ['198.18.0.3', '100.64.0.1', '10.0.0.1.', '0.1.2.3', 'nas', 'a.lan.', '[::1]']) assert.ok(near(new URL(`http://${u}/`)) > 0, u); for (const u of ['198.20.0.3', '100.63.0.1', 'example.com', 'plan']) assert.equal(near(new URL(`http://${u}.example/`)), 0, u);
+  const n = 150000, start = Date.now(); for (const x of ['<meta ', '<base ', '<script ', '<script>', '<img crossorigin', '<script>location', '<script>function f(){location}']) { const t = x.repeat(n); webRefresh(t); webPage(t, D(), true); webPage(t + '>', D(), true); webPage(t + '></script>', D(), true); }
+  for (const x of ['url(', 'url("', "url('x", '@import ', 'url( ', ' ']) { await css(x.repeat(n)); await css(`url(${x.repeat(n)}`); } assert.ok(Date.now() - start < 20000, `${Date.now() - start} ms`);
+});
+test('scripts of a page: "location" and "import" are found, and nothing else', () => {
+  const { placed } = web('webscript', 'scriptParts()');
+  for (const [a, b] of [['location.href = "/x"', '__place.href = "/x"'], ['window.location = u', '__place.href = u'], ['document.location.hash', '__place.hash'], ['if (location == u) go(self.location)', 'if (__place == u) go(__place)'], ['const { host } = location', 'const { host } = __place'], ['f({ location })', 'f({ location:__place })'], ['import("./a.js")', '__vesper.import(at,"./a.js")']]) assert.equal(placed(a, 'at'), b);
+  for (const a of ['a.location = 1', '"location"', '/location/.test(x)', '// location', '`location`', 'var location = 1; location++', 'function f(location) { return location.x }', '({ location: 1 })', 'x = { a: 1, location: y }', 'location => location.pathname', 'allocation.x']) assert.equal(placed(a, 'at'), a);
+});
+require('./site.js');       // the website form: what it loads, keeps and gives up
+
+require('./text.js');      // what the editor does with texts
+
+require('./net.js');       // the network behind eth0, with a machine and a relay played by the test

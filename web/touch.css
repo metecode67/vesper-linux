@@ -1,0 +1,49 @@
+
+/* fingers, small screens and the keyboard: what differs from style.css.  The height of title bars is in desk.js, too */
+:root { --title: 24px; } @media (pointer: coarse) { :root { --title: 40px; } }
+html { touch-action: pan-x pan-y; -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }      /* no zoom by accident; the browser's menu still has it */
+#app { padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); background: #1b2a3f; } .has-full#app { padding: 0; }
+#panel { height: calc(30px + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom); }
+.typing #panel { display: none; }
+.pops { top: var(--title); }
+#t-win { display: none; }
+.menu.wins { width: 300px; } .mline { display: flex; } .mline .mi { flex: 1; min-width: 0; } .mx { border: 0; background: none; width: 28px; flex: none; display: grid; place-items: center; padding: 0; color: var(--dim); } .mx svg { width: 14px; height: 14px; } .mx:hover, .mx:focus { background: var(--rose); color: #fff; outline: none; }
+.menu.wins .mic, .menu.wins .mic > * { width: 20px; height: 20px; object-fit: contain; }
+
+/* touch.js moves what is in a terminal */
+.term { touch-action: none; }
+
+/* the row of keys above the keyboard */
+#keyrow { flex: none; position: relative; z-index: 3; background: var(--win); border-top: 1px solid var(--edge); padding: 2px env(safe-area-inset-right) 2px env(safe-area-inset-left); touch-action: none; }
+#keyrow > div { display: flex; justify-content: center; } #keyrow > div + div { display: none; } #keyrow.more > div + div { display: flex; }
+.key { flex: 1 1 0; min-width: 0; max-width: 76px; height: 42px; border: 1px solid transparent; border-radius: 5px; background: none; display: grid; place-items: center; padding: 0; font-size: 13px; color: var(--text); overflow: hidden; } .key svg { width: 17px; height: 17px; }
+.key.down { background: var(--press); } .key[aria-pressed=true] { background: var(--amber); color: var(--onamber); } .key.locked { box-shadow: inset 0 -4px var(--onamber); }
+
+@media (pointer: coarse) {
+  .win > .bar { height: 40px; gap: 2px; padding: 0 2px 0 10px; } .bar .name { font-size: 14px; } .bar .pic { margin-right: 6px; } .bar .pic > * { width: 20px; height: 20px; } .bar .wb { width: 42px; height: 38px; } .bar .wb svg { width: 17px; height: 17px; }
+  .win.active .grip { z-index: 6; } .grip.n, .grip.s { left: 22px; right: 22px; height: 20px; } .grip.n { top: -16px; } .grip.s { bottom: -16px; } .grip.e, .grip.w { top: 22px; bottom: 22px; width: 20px; } .grip.e { right: -16px; } .grip.w { left: -16px; }
+  .grip.ne, .grip.nw, .grip.se, .grip.sw { width: 38px; height: 38px; } .grip.ne { top: -16px; right: -16px; } .grip.sw { bottom: -16px; left: -16px; } .grip.nw { top: -16px; left: -16px; } .grip.se { bottom: -16px; right: -16px; }
+  #panel { height: calc(46px + env(safe-area-inset-bottom)); gap: 3px; } .pb { height: 42px; min-width: 42px; } .pb svg { width: 22px; height: 22px; } #start svg { width: 28px; height: 28px; } #launch svg { width: 26px; height: 26px; }
+  #pager { height: 40px; } .desk { width: 46px; } .task { height: 42px; min-width: 44px; padding: 0 10px 0 9px; gap: 8px; } .task svg, .task img { width: 22px; height: 22px; } .task span { font-size: 13.5px; }
+  .mi { min-height: 44px; font-size: 15px; padding: 4px 12px 4px 10px; gap: 12px; } .mic, .mic svg, .mic img { width: 21px; height: 21px; } .menu { min-width: 210px; } .mx { width: 48px; } .mx svg { width: 18px; height: 18px; } .mi kbd { display: none; } .wins .mi kbd, .run .mi kbd { display: inline; } .menu hr { margin: 3px 6px; }
+  .btn { min-height: 40px; padding: 6px 16px; } .mb { padding: 10px 12px; font-size: 14px; } .place { min-height: 42px; padding: 4px 12px; } .fb { width: 42px; height: 40px; }
+  input[type=text], input[type=search], input[type=number], select { min-height: 40px; font-size: 16px; } input[type=checkbox] { width: 20px; height: 20px; margin-top: 0; flex: none; } label.check { padding: 6px 0; margin-bottom: 4px; } input[type=range] { height: 36px; } .mhead button { min-height: 40px; font-size: 13px; } .mrow { height: 42px; }
+  .webtab { height: 40px; } .webtab .fb { width: 40px; height: 38px; } .webtab svg { width: 14px; height: 14px; } .termfind .fb { width: 40px; height: 40px; } .termfind .fb svg { width: 17px; height: 17px; }
+  .srow { min-height: 42px; }
+  .toast .wb { width: 40px; height: 38px; margin: -6px -8px 0 0; } .pathbar { height: 40px; } .crumb { height: 36px; padding: 0 12px; } .cal { width: 300px; } .days span { padding: 9px 0; }
+}
+/* one window at a time: the list of windows takes the place of what there is no room for */
+@media (max-width: 699.9px) {
+  #t-win { display: flex; } .win .wb.max { display: none; } .menu { max-width: calc(100vw - 12px); } .menu.wins { width: 330px; } #toasts { right: 8px; bottom: 8px; max-width: calc(100% - 16px); }
+  .settings { flex-direction: column; } .settings .places { width: auto; display: flex; overflow-x: auto; scrollbar-width: none; border-right: 0; border-bottom: 1px solid var(--edge); } .settings .place { width: auto; flex: none; } .settings .place span { display: inline; } .setbody { padding: 16px; }
+  .mhead, .mrow { grid-template-columns: minmax(0, 1fr) 100px 90px; } .mhead > :nth-child(n+4), .mrow > :nth-child(n+4), .mstat { display: none; } .mfoot .ffind { flex: 1; }
+  .termfind { left: 6px; right: 6px; max-width: none; } .termfind input { flex: 1; width: 60px; min-width: 0; }
+  #tasks { mask: linear-gradient(90deg, #000 calc(100% - 14px), transparent); }
+}
+@media (max-width: 520px) { #t-snd { display: none; } }
+
+/* what has the keyboard can be seen */
+.win.active > .bar :focus-visible { outline-color: var(--headtext); } #cover :focus-visible, .btn:focus-visible, .key:focus-visible { outline-offset: 2px; } .btn.main:focus-visible { outline-color: var(--text); } #cover .card:focus { outline: none; }
+input[type=checkbox]:focus-visible, input[type=radio]:focus-visible, input[type=range]:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; } .wallpic:focus-visible { outline-offset: 1px; }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; border-style: dotted; } * { scroll-behavior: auto !important; } }
+@media (forced-colors: active) { .win { outline: 1px solid CanvasText; } .win.active > .bar, .task.on, .item.sel, .place.on { outline: 2px solid Highlight; outline-offset: -2px; } .mi:focus, .mx:focus { outline: 2px solid Highlight; } .desk.on { background: Highlight; } }

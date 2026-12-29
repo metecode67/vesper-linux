@@ -1,4 +1,4 @@
-// [OLD=1] node tests/desktop.js FILE.html or URL: the desktop, the file manager, and programs for Wayland, X11, Windows and Java in Chromium
+// [OLD=1] [SHOT=PREFIX] node tests/desktop.js FILE.html or URL: the desktop, the file manager, and programs for Wayland, X11, Windows and Java in Chromium
 const { chromium } = require('playwright'), path = require('path');
 (async () => {
   const b = await chromium.launch({ args: process.env.OLD ? ['--js-flags=--no-enable-sse4-1'] : [] }), c = await b.newContext({ viewport: { width: 1280, height: 800 }, acceptDownloads: true, permissions: ['clipboard-read', 'clipboard-write'] }), p = await c.newPage(), errors = []; let bad = 0;
@@ -44,6 +44,7 @@ const { chromium } = require('playwright'), path = require('path');
   await js(() => navigator.clipboard.writeText('from outside')); await launch("xterm -T paste -e sh -c 'read x; echo $x > /tmp/c; sleep 60'"); await win('paste'); await wait(1200); await p.keyboard.press('Shift+Insert'); await p.keyboard.press('Enter'); check('paste', await says('/tmp/c') === 'from outside\n', await sh('cat /tmp/c')); await p.locator('.win.active .wb.x').click(); await closed('paste');
   await launch('wine notepad'); w = await win('notepad'); check('Windows program', !!w); if (w) { await wait(1500); await p.mouse.click(w.x + 20, w.y + 10); check('its menu', await until(() => document.querySelectorAll('#free .guest').length, null, 8000)); await p.keyboard.press('Escape'); await p.locator('.win.active .wb.x').click(); check('closes', await closed('notepad')); }
   if (!(await sh('command -v java'))) console.log('no Java in this one'); else { await sh('cd /tmp; javac -d . /usr/share/vesper/examples/Clock.java'); await js(() => vesper.launch('java -cp /tmp Clock')); w = await win('clock'); check('Java', !!w && Math.abs(w.w - 280) < 3, JSON.stringify(w)); if (w) { await p.locator('.win.active .wb.x').click(); check('closes', await closed('clock')); } }
+  if (process.env.SHOT) await p.screenshot({ path: process.env.SHOT + '.jpg', type: 'jpeg', quality: 60 });
   check('nothing broke in the compositor', !/Assert|SEGV/.test(await sh('cat /var/log/desktop.log')) && errors.length === 0, errors.join());
   if (await js(() => !!document.querySelector('#p-root').dataset.src)) {
     check('system image finished loading', await until(() => !document.querySelector('#t-load')));

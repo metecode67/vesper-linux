@@ -1,0 +1,105 @@
+# Tests for every change.  The page is put together from this change and the finished system of the website (tools/mkhtml.js, FROM);
+# the kernel and the image are made anew only if the change touches them.  "Run workflow", or [full] in the message of the newest commit, builds everything
+# from nothing instead, as ./build.sh does for a release, and keeps the form for a website, too.
+# [test: web, desktop] in the message of the newest commit of a branch runs only these files of tests/.
+name: Test
+on:
+  pull_request:
+  push:
+    branches: ['claude/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: { group: 'test-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}', cancel-in-progress: true }
+env: { NODE: node }
+jobs:
+  build:
+    if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'claude/')      # those have run for the push
+    runs-on: ubuntu-24.04
+    outputs: { matrix: '${{ steps.which.outputs.matrix }}' }
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: What has changed
+        id: what
+        env: { MESSAGE: '${{ github.event.head_commit.message }}' }
+        run: |
+          changed() { git diff --quiet origin/main...HEAD -- "$@" && echo no || echo yes; }
+          if [ $GITHUB_EVENT_NAME = workflow_dispatch ] || case $MESSAGE in *"[full]"*) ;; *) false;; esac; then echo full=yes; else
+          echo kernel=$(changed kernel tools/kernel.sh tools/kmake tools/wlink.cc); echo image=$(changed distro); fi | tee -a $GITHUB_OUTPUT
+      - name: Which tests
+        id: which
+        env: { MESSAGE: '${{ github.event.head_commit.message }}' }
+        run: |
+          node -e '
+            const only = /\[test: ([\w ,-]+)\]/.exec(process.env.MESSAGE || ""), all = ["desktop", "desktop old", "web", "http", "statepage", "appimage"];
+            const l = (only ? only[1].split(/ *, */) : all).map(t => ({ test: t.split(" ")[0], old: t.endsWith(" old") ? "1" : "" }));
+            console.log("matrix=" + JSON.stringify({ include: l }));' | tee -a $GITHUB_OUTPUT
+      - run: node tests/runtime.js && node tests/disk.js 1
+      - uses: actions/checkout@v4
+        if: steps.what.outputs.full != 'yes'
+        with: { ref: gh-pages, path: site }
+      - if: steps.what.outputs.full != 'yes'
+        run: mv site "$RUNNER_TEMP/site"
+      - name: Tools
+        if: steps.what.outputs.full == 'yes' || steps.what.outputs.kernel == 'yes' || steps.what.outputs.image == 'yes'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq flex bison bc lld-18 clang-18 llvm-18 clang lld llvm ninja-build cmake
+      - uses: actions/cache@v4
+        if: steps.what.outputs.full == 'yes' || steps.what.outputs.kernel == 'yes'
+        with: { path: build/binaryen-version_133/out, key: wasm-opt-133-whole }
+      - uses: actions/cache@v4
+        if: steps.what.outputs.full == 'yes' || steps.what.outputs.kernel == 'yes' || steps.what.outputs.image == 'yes'
+        with: { path: build/dl, key: 'downloads-${{ steps.what.outputs.full }}-${{ steps.what.outputs.kernel }}-${{ steps.what.outputs.image }}-${{ hashFiles(''tools/fetch.sh'') }}' }
+      - name: Kernel
+        if: steps.what.outputs.kernel == 'yes'
+        run: |
+          W=build/binaryen-version_133/out; rm -rf /tmp/wasm-opt; [ ! -x $W/bin/wasm-opt ] || mv $W /tmp/wasm-opt; rm -rf build/binaryen-version_133
+          tools/fetch.sh kernel
+          if [ -d /tmp/wasm-opt ]; then mv /tmp/wasm-opt $W; else cmake -G Ninja -S build/binaryen-version_133 -B $W -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF -DBUILD_STATIC_LIB=ON -DENABLE_WERROR=OFF > /dev/null; ninja -C $W wasm-opt | tail -1; fi
+          $W/bin/wasm-opt --version
+          tools/kernel.sh
+          (cd tests/emu && make -s && for s in 1 2; do ../../build/emutest/diff $s; ./r.sh $s 1500 all; ./r.sh $s 1000 32all; done; NOSIMD=1 ./r.sh 3 1000 all)
+      - name: Image
+        if: steps.what.outputs.image == 'yes'
+        run: tools/fetch.sh programs && tools/again.sh "$RUNNER_TEMP/site"
+      - name: Page
+        if: steps.what.outputs.full != 'yes'
+        run: |
+          tools/fetch.sh page; W=; [ '${{ steps.what.outputs.kernel }}' != yes ] || W=$W,kernel; [ '${{ steps.what.outputs.image }}' != yes ] || W=$W,root,initrd,disk
+          FAST=1 FROM="$RUNNER_TEMP/site" WITH=$W node tools/mkhtml.js vesper.html
+      - name: Everything
+        if: steps.what.outputs.full == 'yes'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc; df -h . | tail -1
+          sudo env "PATH=$PATH" "CI=1" ./build.sh; sudo chown -R "$USER" build vesper.html
+          SITE=1 node tools/mkhtml.js site; du -sm vesper.html site site/machine | tee -a $GITHUB_STEP_SUMMARY; df -h . | tail -1
+      - run: node tests/tls.js
+      - uses: actions/upload-artifact@v4
+        with: { name: page, path: vesper.html, retention-days: 3, compression-level: 0 }
+      - uses: actions/upload-artifact@v4
+        if: steps.what.outputs.full == 'yes'
+        with: { name: site, path: site, retention-days: 7, compression-level: 0 }
+  browser:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.build.outputs.matrix) }}
+    name: ${{ matrix.test }}${{ matrix.old && ' without SIMD' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: actions/download-artifact@v4
+        with: { name: page }
+      - run: npm install --no-save --no-package-lock playwright@1.63 && npx playwright install --with-deps chromium
+      - run: sudo apt-get install -y -qq squashfs-tools xvfb xdotool > /dev/null; mkdir -p shots
+      - run: xvfb-run -a -s '-screen 0 1400x1000x24' node tests/${{ matrix.test }}.js vesper.html
+        env: { OLD: '${{ matrix.old }}', T: 600, SHOT: 'shots/${{ matrix.test }}' }
+      - name: Pictures
+        if: always()
+        run: for f in shots/*; do [ ! -f "$f" ] || base64 -w 3000 "$f" | sed "s,^,PICTURE ${f##*/} ,"; done

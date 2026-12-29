@@ -9,27 +9,39 @@ enum {
 	/* i64 */
 	L_R0, L_PC0 = L_R0 + 16, L_RIP, L_CCD, L_CCS, L_FA, L_VA, L_A, L_B, L_T, L_M1, L_M2, L_M3,
 	L_STAG, L_RA,			/* page of the stack; where the last call returns to */
+	L_OD, L_OS,			/* cc_dst and cc_src before inc and dec, see LAZY_CF */
 	L_S0, L_S1, L_S2, L_S3, L_S4, L_S5, L_S6, L_S7,		/* halves of vectors, without SIMD */
+	L_XD,				/* x87: what is where, when leaving from the middle of a block */
 	/* i32 */
 	L_CCOP, L_NEXT, L_TI, L_HA, L_A32, L_B32, L_T32,
 	L_BUD, L_FO,			/* x86.budget; where to leave: an offset */
 	L_SADD, L_RN,			/* host address - guest address there; dispatch index of L_RA */
 	L_SC,
+	L_OOP,				/* cc_op before inc and dec */
+	L_YF,				/* may any upper half of a 256-bit register be other than zero? */
+	L_FT, L_FG,			/* x87: top and tags at the start of the block */
 	/* v128; without SIMD each is two i64 */
 	L_X0, L_V = L_X0 + 16, L_W,
+	L_Y0, L_U0 = L_Y0 + 16, L_U1, L_U2,	/* upper halves of the 256-bit registers; for AVX what L_V is for SSE */
 	/* f64 */
 	L_FX, L_FY, L_FR,
+	L_ZO, L_ZR,			/* operands and results below this count as 0: see fz() */
+	L_F0, L_FM = L_F0 + 8, L_FL,	/* x87: registers, operand from memory, limit for results; see jit_x87.h */
 	/* f32 */
 	L_GX, L_GY, L_GR,
+	L_YO, L_YR,			/* L_ZO, L_ZR for floats */
 	N_LOCALS
 };
 
 /* imported helpers; function index = value */
 enum {
-	H_LD, H_ST, H_WPTR, H_LDV, H_STV, H_EXEC, H_COND, H_FLAGS, H_NAN64, H_NAN32, H_REP, H_NR,
+	H_LD, H_ST, H_WPTR, H_LDV, H_STV, H_EXEC, H_COND, H_FLAGS, H_NAN64, H_NAN32, H_REP,
+	H_FMA64, H_FMA32, H_BITS,
+	H_XA, H_XLDR, H_XSTR, H_XCP, H_XLD, H_XST, H_XCMP, H_XFLUSH, H_FPMODE, H_NR,
 	/* functions of the module itself: the helpers for when the TLB does not know, with exc behind the result */
 	W_LD = H_NR, W_ST, W_LDV, W_STV,
 	W_LDS, W_STS, W_STACK,		/* and the page of the stack looked up again */
+	W_XA, W_XLD, W_XST, W_XCMP,	/* x87 */
 	F_NR
 };
 
@@ -59,6 +71,14 @@ _Static_assert(I64_EXT32_S == 0xc4 && F64_REINT_I64 == 0xbf && I32_ADD == 0x6a &
 /* compile-time flag state besides enum cc_kind */
 enum { K_UNKNOWN = -1, K_FCMP32 = CC_NR, K_FCMP64 };
 
+/*
+ * inc and dec leave the carry alone.  Hardly anybody asks for it, but often
+ * nothing says that nobody will.  With this bit in L_CCOP it is not in L_CCS
+ * yet, but has to be found out from L_OOP, L_OD and L_OS.  Memory never sees it.
+ */
+#define LAZY_CF 64
+_Static_assert(CC(CC_NR, 0) <= LAZY_CF, "cc_op");
+
 /* translation context */
 struct jctx {
 	u8 *p, *end;
@@ -67,12 +87,28 @@ struct jctx {
 	u32 live;			/* flags needed after it */
 	s32 kind, lsz;			/* what the cc locals hold, if known */
 	u32 used, written, xused, xwritten;
+	u32 yused, ywritten;
+	u32 yzero;			/* upper halves that are zero here in any case */
+	u8 vget[2], vset[2];		/* the locals behind registers 16 and 17, see jit_avx.h */
 	bool uses_fp, fail, ended;
+	bool lazy;			/* L_CCOP may have LAZY_CF */
 	bool novec;			/* without SIMD there is no translation for this instruction */
 	bool stack;			/* L_VA is most likely on the stack */
 	bool frame;			/* the code uses rbp as a frame pointer */
 	int depth;
 	bool m32;			/* 32-bit code */
+	bool fz;			/* denormal numbers may count as 0 (flush to zero): checked at every operation */
+	u32 zs, zd, zps, zpd;		/* then, registers known to have none: the lowest float, double, or all of them */
+	u32 x87pc;			/* how the x87 rounded when this was translated: 0 to 24 bits, 2 to 53, 3 to 64 */
+	struct {			/* the x87 within a block: see jit_x87.h */
+		bool on;		/* L_FT and L_FG are set */
+		bool mode;		/* L_FL is, too */
+		u8 delta;		/* how far the top has moved */
+		u8 map[8], orig[8];	/* register, counted from L_FT -> local; and where that came from, if it has not changed */
+		u8 full, empty;		/* known about the registers now, */
+		u8 was_full, was_empty;	/* and at the start of the block */
+		u8 busy, finite;	/* locals in use; those that are no NaN */
+	} x;
 	const struct x86_insn *insn0;	/* work copy and final address of the instructions */
 	u32 insns;
 };
@@ -113,11 +149,12 @@ static inline void local(u32 op, u32 l)
 {
 	j_local_used[l] = 1;
 	O(op);
-	O(j_local[l]);
+	ULEB(j_local[l]);
 }
 extern u32 x86_simd;			/* can the browser do it on this processor? */
-static inline bool halves(u32 l) { return l >= L_X0 && l <= L_W && !x86_simd; }
-static inline void half(u32 op, u32 l, u32 h) { j_local_used[l] = 1; O(op); O(j_local[l] + h); }
+extern u32 x86_fused;			/* and multiply and add at once? */
+static inline bool halves(u32 l) { return l >= L_X0 && l < L_FX && !x86_simd; }
+static inline void half(u32 op, u32 l, u32 h) { j_local_used[l] = 1; O(op); ULEB(j_local[l] + h); }
 static inline void lget(u32 l)
 {
 	if (halves(l))
@@ -185,4 +222,7 @@ void j_cond(u32 cc);			/* pushes 0 or 1 */
 void j_loop_cond(void);			/* loop, loopz, loopnz, jrcxz */
 void j_spill(void);
 void j_reload(void);
+void j_x87_start(void);			/* of a block */
+void j_fz_limits(void);
+void j_x87_flush(void);			/* at its end: the registers go to memory */
 #endif

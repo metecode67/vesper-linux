@@ -33,6 +33,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
+#include <sys/syscall.h>
 #include <sys/sysinfo.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -262,7 +263,15 @@ static int stage1(void)
 struct svc { char name[48]; pid_t pid; int want, fails; time_t since; } svcs[32];
 static int n_svcs;
 static pid_t console_pid[2];
+static time_t console_since;
 static volatile sig_atomic_t pending_power;
+
+/*
+ * The service "sound" (soundd) is started when the first program connects to PulseAudio's socket, which waits here, and ends by itself a
+ * while after the last one has left.
+ */
+#define CALL "sound"
+static int call = -1;
 
 static bool disabled(const char *name)
 {
@@ -302,6 +311,25 @@ static void reset_signals(void)
 	sigemptyset(&s);
 	sigprocmask(SIG_SETMASK, &s, NULL);
 }
+static bool on_call(struct svc *s) { return !strcmp(s->name, CALL); }
+static void call_listen(bool on)
+{
+	struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = "/run/pulse/native" };
+
+	if (on == (call >= 0))
+		return;
+	unlink(a.sun_path);
+	if (!on) {
+		close(call);
+		call = -1;
+		return;
+	}
+	mkdirs("/run/pulse", 0755); mkdirs("/run/user/0", 0700); mkdir("/run/user/0/pulse", 0700);
+	symlink(a.sun_path, "/run/user/0/pulse/native");
+	call = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+	if (bind(call, (void *)&a, sizeof(a)) || listen(call, 16) || chmod(a.sun_path, 0666))
+		perror(a.sun_path);
+}
 static void svc_start(struct svc *s)
 {
 	char path[128], log[128];
@@ -316,6 +344,8 @@ static void svc_start(struct svc *s)
 	snprintf(log, sizeof(log), "/var/log/%s.log", s->name);
 	close(0);
 	open("/dev/null", O_RDONLY);
+	if (on_call(s))
+		dup2(call, 0);
 	close(1);
 	if (open(log, O_WRONLY | O_CREAT | O_APPEND, 0644) != 1)
 		open("/dev/null", O_WRONLY);
@@ -342,6 +372,8 @@ static pid_t getty(const char *tty, const char *term)
 	if (fd > 2)
 		close(fd);
 	setenv("TERM", term, 1);
+	if (strcmp(term, "linux"))
+		setenv("COLORTERM", "truecolor", 1);
 	setenv("HOME", "/root", 1); setenv("USER", "root", 1); setenv("LOGNAME", "root", 1); setenv("SHELL", "/bin/bash", 1);
 	if (chdir("/root"))
 		chdir("/");
@@ -350,6 +382,17 @@ static pid_t getty(const char *tty, const char *term)
 	_exit(1);
 }
 static void on_power(int s) { pending_power = s; }
+/* The shell of the first terminal has ended: the page closes its window (web/term.js), and the next shell waits there for a new one. */
+static void shell_left(void)
+{
+	int fd = open("/dev/hvc0", O_WRONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+
+	if (fd < 0)
+		return;
+	if (write(fd, "\033c\033]777;ended\a", 14) < 0)
+		perror("/dev/hvc0");
+	close(fd);
+}
 
 static void shut_down(int sig)
 {
@@ -404,7 +447,7 @@ static void svc_request(int fd)
 			struct svc *s = &svcs[i];
 			size_t l = strlen(out);
 
-			snprintf(out + l, sizeof(out) - l, "%s %d %d %ld %d\n", s->name, s->pid, s->want, (long)(time(NULL) - s->since), !disabled(s->name));
+			snprintf(out + l, sizeof(out) - l, "%s %d %d %ld %d\n", s->name, s->pid, s->want && on_call(s) && !s->fails ? 2 : s->want, (long)(time(NULL) - s->since), !disabled(s->name));
 		}
 		svc_reply(fd, &from, len, "%s", out);
 		return;
@@ -477,7 +520,7 @@ static int init_main(int argc, char **argv)
 	if (!single)
 		svc_scan();
 	for (;;) {
-		struct pollfd pf = { .fd = sock, .events = POLLIN };
+		struct pollfd pf[2] = { { .fd = sock, .events = POLLIN }, { .fd = -1, .events = POLLIN } };
 		struct timespec soon = { .tv_sec = 1 }, *wait = NULL;
 		time_t now = time(NULL);
 		pid_t p;
@@ -485,27 +528,34 @@ static int init_main(int argc, char **argv)
 		for (i = 0; i < n_svcs; i++) {
 			struct svc *s = &svcs[i];
 
+			if (on_call(s))
+				call_listen(s->want);
 			if (s->pid > 0 || !s->want)
 				continue;
 			/* a service that keeps dying is tried less and less often */
 			if (s->fails && now - s->since < (1 << (s->fails > 6 ? 6 : s->fails)))
 				wait = &soon;
+			else if (on_call(s) && poll(&(struct pollfd){ .fd = call, .events = POLLIN }, 1, 0) < 1)
+				pf[1].fd = call;
 			else
 				svc_start(s);
 		}
 		if (console_pid[0] <= 0)
-			console_pid[0] = getty("/dev/hvc0", "xterm-256color");
+			console_pid[0] = getty("/dev/hvc0", "xterm-256color"), console_since = now;
 		if (console_pid[1] <= 0 && !single && !access("/dev/tty1", F_OK))
 			console_pid[1] = getty("/dev/tty1", "linux");
-		if (ppoll(&pf, 1, wait, &old) > 0)
+		if (ppoll(pf, 2, wait, &old) > 0 && pf[0].revents)
 			svc_request(sock);
 		if (pending_power && pending_power != SIGCHLD)
 			shut_down(pending_power);
 		pending_power = 0;
 		while ((p = waitpid(-1, NULL, WNOHANG)) > 0) {
 			for (i = 0; i < 2; i++)
-				if (console_pid[i] == p)
+				if (console_pid[i] == p) {
 					console_pid[i] = 0;
+					if (!i && time(NULL) - console_since > 1)
+						shell_left();
+				}
 			for (i = 0; i < n_svcs; i++)
 				if (svcs[i].pid == p) {
 					svcs[i].pid = 0;
@@ -571,7 +621,7 @@ static int svc_main(int argc, char **argv)
 
 		if (sscanf(l, "%63s %d %d %ld %d", nm, &pid, &want, &since, &en) != 5)
 			continue;
-		printf("%-16s %-10s ", nm, pid ? "running" : want ? "failing" : "stopped");
+		printf("%-16s %-10s ", nm, pid ? "running" : want == 2 ? "on demand" : want ? "failing" : "stopped");
 		if (pid)
 			printf("%7d", pid);
 		else
@@ -654,7 +704,8 @@ static void list_dir(const char *path)
 	free(b);
 }
 
-static struct { pid_t pid; int port; } shells[16];
+#define SHELLS 40
+static struct { pid_t pid; int port; } shells[SHELLS];
 
 static void environment(void)
 {
@@ -664,15 +715,15 @@ static void environment(void)
 	if (chdir("/root"))
 		chdir("/");
 }
-static void open_shell(int port, const char *cmd)
+static void open_shell(int port, const char *cmd, const char *dir)
 {
 	char tty[32], *script = NULL;
 	unsigned i;
 	pid_t p;
 
-	for (i = 0; i < 16 && shells[i].pid; i++)
+	for (i = 0; i < SHELLS && shells[i].pid; i++)
 		;
-	if (i == 16)
+	if (i == SHELLS)
 		return;
 	snprintf(tty, sizeof(tty), "/dev/hvc%d", port);
 	if (cmd && asprintf(&script, "%s\nr=$?; [ $r = 0 ] || { printf '\\n" DIM "It ended with status %%s. Press Enter.' $r; read -r _; }", cmd) < 0)
@@ -689,7 +740,7 @@ static void open_shell(int port, const char *cmd)
 			_exit(1);
 		ioctl(fd, TIOCSCTTY, 1);
 		if (!tcgetattr(fd, &t)) {	/* whatever the last user left behind */
-			t.c_iflag = ICRNL | IXON | IUTF8; t.c_oflag = OPOST | ONLCR;
+			t.c_iflag = ICRNL | IXON | IXANY | IUTF8; t.c_oflag = OPOST | ONLCR;
 			t.c_lflag = ISIG | ICANON | ECHO | ECHOE | ECHOK | ECHOCTL | ECHOKE | IEXTEN;
 			tcsetattr(fd, TCSANOW, &t);
 		}
@@ -698,6 +749,8 @@ static void open_shell(int port, const char *cmd)
 			close(fd);
 		setenv("TERM", "xterm-256color", 1); setenv("COLORTERM", "truecolor", 1);
 		environment();
+		if (dir && *dir && chdir(dir))
+			fprintf(stderr, "%s: %s\r\n", dir, strerror(errno));
 		if (script)
 			execl("/bin/bash", "-bash", "-lc", script, NULL);
 		else
@@ -840,11 +893,11 @@ static void message(char *m, size_t n)
 	switch (m[0]) {
 	case 'C': certificates(m + 1, n - 1); break;
 	case 'T': time_zone(m + 1); break;
-	case 'L': open_shell(id, NULL); break;
-	case 'R': open_shell(id, m + 2); break;
+	case 'L': open_shell(id, NULL, n > 2 ? m + 2 : NULL); break;
+	case 'R': open_shell(id, m + 2, NULL); break;
 	case 'D': run_on_screen(m + 1); break;
 	case 'H':
-		for (i = 0; i < 16; i++)
+		for (i = 0; i < SHELLS; i++)
 			if (shells[i].pid && shells[i].port == id) {
 				kill(-shells[i].pid, SIGHUP); kill(-shells[i].pid, SIGCONT);
 			}
@@ -990,7 +1043,7 @@ static int daemon_main(void)
 		while ((n = read(fd, m, sizeof(m) - 1)) > 0)
 			message(m, n);
 		while ((c = waitpid(-1, NULL, WNOHANG)) > 0) {
-			for (i = 0; i < 16; i++)
+			for (i = 0; i < SHELLS; i++)
 				if (shells[i].pid == c) {
 					char port = shells[i].port;
 
@@ -1080,6 +1133,21 @@ static int power_main(const char *name, int argc, char **argv)
 	return 0;
 }
 
+/* v3 PROGRAM: AVX works for every program, but CPUID tells only those of it that are started this way */
+static int v3_main(int argc, char **argv)
+{
+	if (argc < 2) {
+		fprintf(stderr, "v3 PROGRAM [ARGUMENTS]: tell a program that this processor has AVX, AVX2, FMA and BMI (x86-64-v3).\n"
+			"For programs that refuse to start without them, and to try with those that compute a lot. No other needs v3.\n");
+		return 2;
+	}
+	if (syscall(SYS_arch_prctl, 0x5601, 1))		/* ARCH_SET_V3 */
+		perror("v3");
+	execvp(argv[1], argv + 1);
+	fprintf(stderr, "v3: %s: %s\n", argv[1], strerror(errno));
+	return errno == ENOENT ? 127 : 126;
+}
+
 int main(int argc, char **argv)
 {
 	const char *n = strrchr(argv[0], '/');
@@ -1093,7 +1161,8 @@ int main(int argc, char **argv)
 	if (!strcmp(n, "open") || !strcmp(n, "xdg-open")) return open_main(argc, argv);
 	if (!strcmp(n, "clip")) return clip_main(argc, argv);
 	if (!strcmp(n, "onscreen")) return onscreen_main(argc, argv);
+	if (!strcmp(n, "v3")) return v3_main(argc, argv);
 	if (!strcmp(n, "poweroff") || !strcmp(n, "reboot") || !strcmp(n, "halt")) return power_main(n, argc, argv);
-	fprintf(stderr, "vesper: call me init, vesperd, svc, dl, open, clip, onscreen, poweroff, reboot or halt\n");
+	fprintf(stderr, "vesper: call me init, vesperd, svc, dl, open, clip, onscreen, v3, poweroff, reboot or halt\n");
 	return 2;
 }

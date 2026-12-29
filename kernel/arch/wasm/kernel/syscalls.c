@@ -50,6 +50,9 @@ SYSCALL_DEFINE2(arch_prctl, int, option, unsigned long, arg2)
 		return put_user(current->thread.gs_base, (unsigned long __user *)arg2);
 	case ARCH_GET_CPUID:
 		return 1;
+	case ARCH_SET_V3:
+		current->thread.v3 = !!arg2;
+		return 0;
 	}
 	return -EINVAL;
 }
@@ -82,7 +85,7 @@ COND_SYSCALL(uprobe);
  * sigaction that musl does not fill in: the return from any signal handler
  * then kills the program.  Without this feature it does fine.
  */
-static long wasm_prctl(const struct pt_regs *regs)
+long wasm_prctl(const struct pt_regs *regs)
 {
 	return (int)regs->di == PR_SET_SYSCALL_USER_DISPATCH ? -EINVAL : __x64_sys_prctl(regs);
 }

@@ -1,7 +1,11 @@
 // node tests/frames.js [web directory] [arrays|indexed|objects] — rendered WebGL 2 benchmark, using Playwright.
 // Times an offscreen scene and a GPU completion check. Excludes guest CPU and display refresh.
+// node tests/frames.js PAGE.html — all three scenes with this web directory and with the published one (main),
+// which must draw the same pixels, then the frame counter of the page's System Monitor with a program that draws.
 'use strict';
-const fs = require('node:fs'), path = require('node:path');
+const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
+const { execFileSync } = require('node:child_process');
+const SCENES = ['arrays','indexed','objects'];
 function renderFrames(Gpu, gl, mode = 'arrays') {
   if (!['arrays','indexed','objects'].includes(mode)) throw Error('Unknown scene ' + mode);
   const indexed = mode === 'indexed', objects = mode === 'objects';
@@ -77,19 +81,75 @@ function renderFrames(Gpu, gl, mode = 'arrays') {
   return { renderer: g.name, mode, width, height, objects: cols * rows, frames: samples.length,
     fps: 1000 * samples.length / elapsed, medianMs: samples[30], p95Ms: samples[56], lit, checksum };
 }
-async function main() {
-  const web = path.resolve(process.argv[2] || path.join(__dirname, '../web'));
+const SOFTWARE = ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'];
+async function measure(browser, web, mode) {
   const code = ['tgsi','gpu','gpudraw'].map(f => fs.readFileSync(path.join(web, f + '.js'), 'utf8')).join('\n');
-  const browser = await require('playwright').chromium.launch({ headless: !process.env.HEADED });
+  const page = await browser.newPage();
   try {
-    const page = await browser.newPage();
     await page.addScriptTag({ content: code + '\nwindow.run = (gl,mode) => (' + renderFrames + ')(Gpu, gl, mode);' });
-    console.log(await page.evaluate(mode => {
+    return await page.evaluate(mode => {
       const gl = new OffscreenCanvas(640, 360).getContext('webgl2', { antialias: false, powerPreference: 'high-performance' });
       if (!gl) throw Error('WebGL 2 unavailable');
       return window.run(gl, mode);
-    }, process.argv[3] || 'arrays'));
-  } finally { await browser.close(); }
+    }, mode);
+  } finally { await page.close(); }
+}
+// The web directory of another commit, in a temporary directory. null without git or a network.
+function published(ref, dir) {
+  try {
+    const git = (...a) => execFileSync('git', a, { cwd: path.join(__dirname, '..'), stdio: ['ignore','pipe','ignore'], maxBuffer: 1 << 28 });
+    git('fetch', '-q', '--depth', '1', 'origin', ref);
+    fs.mkdirSync(dir);
+    execFileSync('tar', ['x', '-C', dir], { input: git('archive', 'FETCH_HEAD', 'web') });
+    return path.join(dir, 'web');
+  } catch { return null; }
+}
+async function whole(page) {
+  const { chromium } = require('playwright'), tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'frames-'));
+  let bad = 0;
+  const check = (name, ok, more = '') => { console.log(ok ? 'ok  ' : 'FAIL', name, more); if (!ok) bad++; };
+  const browser = await chromium.launch({ args: SOFTWARE });
+  try {
+    const cards = { 'this one': path.join(__dirname, '../web') };
+    for (const ref of ['main']) {
+      const web = published(ref, path.join(tmp, ref));
+      if (web) cards[ref] = web; else console.log('no', ref, 'to compare with');
+    }
+    for (const scene of SCENES) {
+      // Take turns, so that a busy moment of the computer does not hit one version alone.
+      const runs = Object.fromEntries(Object.keys(cards).map(k => [k, []]));
+      for (let i = 0; i < 5; i++) for (const k in cards) runs[k].push(await measure(browser, cards[k], scene));
+      const sums = new Set(Object.values(runs).flat().map(r => r.checksum));
+      check('the scene ' + scene, sums.size === 1, sums.size === 1 ? 'the same pixels in all runs' : [...sums].join());
+      for (const k in runs) {
+        const r = runs[k].sort((a,b) => a.fps - b.fps)[2];
+        console.log('     ', k.padEnd(9), r.fps.toFixed(0).padStart(5), 'FPS,', r.medianMs.toFixed(2), 'ms per frame,', r.p95Ms.toFixed(2), 'ms at the 95th percentile');
+      }
+    }
+    // The counter: a program in the machine, whose frames the monitor and the load meter count.
+    const p = await browser.newPage({ viewport: { width: 1100, height: 760 } });
+    await p.goto(/^https?:/.test(page) ? page : 'file://' + path.resolve(page));
+    const until = async (f, ms) => { try { await p.waitForFunction(f, null, { timeout: ms, polling: 100 }); return true; } catch { return false; } };
+    const started = () => document.body.dataset.ready;
+    if (await until(() => document.querySelector('#cover .btn.main') || document.body.dataset.ready, 60000) && !await p.evaluate(started)) await p.locator('#cover .btn.main').click();
+    check('the page starts', await until(started, 90000));
+    const title = () => p.evaluate(() => document.querySelector('#meters').title);
+    check('no frames before a program draws', await until(() => / 0\.0 FPS/.test(document.querySelector('#meters').title), 15000), await title());
+    await p.evaluate(() => { vesper.launch('glxgears'); });
+    check('the load meter counts the frames of glxgears', await until(() => +/([\d.]+) FPS/.exec(document.querySelector('#meters').title)?.[1] > 1, 60000), await title());
+    await p.locator('#meters').click();
+    check('the monitor shows them, too', await until(() => [...document.querySelectorAll('.mcard small')].some(x => parseFloat(/([\d.]+) FPS/.exec(x.textContent)?.[1]) > 1), 15000),
+      await p.evaluate(() => [...document.querySelectorAll('.mcard small')].map(x => x.textContent).join('; ')));
+    if (process.env.SHOT) await p.screenshot({ path: process.env.SHOT + '-monitor.jpg', type: 'jpeg', quality: 70 });
+  } finally { await browser.close(); fs.rmSync(tmp, { recursive: true, force: true }); }
+  process.exitCode = bad ? 1 : 0;
+}
+async function main() {
+  if (/\.html$|^https?:/.test(process.argv[2] || '')) return whole(process.argv[2]);
+  const web = path.resolve(process.argv[2] || path.join(__dirname, '../web'));
+  const browser = await require('playwright').chromium.launch({ headless: !process.env.HEADED });
+  try { console.log(await measure(browser, web, process.argv[3] || 'arrays')); }
+  finally { await browser.close(); }
 }
 module.exports = renderFrames;
 if (require.main === module) main().catch(e => { console.error(e); process.exitCode = 1; });
