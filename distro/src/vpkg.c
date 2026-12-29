@@ -52,13 +52,17 @@ static const char key_name[] = "cache.nixos.org-1", key_b64[] = "6NCHdD59X431o0g
 
 static void die(const char *f, ...)
 {
+	char b[4096];		/* in one piece: another process may be ended in the middle of the same */
+	int n = sprintf(b, "\r\033[K" RED "vpkg: "), m;
 	va_list a;
 
-	fprintf(stderr, "\r\033[K" RED "vpkg: ");
 	va_start(a, f);
-	vfprintf(stderr, f, a);
+	m = vsnprintf(b + n, sizeof(b) - n - 16, f, a);
 	va_end(a);
-	fprintf(stderr, OFF "\n");
+	n += m < (int)sizeof(b) - n - 16 ? m : (int)sizeof(b) - n - 17;
+	n += sprintf(b + n, OFF "\n");
+	fflush(NULL);
+	if (write(2, b, n)) { }
 	exit(1);
 }
 static void *grow(void *p, size_t n)
