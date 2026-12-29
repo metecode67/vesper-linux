@@ -9,19 +9,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2]
-        runs:
-          - '[{"name":"new","loud":true},{"name":"old","page":"live","loud":true}]'
-          - '[{"name":"old","page":"live","loud":true},{"name":"new","loud":true}]'
+        n: [1, 2, 3]
+        order: ['new old', 'old new']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - uses: actions/download-artifact@v4
-        with: { name: page, path: new, run-id: '52410456619', github-token: '${{ github.token }}' }
+        with: { name: page, path: new, run-id: '52415828851', github-token: '${{ github.token }}' }
       - uses: actions/download-artifact@v4
         with: { name: page, path: old, run-id: '52405504092', github-token: '${{ github.token }}' }
       - run: npm install --no-save --no-package-lock playwright@1.63 && npx playwright install --with-deps chromium
       - run: sudo apt-get install -y -qq xvfb xdotool > /dev/null; mkdir -p shots; lscpu | grep Model
-      - run: xvfb-run -a -s '-screen 0 1400x1000x24' node tests/mcspeed.js new/vesper.html
-        env: { OTHER: old/vesper.html, RUNS: '${{ matrix.runs }}', LIMIT: 1400 }
+      - run: git fetch -q --depth 1 origin claude/vesper-3.1 && git show FETCH_HEAD:tests/minecraft.js > tests/minecraft.js
+      - run: for p in ${{ matrix.order }}; do echo "=== $p"; xvfb-run -a -s '-screen 0 1400x1000x24' node tests/minecraft.js $p/vesper.html; done
